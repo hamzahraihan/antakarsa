@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+      - name: Vet
+        run: go vet ./...
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
+      - name: Gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: Test
+        run: go test -timeout 600s ./...
+      - name: Race
+        run: go test -race -timeout 900s ./...
+      - name: Fuzz slugging
+        run: go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree
+      - name: Fuzz agent events
+        run: go test -run=NONE -fuzz=FuzzParseEvent -fuzztime=30s ./internal/agent
+      - name: Fuzz tool args
+        run: go test -run=NONE -fuzz=FuzzToolArgs -fuzztime=30s ./internal/contract
