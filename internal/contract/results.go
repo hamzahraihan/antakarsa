@@ -22,6 +22,7 @@ type CreateTaskArgs struct {
 	WorktreeRoot string  `json:"worktree_root,omitempty"`
 	HostRoot     string  `json:"host_root,omitempty"`
 	Timeout      float64 `json:"timeout,omitempty"`
+	AgentPlugins string  `json:"agent_plugins,omitempty"`
 }
 
 // CreateTaskResult is the immediate result of create_task. It never blocks on

@@ -35,6 +35,12 @@
       "type": "number",
       "description": "Optional wall-clock timeout in seconds for the launched agent. launch mode only; ignored for attach.",
       "exclusiveMinimum": 0
+    },
+    "agent_plugins": {
+      "type": "string",
+      "enum": ["inherit", "none"],
+      "default": "inherit",
+      "description": "Plugin inheritance for the launched child; 'inherit' uses host plugins, 'none' runs without them. Adapters that cannot disable plugins must reject 'none' with a clear unsupported error."
     }
   },
   "$defs": {

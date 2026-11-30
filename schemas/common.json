@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/hamzahraihan/antakarsa/schemas/common.json",
+  "$id": "https://antakarsa.dev/schemas/common.json",
   "title": "Antakarsa common definitions",
   "$defs": {
     "TaskID": {
