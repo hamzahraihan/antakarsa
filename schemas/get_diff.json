@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/get_diff.json",
+  "title": "get_diff",
+  "description": "Read the task branch's diff against its base branch so the change can be reviewed before merging.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Task whose branch diff is read.",
+      "minLength": 1
+    },
+    "stat": {
+      "type": "boolean",
+      "description": "When true, also fill the stat summary.",
+      "default": false
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Unified diff of the task branch against its base branch.",
+      "additionalProperties": false,
+      "required": ["task_id", "branch", "base_branch", "diff", "stat"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "branch": { "type": "string" },
+        "base_branch": { "type": "string" },
+        "diff": { "type": "string", "description": "Unified diff text. Empty string when the branch has no changes." },
+        "stat": { "type": "string", "description": "Diffstat summary. Empty string when stat was not requested." }
+      }
+    }
+  }
+}
