@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hamzahraihan/antakarsa/schemas/common.json",
+  "title": "Antakarsa common definitions",
+  "$defs": {
+    "TaskID": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Opaque identifier of a task."
+    },
+    "Mode": {
+      "type": "string",
+      "enum": ["launch", "attach"],
+      "description": "Workspace mode."
+    },
+    "Status": {
+      "type": "string",
+      "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"],
+      "description": "Persisted task status."
+    },
+    "Outcome": {
+      "type": "string",
+      "enum": ["unknown", "clean_exit", "nonzero_exit", "crashed", "timed_out", "killed"],
+      "description": "Result of a supervised process. Attach tasks report unknown."
+    },
+    "Timeout": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Wall-clock limit in seconds."
+    },
+    "Name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Issue or session name used to derive the worktree slug."
+    },
+    "Prompt": {
+      "type": "string",
+      "description": "Prompt passed to the agent verbatim."
+    },
+    "Path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Filesystem path."
+    },
+    "Bool": {
+      "type": "boolean"
+    },
+    "Envelope": {
+      "type": "object",
+      "description": "Common top level of every --json result.",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when the command succeeded."
+        },
+        "error": {
+          "type": ["string", "null"],
+          "description": "Error message when ok is false; null otherwise."
+        }
+      },
+      "required": ["ok", "error"]
+    }
+  }
+}
