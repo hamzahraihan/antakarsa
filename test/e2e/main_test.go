@@ -1,0 +1,238 @@
+// Package e2e exercises the compiled CLI against a temporary git repository.
+// It proves the Phase 1 exit criterion: three launched tasks, two merges and a
+// detected conflict, all driven through the real command surface.
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var binary string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "antakarsa-e2e-bin-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	binary = filepath.Join(dir, "antakarsa")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	build := exec.Command("go", "build", "-o", binary, "./cmd/antakarsa")
+	build.Dir = filepath.Join("..", "..")
+	build.Stdout = os.Stdout
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "build:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func repo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Antakarsa E2E")
+	git("config", "user.email", "e2e@antakarsa.invalid")
+	git("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("initial\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md")
+	git("commit", "-m", "initial")
+	return dir
+}
+
+func run(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "ANTAKARSA_MAX_CONCURRENT=3", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func runJSON(t *testing.T, dir string, args ...string) map[string]any {
+	t.Helper()
+	out, err := run(t, dir, args...)
+	if err != nil {
+		t.Fatalf("command %v: %v\n%s", args, err, out)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("decode %q: %v\n%s", args, err, out)
+	}
+	return result
+}
+
+func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
+	dir := repo(t)
+
+	ids := make([]string, 3)
+	names := []string{"alpha", "beta", "gamma"}
+	for i, name := range names {
+		res := runJSON(t, dir, "create-task", "--repo", dir, "--name", name,
+			"--prompt", "verbatim prompt with ulw", "--json")
+		id, ok := res["task_id"].(string)
+		if !ok || id == "" {
+			t.Fatalf("create-task %s returned no task_id: %v", name, res)
+		}
+		if res["mode"] != "launch" {
+			t.Fatalf("create-task %s mode = %v, want launch", name, res["mode"])
+		}
+		ids[i] = id
+	}
+
+	pending := append([]string{}, ids...)
+	for attempt := 0; attempt < 10 && len(pending) > 0; attempt++ {
+		wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", strings.Join(pending, ","),
+			"--timeout", "30", "--json")
+		finished, _ := wait["finished"].([]any)
+		next := make([]string, 0, len(pending))
+		done := make(map[string]bool, len(finished))
+		for _, v := range finished {
+			if s, ok := v.(string); ok {
+				done[s] = true
+			}
+		}
+		for _, id := range pending {
+			if !done[id] {
+				next = append(next, id)
+			}
+		}
+		pending = next
+	}
+	if len(pending) > 0 {
+		t.Fatalf("tasks did not all finish: %v", pending)
+	}
+	for _, id := range ids {
+		st := runJSON(t, dir, "get-status", "--repo", dir, "--task-id", id, "--json")
+		if st["status"] != "completed" || st["outcome"] != "clean_exit" {
+			t.Fatalf("status of %s = %v/%v, want completed/clean_exit", id, st["status"], st["outcome"])
+		}
+	}
+
+	for _, id := range ids[:2] {
+		diff := runJSON(t, dir, "get-diff", "--repo", dir, "--task-id", id, "--json")
+		if diff["diff"] == "" || diff["diff"] == nil {
+			t.Fatalf("get-diff of %s is empty: %v", id, diff)
+		}
+		cc := runJSON(t, dir, "check-conflicts", "--repo", dir, "--task-id", id, "--json")
+		if cc["conflicted"] != false {
+			t.Fatalf("check-conflicts of %s = %v, want false", id, cc["conflicted"])
+		}
+		merged := runJSON(t, dir, "merge-task", "--repo", dir, "--task-id", id, "--confirm", "--json")
+		if merged["merged"] != true || merged["commit"] == "" {
+			t.Fatalf("merge-task of %s failed: %v", id, merged)
+		}
+	}
+
+	// Make the third task conflict with the merged result by changing the same
+	// file on its branch. This is a user edit, not a change to the tool.
+	wtPath := runJSON(t, dir, "get-status", "--repo", dir, "--task-id", ids[2], "--json")["worktree_path"].(string)
+	if err := os.WriteFile(filepath.Join(wtPath, "result.txt"), []byte("conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = wtPath
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("add", "result.txt")
+	git("commit", "-m", "conflicting change")
+
+	cc := runJSON(t, dir, "check-conflicts", "--repo", dir, "--task-id", ids[2], "--json")
+	if cc["conflicted"] != true {
+		t.Fatalf("check-conflicts of third task = %v, want true: %v", cc["conflicted"], cc)
+	}
+	out, err := run(t, dir, "merge-task", "--repo", dir, "--task-id", ids[2], "--confirm", "--json")
+	if err == nil {
+		t.Fatalf("merge of conflicting task succeeded: %s", out)
+	}
+	if !strings.Contains(out, "conflict") {
+		t.Fatalf("merge error does not name the conflict: %s", out)
+	}
+
+	st := runJSON(t, dir, "get-status", "--repo", dir, "--task-id", ids[2], "--json")
+	if st["status"] != "conflicted" {
+		t.Fatalf("status of conflicting task = %v, want conflicted", st["status"])
+	}
+
+	// A dirty, unmerged worktree needs force before it is removed.
+	if out, err := run(t, dir, "kill-task", "--repo", dir, "--task-id", ids[2], "--confirm", "--json"); err == nil {
+		t.Fatalf("kill without force succeeded: %s", out)
+	}
+	killed := runJSON(t, dir, "kill-task", "--repo", dir, "--task-id", ids[2], "--confirm", "--force", "--json")
+	if killed["removed"] != true || killed["status"] != "killed" {
+		t.Fatalf("kill result = %v, want removed/killed", killed)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("worktree still exists after kill: %v", err)
+	}
+
+	// The main branch now contains the two merged commits and no task branch.
+	mainLog := exec.Command("git", "log", "--oneline")
+	mainLog.Dir = dir
+	logOut, err := mainLog.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git log: %v", err)
+	}
+	if !strings.Contains(string(logOut), "merge task") {
+		t.Fatalf("main branch has no merge commits: %s", logOut)
+	}
+}
+
+func TestAttachModeRecordsTaskWithoutProcess(t *testing.T) {
+	dir := repo(t)
+	res := runJSON(t, dir, "create-task", "--repo", dir, "--name", "attached",
+		"--prompt", "verbatim", "--mode", "attach", "--json")
+	if res["mode"] != "attach" || res["status"] != "attached" {
+		t.Fatalf("create-task result = %v, want attach/attached", res)
+	}
+	if res["pid"] != nil || res["timeout"] != nil {
+		t.Fatalf("attach task must have no pid or timeout: %v", res)
+	}
+
+	id := res["task_id"].(string)
+	wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", id, "--timeout", "5", "--json")
+	if wait["outcome"] != "finished" {
+		t.Fatalf("wait on attached task = %v, want finished: %v", wait["outcome"], wait)
+	}
+	st := runJSON(t, dir, "get-status", "--repo", dir, "--task-id", id, "--json")
+	if st["status"] != "attached" || st["outcome"] != "unknown" {
+		t.Fatalf("attached status = %v/%v, want attached/unknown", st["status"], st["outcome"])
+	}
+
+	// An attached worktree may be a live session, so removal needs force.
+	if out, err := run(t, dir, "kill-task", "--repo", dir, "--task-id", id, "--confirm", "--json"); err == nil {
+		t.Fatalf("kill of attached worktree without force succeeded: %s", out)
+	}
+	killed := runJSON(t, dir, "kill-task", "--repo", dir, "--task-id", id, "--confirm", "--force", "--json")
+	if killed["removed"] != true {
+		t.Fatalf("force kill = %v, want removed", killed)
+	}
+}
