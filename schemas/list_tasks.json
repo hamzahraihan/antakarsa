@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/list_tasks.json",
+  "title": "list_tasks",
+  "description": "List recorded tasks so a host agent can decide what to wait for. Reads task state from SQLite.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "description": "Optional filter by status.",
+      "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"]
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "List of tasks.",
+      "additionalProperties": false,
+      "required": ["tasks"],
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["task_id", "name", "mode", "status", "branch", "worktree_path", "base_branch", "created_at"],
+            "properties": {
+              "task_id": { "type": "string" },
+              "name": { "type": "string" },
+              "mode": { "type": "string", "enum": ["launch", "attach"] },
+              "status": { "type": "string", "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"] },
+              "branch": { "type": "string" },
+              "worktree_path": { "type": "string" },
+              "base_branch": { "type": "string" },
+              "created_at": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
