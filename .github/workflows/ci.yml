@@ -37,3 +37,41 @@ jobs:
         run: go test -run=NONE -fuzz=FuzzParseEvent -fuzztime=30s ./internal/agent
       - name: Fuzz tool args
         run: go test -run=NONE -fuzz=FuzzToolArgs -fuzztime=30s ./internal/contract
+      - name: Fuzz schema validation
+        run: go test -run=NONE -fuzz=FuzzValidateArgs -fuzztime=30s ./internal/contract
+
+  ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install root tooling
+        run: npm install --no-audit --no-fund
+      - name: Generate contract types
+        run: npm run gen-types
+      - name: Generated types are current
+        run: git diff --exit-code -- packages/types/src/generated.ts
+      - name: Root typecheck and test
+        run: npm run typecheck && npm run lint && npm test
+      - name: Install and check opencode-plugin
+        run: npm install --no-audit --no-fund && npm run typecheck && npm run lint && npm test
+        working-directory: packages/opencode-plugin
+      - name: Install and check pi-plugin
+        run: npm install --no-audit --no-fund && npm run typecheck && npm run lint && npm test
+        working-directory: packages/pi-plugin
+      - name: Build real binary
+        run: go build -o "${RUNNER_TEMP}/antakarsa" ./cmd/antakarsa
+        env:
+          CGO_ENABLED: '0'
+      - name: Shim checks against real binary (opencode)
+        run: npm test
+        working-directory: packages/opencode-plugin
+        env:
+          ANTAKARSA_BIN: ${{ runner.temp }}/antakarsa
+      - name: Shim checks against real binary (pi)
+        run: npm test
+        working-directory: packages/pi-plugin
+        env:
+          ANTAKARSA_BIN: ${{ runner.temp }}/antakarsa
