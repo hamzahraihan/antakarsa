@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/version.json",
+  "title": "version",
+  "description": "Report the binary version, the contract version and the Go version used to build it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "$defs": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binary_version", "contract_version"],
+      "properties": {
+        "binary_version": { "type": "string" },
+        "contract_version": { "type": "string" },
+        "go_version": { "type": "string" }
+      }
+    }
+  }
+}
