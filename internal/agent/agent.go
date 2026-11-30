@@ -1,0 +1,167 @@
+// Package agent defines the abstract Agent interface and the scripted fake
+// agent. Core code only ever sees our own Event type, never agent-specific
+// output.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Event is one parsed line of agent output.
+type Event struct {
+	Type      string `json:"type"`
+	Message   string `json:"message,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
+// Command describes how to start an agent process. Path and Args are used
+// verbatim with os/exec, never through a shell.
+type Command struct {
+	Path string
+	Args []string
+	Dir  string
+	Env  []string
+	// Stdin, when set, is connected to the child's standard input.
+	Stdin io.Reader
+	// Cleanup releases resources created for the command (for example a
+	// temporary script file). The runner calls it after the process exits.
+	Cleanup func() error
+}
+
+// Request is what the core asks an agent to do.
+type Request struct {
+	Prompt         string
+	WorkDir        string
+	PermissionMode string
+	Model          string
+	ExtraArgs      []string
+}
+
+// DetectInfo reports whether an agent is available and which modes it supports.
+type DetectInfo struct {
+	Name    string
+	Found   bool
+	Version string
+	Path    string
+	Launch  bool
+	Attach  bool
+}
+
+// Profile is an agent's sandbox profile. Only a sandbox runner enforces it; the
+// Direct runner ignores it.
+type Profile struct {
+	ReadOnlyPaths []string
+	WritablePaths []string
+	Env           []string
+	NetworkHosts  []string
+}
+
+// Agent is the interface every supported agent implements.
+type Agent interface {
+	// Name is the stable adapter name used in results and the database.
+	Name() string
+	// Detect reports whether the agent is installed and usable.
+	Detect(ctx context.Context) (DetectInfo, error)
+	// BuildCommand returns the process to start for a request.
+	BuildCommand(ctx context.Context, req Request) (Command, error)
+	// ParseEvent turns one output line into an Event. The bool is false when
+	// the line carries no event and should be ignored.
+	ParseEvent(line []byte) (Event, bool)
+	// Resume reports the arguments needed to resume a session, if supported.
+	Resume(sessionID string) (args []string, ok bool)
+	// SandboxProfile returns the profile a sandbox runner must enforce.
+	SandboxProfile() Profile
+}
+
+// Script is the program the fake agent follows.
+type Script struct {
+	Files    []FileOp `json:"files,omitempty"`
+	Events   []Event  `json:"events,omitempty"`
+	SleepMS  int      `json:"sleep_ms,omitempty"`
+	ExitCode int      `json:"exit_code,omitempty"`
+	Stderr   string   `json:"stderr,omitempty"`
+}
+
+// FileOp writes a file relative to the agent's working directory.
+type FileOp struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// RunScript executes a script. It is the fake agent's whole behaviour and is
+// shared by the CLI subcommand and the test helper so both exercise the same
+// code. Files are written only inside workDir.
+func RunScript(script Script, workDir string, stdout, stderr io.Writer) int {
+	absWork, err := filepath.Abs(workDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "fake agent: resolve workdir: %v\n", err)
+		return 2
+	}
+	for _, f := range script.Files {
+		target, err := containedPath(absWork, f.Path)
+		if err != nil {
+			fmt.Fprintf(stderr, "fake agent: %v\n", err)
+			return 2
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			fmt.Fprintf(stderr, "fake agent: create dir for %s: %v\n", f.Path, err)
+			return 2
+		}
+		if err := os.WriteFile(target, []byte(f.Content), 0o644); err != nil {
+			fmt.Fprintf(stderr, "fake agent: write %s: %v\n", f.Path, err)
+			return 2
+		}
+	}
+
+	enc := json.NewEncoder(stdout)
+	for _, ev := range script.Events {
+		if err := enc.Encode(ev); err != nil {
+			fmt.Fprintf(stderr, "fake agent: emit event: %v\n", err)
+			return 2
+		}
+	}
+	if script.SleepMS > 0 {
+		time.Sleep(time.Duration(script.SleepMS) * time.Millisecond)
+	}
+	if script.Stderr != "" {
+		fmt.Fprint(stderr, script.Stderr)
+	}
+	return script.ExitCode
+}
+
+// containedPath joins rel to root and refuses anything that escapes root.
+func containedPath(root, rel string) (string, error) {
+	if rel == "" {
+		return "", fmt.Errorf("empty file path")
+	}
+	if filepath.IsAbs(rel) {
+		return "", fmt.Errorf("absolute file path %q is not allowed", rel)
+	}
+	joined := filepath.Join(root, rel)
+	back, err := filepath.Rel(root, joined)
+	if err != nil {
+		return "", fmt.Errorf("relative path for %q: %w", rel, err)
+	}
+	if back == ".." || strings.HasPrefix(back, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("file path %q escapes the working directory", rel)
+	}
+	return joined, nil
+}
+
+// DecodeScript reads a script from JSON.
+func DecodeScript(r io.Reader) (Script, error) {
+	var s Script
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&s); err != nil {
+		return Script{}, fmt.Errorf("decode script: %w", err)
+	}
+	return s, nil
+}
