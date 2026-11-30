@@ -1,0 +1,83 @@
+# Antakarsa
+
+Antakarsa gives every AI coding task its own git worktree and branch, and brings
+the result back safely. It does not care which agent or orchestrator does the
+work. The core is Go; host-agent plugins are added in later phases.
+
+This repository currently implements Phase 1: the core vertical slice with a
+scripted fake agent. The MCP server, real agent adapters and host bindings are
+not implemented yet.
+
+## Build
+
+```bash
+go build -o antakarsa ./cmd/antakarsa
+```
+
+Every command supports `--json` and writes exactly one JSON document to stdout;
+logs go to stderr.
+
+## Quickstart
+
+Run these in a git repository with at least one commit:
+
+```bash
+# Create three tasks. The default concurrency cap is 2; raise it for the demo.
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-a --prompt "ulw do work" --json
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-b --prompt "ulw do work" --json
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do work" --json
+
+# Wait for the launched agents, inspect their changes and merge two.
+./antakarsa wait --task-ids <id1>,<id2>,<id3> --timeout 60 --json
+./antakarsa list-tasks --json
+./antakarsa get-diff --task-id <id1> --stat --json
+./antakarsa check-conflicts --task-id <id1> --json
+./antakarsa merge-task --task-id <id1> --confirm --json
+./antakarsa merge-task --task-id <id2> --confirm --json
+
+# A task that conflicts needs force before its worktree is removed.
+./antakarsa check-conflicts --task-id <id3> --json
+./antakarsa kill-task --task-id <id3> --confirm --force --json
+```
+
+`create-task` also accepts `--mode attach`, which records the task without
+starting a process. An attached worktree may be a live session, so removing it
+always needs `--force`. Only `launch` mode can be sandboxed.
+
+The fake agent writes a file named `result.txt` in its worktree. Antakarsa
+commits that change on the task branch after the agent exits successfully; the
+merge gate then checks for conflicts and a non-empty diff before advancing the
+base branch. It never checks out, resets or cleans any working tree.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `create-task` | Create a worktree, branch and task record; launch or attach. |
+| `list-tasks` | List tasks, optionally filtered with `--status`. |
+| `get-status` | Show the state and outcome of one task. |
+| `wait` | Block until any listed task finishes or a timeout expires. |
+| `get-diff` | Show the reviewable diff of a task branch. |
+| `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
+| `merge-task` | Merge a reviewed task into its base branch with `--confirm`. |
+| `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
+| `doctor`, `--version` | Report versions and detected tools. |
+
+All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2
+invalid input, 3 merge conflict, 4 failed merge checks.
+
+## Checks
+
+```bash
+go build ./...
+go vet ./...
+staticcheck ./...
+test -z "$(gofmt -l .)"
+go test ./...
+go test -race ./...
+```
+
+The contract is documented in `docs/mcp-tools.md` and `docs/json-schema.md`;
+`schemas/` is the source of truth for tool arguments and results. See `ROADMAP.md`
+for the phase plan and `docs/host-matrix.md` for host support, which is still
+unverified.
