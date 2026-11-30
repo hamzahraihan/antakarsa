@@ -96,7 +96,7 @@ func handleDoctor(args []string) {
 
 	report := doctor.Collect(context.Background(), *repo, nil)
 	if report.CrossBoundary {
-		fmt.Fprintln(os.Stderr, "error: cross-boundary setup refused:", report.Reason)
+		fmt.Fprintln(os.Stderr, "error:", report.Reason)
 		os.Exit(contract.ExitError)
 	}
 	if !report.Supported && report.Reason != "" {

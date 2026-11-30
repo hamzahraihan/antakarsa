@@ -72,7 +72,7 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 	if prober == nil {
 		prober = defaultProber
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	for _, name := range agentNames {
 		version, found := prober(probeCtx, name)
@@ -91,12 +91,23 @@ func isWSLPath(path string) bool {
 }
 
 func defaultProber(ctx context.Context, name string) (string, bool) {
-	cmd := exec.CommandContext(ctx, name, "--version")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", false
+	candidates := []string{name}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, name+".cmd")
 	}
-	return strings.TrimSpace(string(out)), true
+	for _, candidate := range candidates {
+		if _, err := exec.LookPath(candidate); err != nil {
+			continue
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		out, err := exec.CommandContext(probeCtx, candidate, "--version").Output()
+		cancel()
+		if err != nil {
+			return "", true
+		}
+		return strings.TrimSpace(string(out)), true
+	}
+	return "", false
 }
 
 func locateBinary() string {
