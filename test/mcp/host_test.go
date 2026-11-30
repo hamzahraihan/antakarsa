@@ -1,0 +1,390 @@
+package mcp_test
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+var testBinary string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "antakarsa-mcp-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	name := "antakarsa"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	testBinary = filepath.Join(dir, name)
+	cmd := exec.Command("go", "build", "-o", testBinary, "../../cmd/antakarsa")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "build:", err)
+		_ = os.RemoveAll(dir)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type client struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	stderr bytes.Buffer
+	nextID int64
+}
+
+func start(t *testing.T, repo string) *client {
+	t.Helper()
+	cmd := exec.Command(testBinary, "mcp", "--repo", repo)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout)}
+	cmd.Stderr = &c.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	return c
+}
+
+func (c *client) send(t *testing.T, v map[string]any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.stdin.Write(append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func (c *client) read(t *testing.T) map[string]any {
+	t.Helper()
+	type result struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := c.stdout.ReadBytes('\n')
+		ch <- result{line, err}
+	}()
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			t.Fatalf("read response: %v (stderr: %s)", got.err, c.stderr.String())
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(got.line), &msg); err != nil {
+			t.Fatalf("stdout is not JSON-RPC: %s (%v)", got.line, err)
+		}
+		if msg["jsonrpc"] != "2.0" {
+			t.Fatalf("unexpected jsonrpc field: %v", msg["jsonrpc"])
+		}
+		return msg
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for JSON-RPC response")
+		return nil
+	}
+}
+
+func (c *client) call(t *testing.T, method string, params any) map[string]any {
+	t.Helper()
+	id := atomic.AddInt64(&c.nextID, 1)
+	c.send(t, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	for {
+		msg := c.read(t)
+		if rpcID, ok := msg["id"].(float64); ok && int64(rpcID) == id {
+			return msg
+		}
+		t.Fatalf("response id mismatch: got %v want %d", msg["id"], id)
+	}
+}
+
+func (c *client) notify(t *testing.T, method string, params any) {
+	t.Helper()
+	c.send(t, map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+func newRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	run("config", "user.name", "antakarsa-test")
+	run("config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "README.md")
+	run("commit", "-q", "-m", "init")
+	return dir
+}
+
+func resultMap(t *testing.T, response map[string]any) map[string]any {
+	t.Helper()
+	if response["error"] != nil {
+		t.Fatalf("unexpected JSON-RPC error: %v", response["error"])
+	}
+	result, ok := response["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("result is not an object: %v", response["result"])
+	}
+	return result
+}
+
+func toolMap(t *testing.T, response map[string]any, wantError bool) map[string]any {
+	t.Helper()
+	result := resultMap(t, response)
+	if got, _ := result["isError"].(bool); got != wantError {
+		t.Fatalf("isError=%t want %t: %v", got, wantError, result)
+	}
+	return result
+}
+
+func structured(t *testing.T, response map[string]any) map[string]any {
+	t.Helper()
+	result := toolMap(t, response, false)
+	obj, ok := result["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent missing: %v", result)
+	}
+	return obj
+}
+
+func TestHandshakeAndProtocolErrors(t *testing.T) {
+	c := start(t, newRepo(t))
+	init := resultMap(t, c.call(t, "initialize", map[string]any{"protocolVersion": "2025-06-18"}))
+	if init["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("protocol version not echoed: %v", init["protocolVersion"])
+	}
+	caps, ok := init["capabilities"].(map[string]any)
+	if !ok || caps["tools"] == nil || caps["resources"] == nil {
+		t.Fatalf("capabilities missing tools/resources: %v", init["capabilities"])
+	}
+	info, ok := init["serverInfo"].(map[string]any)
+	if !ok || info["name"] != "antakarsa" || info["version"] == "" {
+		t.Fatalf("serverInfo invalid: %v", init["serverInfo"])
+	}
+	if ping := resultMap(t, c.call(t, "ping", map[string]any{})); len(ping) != 0 {
+		t.Fatalf("ping result not empty: %v", ping)
+	}
+	c.notify(t, "notifications/initialized", map[string]any{})
+	second := c.call(t, "initialize", map[string]any{})
+	if second["error"] == nil {
+		t.Fatal("second initialize should fail")
+	}
+	unknown := c.call(t, "no/such/method", map[string]any{})
+	if unknown["error"] == nil {
+		t.Fatal("unknown method should fail")
+	}
+	if _, err := c.stdin.Write([]byte("{\"jsonrpc\":\"2.0\",\"id\":999,\"method\":\"ping\",\"params\":{bad}\n")); err != nil {
+		t.Fatal(err)
+	}
+	parse := c.read(t)
+	if parse["error"] == nil {
+		t.Fatalf("malformed JSON should produce a parse error: %v", parse)
+	}
+	if after := resultMap(t, c.call(t, "ping", map[string]any{})); len(after) != 0 {
+		t.Fatalf("server did not survive malformed input: %v", after)
+	}
+}
+
+func TestEightToolsLifecycle(t *testing.T) {
+	c := start(t, newRepo(t))
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	list := resultMap(t, c.call(t, "tools/list", map[string]any{}))
+	tools, _ := list["tools"].([]any)
+	if len(tools) != 8 {
+		t.Fatalf("want 8 tools, got %d", len(tools))
+	}
+	names := map[string]bool{}
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		name, _ := tool["name"].(string)
+		names[name] = true
+		if tool["inputSchema"] == nil || tool["outputSchema"] == nil {
+			t.Fatalf("tool %s missing schemas: %v", name, tool)
+		}
+	}
+	for _, want := range []string{"create_task", "list_tasks", "get_status", "wait", "get_diff", "check_conflicts", "merge_task", "kill_task"} {
+		if !names[want] {
+			t.Fatalf("tool %s missing", want)
+		}
+	}
+
+	created := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task",
+		"arguments": map[string]any{
+			"name": "issue-2-test", "prompt": "ulw do work", "mode": "launch", "timeout": 30,
+		},
+	}))
+	id, _ := created["task_id"].(string)
+	if id == "" || created["worktree_path"] == "" || created["branch"] == "" {
+		t.Fatalf("create_task result incomplete: %v", created)
+	}
+	if created["status"] != "running" && created["status"] != "attached" {
+		t.Fatalf("unexpected status: %v", created["status"])
+	}
+
+	waited := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "wait", "arguments": map[string]any{"task_ids": []string{id}, "timeout": 30},
+	}))
+	if waited["outcome"] != "finished" {
+		t.Fatalf("wait outcome: %v", waited["outcome"])
+	}
+
+	status := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "get_status", "arguments": map[string]any{"task_id": id},
+	}))
+	if status["task_id"] != id {
+		t.Fatalf("get_status mismatch: %v", status)
+	}
+
+	diff := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "get_diff", "arguments": map[string]any{"task_id": id, "stat": true},
+	}))
+	if !strings.Contains(fmt.Sprint(diff["diff"]), "result.txt") {
+		t.Fatalf("diff missing fake agent output: %v", diff["diff"])
+	}
+
+	conflicts := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "check_conflicts", "arguments": map[string]any{"task_id": id},
+	}))
+	if conflicts["conflicted"] != false {
+		t.Fatalf("unexpected conflict: %v", conflicts)
+	}
+
+	merged := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "merge_task", "arguments": map[string]any{"task_id": id, "confirm": true},
+	}))
+	if merged["merged"] != true {
+		t.Fatalf("merge failed: %v", merged)
+	}
+
+	listed := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "list_tasks", "arguments": map[string]any{},
+	}))
+	if listed["tasks"] == nil {
+		t.Fatalf("list_tasks missing tasks: %v", listed)
+	}
+
+	attached := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "issue-2-attach", "prompt": "ulw do work", "mode": "attach",
+		},
+	}))
+	if attached["status"] != "attached" || attached["pid"] != nil {
+		t.Fatalf("attach result wrong: %v", attached)
+	}
+}
+
+func TestHostileArgumentsAreToolErrors(t *testing.T) {
+	c := start(t, newRepo(t))
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+	cases := []map[string]any{
+		{"name": "create_task", "arguments": map[string]any{"name": "../escape", "prompt": "x", "mode": "launch", "extra": true}},
+		{"name": "merge_task", "arguments": map[string]any{"task_id": "missing", "confirm": false}},
+		{"name": "wait", "arguments": map[string]any{"task_ids": []string{}, "timeout": -1}},
+		{"name": "get_status", "arguments": map[string]any{"task_id": 42}},
+	}
+	for _, args := range cases {
+		toolMap(t, c.call(t, "tools/call", args), true)
+	}
+	if after := resultMap(t, c.call(t, "tools/list", map[string]any{})); after["tools"] == nil {
+		t.Fatal("server did not survive hostile arguments")
+	}
+}
+
+func TestTaskLogResources(t *testing.T) {
+	c := start(t, newRepo(t))
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+	created := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "issue-2-resource", "prompt": "ulw logs", "mode": "launch", "timeout": 30,
+		},
+	}))
+	id, _ := created["task_id"].(string)
+	listed := resultMap(t, c.call(t, "resources/list", map[string]any{}))
+	resources, _ := listed["resources"].([]any)
+	want := "antakarsa://task/" + id + "/log"
+	found := false
+	for _, raw := range resources {
+		resource, _ := raw.(map[string]any)
+		if resource["uri"] == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("resource %s not listed: %v", want, resources)
+	}
+	read := resultMap(t, c.call(t, "resources/read", map[string]any{"uri": want}))
+	contents, _ := read["contents"].([]any)
+	if len(contents) != 1 {
+		t.Fatalf("unexpected contents: %v", read["contents"])
+	}
+	entry, _ := contents[0].(map[string]any)
+	if entry["mimeType"] != "text/plain" {
+		t.Fatalf("unexpected mime type: %v", entry["mimeType"])
+	}
+	bad := c.call(t, "resources/read", map[string]any{"uri": "antakarsa://task/../../etc/passwd/log"})
+	if bad["error"] == nil {
+		t.Fatal("traversal URI should be refused")
+	}
+}
+
+func TestHandshakeIsFastAndStdoutIsClean(t *testing.T) {
+	c := start(t, newRepo(t))
+	startTime := time.Now()
+	response := c.call(t, "initialize", map[string]any{})
+	elapsed := time.Since(startTime)
+	if response["error"] != nil {
+		t.Fatalf("initialize failed: %v", response["error"])
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("handshake took %s (want <250ms)", elapsed)
+	}
+}
