@@ -1,0 +1,164 @@
+package contract
+
+// Envelope is the common top level of every --json result. A command writes
+// exactly one Envelope to stdout, so a host agent can parse output uniformly.
+type Envelope struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
+// VersionResult is the payload of `antakarsa --version --json`.
+type VersionResult struct {
+	BinaryVersion   string `json:"binary_version"`
+	ContractVersion string `json:"contract_version"`
+	GoVersion       string `json:"go_version,omitempty"`
+}
+
+// CreateTaskArgs are the arguments accepted by create_task.
+type CreateTaskArgs struct {
+	Name         string  `json:"name"`
+	Prompt       string  `json:"prompt"`
+	Mode         Mode    `json:"mode"`
+	WorktreeRoot string  `json:"worktree_root,omitempty"`
+	HostRoot     string  `json:"host_root,omitempty"`
+	Timeout      float64 `json:"timeout,omitempty"`
+}
+
+// CreateTaskResult is the immediate result of create_task. It never blocks on
+// agent work: in attach mode nothing is launched, so PID and Timeout are nil.
+type CreateTaskResult struct {
+	TaskID           string     `json:"task_id"`
+	WorktreePath     string     `json:"worktree_path"`
+	Branch           string     `json:"branch"`
+	RepoRoot         string     `json:"repo_root"`
+	Mode             Mode       `json:"mode"`
+	Status           TaskStatus `json:"status"`
+	PID              *int       `json:"pid"`
+	Timeout          *float64   `json:"timeout"`
+	GitignoreWarning *string    `json:"gitignore_warning"`
+}
+
+// TaskSummary is one entry of list_tasks.
+type TaskSummary struct {
+	TaskID       string     `json:"task_id"`
+	Name         string     `json:"name"`
+	Mode         Mode       `json:"mode"`
+	Status       TaskStatus `json:"status"`
+	Branch       string     `json:"branch"`
+	WorktreePath string     `json:"worktree_path"`
+	BaseBranch   string     `json:"base_branch"`
+	CreatedAt    string     `json:"created_at"`
+}
+
+// ListTasksResult is the payload of list_tasks.
+type ListTasksResult struct {
+	Tasks []TaskSummary `json:"tasks"`
+}
+
+// GetStatusResult is the payload of get_status. Outcome tells a crash, a hang
+// that hit the timeout and a clean exit apart.
+type GetStatusResult struct {
+	TaskID       string     `json:"task_id"`
+	Name         string     `json:"name"`
+	Mode         Mode       `json:"mode"`
+	Status       TaskStatus `json:"status"`
+	Outcome      Outcome    `json:"outcome"`
+	PID          *int       `json:"pid"`
+	SessionID    string     `json:"session_id"`
+	Branch       string     `json:"branch"`
+	BaseBranch   string     `json:"base_branch"`
+	WorktreePath string     `json:"worktree_path"`
+	RepoRoot     string     `json:"repo_root"`
+	ExitCode     *int       `json:"exit_code"`
+	CreatedAt    string     `json:"created_at"`
+	UpdatedAt    string     `json:"updated_at"`
+}
+
+// WaitArgs are the arguments accepted by wait.
+type WaitArgs struct {
+	TaskIDs []string `json:"task_ids"`
+	Timeout float64  `json:"timeout"`
+}
+
+// WaitResult is the payload of wait. It returns when any listed task finishes
+// or the timeout is reached, so a host agent never polls indefinitely.
+type WaitResult struct {
+	Outcome  string      `json:"outcome"`
+	Finished []string    `json:"finished"`
+	Pending  []string    `json:"pending"`
+	Tasks    []TaskState `json:"tasks"`
+}
+
+// TaskState is the per-task snapshot included in a wait result.
+type TaskState struct {
+	TaskID  string     `json:"task_id"`
+	Status  TaskStatus `json:"status"`
+	Outcome Outcome    `json:"outcome"`
+}
+
+// GetDiffArgs are the arguments accepted by get_diff.
+type GetDiffArgs struct {
+	TaskID string `json:"task_id"`
+	Stat   bool   `json:"stat,omitempty"`
+}
+
+// GetDiffResult is the payload of get_diff. Diff is the reviewable change of
+// the task branch against its base branch.
+type GetDiffResult struct {
+	TaskID     string `json:"task_id"`
+	Branch     string `json:"branch"`
+	BaseBranch string `json:"base_branch"`
+	Diff       string `json:"diff"`
+	Stat       string `json:"stat"`
+}
+
+// CheckConflictsArgs are the arguments accepted by check_conflicts.
+type CheckConflictsArgs struct {
+	TaskID string `json:"task_id"`
+}
+
+// CheckConflictsResult is the payload of check_conflicts. Conflicts is empty
+// when the branch merges cleanly into the base branch.
+type CheckConflictsResult struct {
+	TaskID     string   `json:"task_id"`
+	Branch     string   `json:"branch"`
+	BaseBranch string   `json:"base_branch"`
+	Conflicted bool     `json:"conflicted"`
+	Conflicts  []string `json:"conflicts"`
+}
+
+// MergeTaskArgs are the arguments accepted by merge_task. Confirm must be true
+// or the merge is refused.
+type MergeTaskArgs struct {
+	TaskID  string `json:"task_id"`
+	Confirm bool   `json:"confirm"`
+}
+
+// MergeTaskResult is the payload of merge_task.
+type MergeTaskResult struct {
+	TaskID     string     `json:"task_id"`
+	Branch     string     `json:"branch"`
+	BaseBranch string     `json:"base_branch"`
+	Status     TaskStatus `json:"status"`
+	Merged     bool       `json:"merged"`
+	Commit     string     `json:"commit"`
+	Reason     *string    `json:"reason"`
+}
+
+// KillTaskArgs are the arguments accepted by kill_task. Confirm must be true or
+// the kill is refused; Force is needed for a worktree that still holds changes.
+type KillTaskArgs struct {
+	TaskID  string `json:"task_id"`
+	Confirm bool   `json:"confirm"`
+	Force   bool   `json:"force,omitempty"`
+}
+
+// KillTaskResult is the payload of kill_task.
+type KillTaskResult struct {
+	TaskID       string     `json:"task_id"`
+	Status       TaskStatus `json:"status"`
+	WorktreePath string     `json:"worktree_path"`
+	Branch       string     `json:"branch"`
+	Removed      bool       `json:"removed"`
+	Reason       *string    `json:"reason"`
+}
