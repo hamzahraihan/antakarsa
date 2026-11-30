@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/wait.json",
+  "title": "wait",
+  "description": "Return when any listed task finishes or the timeout is reached. Never poll indefinitely. Only launch tasks have something to wait for; attached tasks are reported as finished immediately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_ids", "timeout"],
+  "properties": {
+    "task_ids": {
+      "type": "array",
+      "description": "Tasks to wait on.",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "timeout": {
+      "type": "number",
+      "description": "Maximum seconds to wait before returning.",
+      "exclusiveMinimum": 0
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Wait result. outcome is finished when at least one task finished before the timeout, timeout otherwise.",
+      "additionalProperties": false,
+      "required": ["outcome", "finished", "pending", "tasks"],
+      "properties": {
+        "outcome": { "type": "string", "enum": ["finished", "timeout"] },
+        "finished": {
+          "type": "array",
+          "description": "Task IDs that finished before the timeout.",
+          "items": { "type": "string" }
+        },
+        "pending": {
+          "type": "array",
+          "description": "Task IDs still running when the result was produced.",
+          "items": { "type": "string" }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["task_id", "status", "outcome"],
+            "properties": {
+              "task_id": { "type": "string" },
+              "status": { "type": "string", "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"] },
+              "outcome": { "type": "string", "enum": ["unknown", "clean_exit", "nonzero_exit", "crashed", "timed_out", "killed"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}
