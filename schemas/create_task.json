@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/create_task.json",
+  "title": "create_task",
+  "description": "Create a worktree and branch for a task and record it in SQLite. Returns immediately; it never blocks on agent work. In launch mode the agent process is started with its working directory in the worktree; in attach mode nothing is launched and the task is recorded with status attached.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "prompt", "mode"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Issue or session name. Slugged before use as a path; path separators, leading dashes, '.' and '..' are rejected or slugged. A collision gets a numeric suffix.",
+      "minLength": 1
+    },
+    "prompt": {
+      "type": "string",
+      "description": "Prompt passed to the agent verbatim. Orchestrator keywords such as ulw are never parsed, stripped or rewritten."
+    },
+    "mode": {
+      "type": "string",
+      "description": "Workspace mode.",
+      "enum": ["launch", "attach"]
+    },
+    "worktree_root": {
+      "type": "string",
+      "description": "Optional override for the worktree root. A path outside the project directory is accepted only through this override; when set, .gitignore is not touched.",
+      "minLength": 1
+    },
+    "host_root": {
+      "type": "string",
+      "description": "Optional host-requested worktree root, for a host that only accepts worktrees in its own directory. Checked for being ignored and handled by the same .gitignore rules as the default root.",
+      "minLength": 1
+    },
+    "timeout": {
+      "type": "number",
+      "description": "Optional wall-clock timeout in seconds for the launched agent. launch mode only; ignored for attach.",
+      "exclusiveMinimum": 0
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Immediate create_task result. attach tasks have status attached and carry no pid and no timeout.",
+      "additionalProperties": false,
+      "required": ["task_id", "worktree_path", "branch", "repo_root", "mode", "status"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "worktree_path": { "type": "string" },
+        "branch": { "type": "string" },
+        "repo_root": { "type": "string" },
+        "mode": { "type": "string", "enum": ["launch", "attach"] },
+        "status": { "type": "string", "enum": ["attached", "running"] },
+        "pid": { "type": ["integer", "null"], "description": "Process ID of the launched agent. Present for launch, null for attach." },
+        "timeout": { "type": ["number", "null"], "description": "Wall-clock timeout in seconds. Present for launch, null for attach." },
+        "gitignore_warning": { "type": ["string", "null"], "description": "Set when .ak/ could not be added to .gitignore; task creation still succeeds." }
+      }
+    }
+  }
+}
