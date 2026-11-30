@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/check_conflicts.json",
+  "title": "check_conflicts",
+  "description": "Detect conflicts between the task branch and its base branch before a merge is attempted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Task to check for conflicts.",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Conflict result against the base branch.",
+      "additionalProperties": false,
+      "required": ["task_id", "branch", "base_branch", "conflicted", "conflicts"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "branch": { "type": "string" },
+        "base_branch": { "type": "string" },
+        "conflicted": { "type": "boolean", "description": "True when merging the task branch into the base branch would conflict." },
+        "conflicts": {
+          "type": "array",
+          "description": "Conflicting file paths, empty when conflicted is false.",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
