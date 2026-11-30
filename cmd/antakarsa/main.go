@@ -16,7 +16,9 @@ import (
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/doctor"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/mcp"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/task"
@@ -37,6 +39,8 @@ func main() {
 		handleVersion(os.Args[2:])
 	case "doctor":
 		handleDoctor(os.Args[2:])
+	case "mcp":
+		handleMCP(os.Args[2:])
 	case "create-task":
 		handleCreateTask(os.Args[2:])
 	case "list-tasks":
@@ -66,7 +70,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: antakarsa <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task doctor version")
+	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task doctor mcp version")
 }
 
 func handleVersion(args []string) {
@@ -87,21 +91,62 @@ func handleVersion(args []string) {
 func handleDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	repo := fs.String("repo", ".", "repository root")
 	_ = fs.Parse(args)
-	gitVer := "unknown"
-	c := git.New(".")
-	if maj, min, err := c.Version(context.Background()); err == nil {
-		gitVer = fmt.Sprintf("%d.%d", maj, min)
+
+	report := doctor.Collect(context.Background(), *repo, nil)
+	if report.CrossBoundary {
+		fmt.Fprintln(os.Stderr, "error: cross-boundary setup refused:", report.Reason)
+		os.Exit(contract.ExitError)
 	}
-	info := map[string]any{
-		"binary_version":   contract.BinaryVersion,
-		"contract_version": contract.ContractVersion,
-		"git_version":      gitVer,
+	if !report.Supported && report.Reason != "" {
+		fmt.Fprintln(os.Stderr, "warning:", report.Reason)
 	}
 	if *jsonOut {
-		printJSON(info)
+		printJSON(report)
 	} else {
-		fmt.Printf("binary=%s contract=%s git=%s\n", contract.BinaryVersion, contract.ContractVersion, gitVer)
+		fmt.Print(report.Text())
+	}
+}
+
+// lazyMCPHandler initialises the core only on the first tool or resource call,
+// so the MCP handshake is answered before any database or git work begins.
+type lazyMCPHandler struct {
+	repo    string
+	session string
+	inner   mcp.MethodHandler
+	wired   *wired
+}
+
+func (l *lazyMCPHandler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *mcp.Error) {
+	if l.inner == nil {
+		w, err := wire(l.repo, l.session)
+		if err != nil {
+			return nil, &mcp.Error{Code: -32603, Message: err.Error()}
+		}
+		l.wired = w
+		l.inner = mcp.NewHandler(w.service)
+	}
+	return l.inner.Handle(ctx, method, params)
+}
+
+func (l *lazyMCPHandler) Close() {
+	if l.wired != nil && l.wired.store != nil {
+		_ = l.wired.store.Close()
+	}
+}
+
+func handleMCP(args []string) {
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	repo := fs.String("repo", ".", "repository root")
+	session := fs.String("session", "", "session id")
+	_ = fs.Parse(args)
+
+	h := &lazyMCPHandler{repo: *repo, session: *session}
+	defer h.Close()
+	srv := mcp.New(h, os.Stderr)
+	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
+		fail(err)
 	}
 }
 

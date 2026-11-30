@@ -1,0 +1,142 @@
+// Package doctor reports the environment Antakarsa will run in: the chosen
+// binary, versions, git, the platform and the agents it can detect.
+package doctor
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/git"
+)
+
+// AgentInfo is one detected agent and the workspace modes it supports. Attach
+// stays false until a Phase 0 check proves the binding for that host.
+type AgentInfo struct {
+	Name    string `json:"name"`
+	Found   bool   `json:"found"`
+	Version string `json:"version,omitempty"`
+	Launch  bool   `json:"launch"`
+	Attach  bool   `json:"attach"`
+}
+
+// Report is the complete doctor result, shared by text and JSON output.
+type Report struct {
+	Binary          string      `json:"binary"`
+	BinaryVersion   string      `json:"binary_version"`
+	ContractVersion string      `json:"contract_version"`
+	GoVersion       string      `json:"go_version"`
+	GitVersion      string      `json:"git_version"`
+	Platform        string      `json:"platform"`
+	Supported       bool        `json:"supported"`
+	Reason          string      `json:"reason,omitempty"`
+	CrossBoundary   bool        `json:"cross_boundary"`
+	Agents          []AgentInfo `json:"agents"`
+}
+
+// Prober reports an agent's version without executing a real agent in tests.
+type Prober func(ctx context.Context, name string) (version string, found bool)
+
+var agentNames = []string{"claude", "codex", "opencode", "omo", "omp", "pi", "gemini", "copilot"}
+
+// Collect builds a Report. Cross-boundary setups are flagged, not silently
+// accepted; a native unsupported platform is reported but still usable.
+func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
+	report := Report{
+		Binary:          locateBinary(),
+		BinaryVersion:   contract.BinaryVersion,
+		ContractVersion: contract.ContractVersion,
+		GoVersion:       runtime.Version(),
+		GitVersion:      "unknown",
+		Platform:        runtime.GOOS,
+		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
+		Agents:          []AgentInfo{},
+	}
+	if !report.Supported {
+		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
+	}
+	if runtime.GOOS == "windows" && (isWSLPath(repoRoot) || os.Getenv("WSL_DISTRO_NAME") != "") {
+		report.CrossBoundary = true
+		report.Reason = "cross-boundary setup refused: Windows host with a WSL repository; run the binary, plugin and repo in one environment"
+	}
+
+	if maj, min, err := git.New(repoRoot).Version(ctx); err == nil {
+		report.GitVersion = fmt.Sprintf("%d.%d", maj, min)
+	}
+	if prober == nil {
+		prober = defaultProber
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for _, name := range agentNames {
+		version, found := prober(probeCtx, name)
+		report.Agents = append(report.Agents, AgentInfo{
+			Name: name, Found: found, Version: version, Launch: found, Attach: false,
+		})
+	}
+	return report
+}
+
+func isWSLPath(path string) bool {
+	lower := strings.ToLower(filepath.ToSlash(path))
+	return strings.HasPrefix(lower, "//wsl$/") ||
+		strings.HasPrefix(lower, "//wsl.localhost/") ||
+		strings.HasPrefix(lower, "/mnt/")
+}
+
+func defaultProber(ctx context.Context, name string) (string, bool) {
+	cmd := exec.CommandContext(ctx, name, "--version")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+func locateBinary() string {
+	if override := strings.TrimSpace(os.Getenv("ANTAKARSA_BIN")); override != "" {
+		return override
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		name := "antakarsa"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		bundled := filepath.Join(filepath.Dir(exe), "bin", runtime.GOOS+"-"+runtime.GOARCH, name)
+		if _, statErr := os.Stat(bundled); statErr == nil {
+			return bundled
+		}
+	}
+	if path, err := exec.LookPath("antakarsa"); err == nil {
+		return path
+	}
+	return "antakarsa"
+}
+
+// Text renders every field in a stable, readable form.
+func (r Report) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "binary=%s\n", r.Binary)
+	fmt.Fprintf(&b, "binary_version=%s\n", r.BinaryVersion)
+	fmt.Fprintf(&b, "contract_version=%s\n", r.ContractVersion)
+	fmt.Fprintf(&b, "go_version=%s\n", r.GoVersion)
+	fmt.Fprintf(&b, "git_version=%s\n", r.GitVersion)
+	fmt.Fprintf(&b, "platform=%s\n", r.Platform)
+	fmt.Fprintf(&b, "supported=%t\n", r.Supported)
+	fmt.Fprintf(&b, "cross_boundary=%t\n", r.CrossBoundary)
+	if r.Reason != "" {
+		fmt.Fprintf(&b, "reason=%s\n", r.Reason)
+	}
+	for _, agent := range r.Agents {
+		fmt.Fprintf(&b, "agent=%s found=%t version=%q launch=%t attach=%t\n",
+			agent.Name, agent.Found, agent.Version, agent.Launch, agent.Attach)
+	}
+	return b.String()
+}

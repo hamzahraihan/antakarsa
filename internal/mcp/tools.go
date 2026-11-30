@@ -1,0 +1,195 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/task"
+)
+
+// ToolNames is the exact, ordered list of tools exposed over MCP.
+var ToolNames = []string{
+	"create_task",
+	"list_tasks",
+	"get_status",
+	"wait",
+	"get_diff",
+	"check_conflicts",
+	"merge_task",
+	"kill_task",
+}
+
+// Handler adapts JSON-RPC tool and resource methods to task.Service. It holds
+// no business logic: arguments are decoded into contract types and results are
+// returned unchanged.
+type Handler struct {
+	svc *task.Service
+}
+
+// NewHandler returns a Handler bound to a task service.
+func NewHandler(svc *task.Service) *Handler {
+	return &Handler{svc: svc}
+}
+
+// Handle implements MethodHandler for the eight tools and task-log resources.
+func (h *Handler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
+	switch method {
+	case "tools/list":
+		return h.listTools(), nil
+	case "tools/call":
+		return h.callTool(ctx, params)
+	case "resources/list":
+		return h.listResources(ctx), nil
+	case "resources/read":
+		return h.readResource(ctx, params)
+	default:
+		return nil, &Error{Code: CodeMethodNotFound, Message: "method not found: " + method}
+	}
+}
+
+func (h *Handler) listTools() map[string]any {
+	tools := make([]any, 0, len(ToolNames))
+	for _, name := range ToolNames {
+		schema, err := contract.LoadSchema(name)
+		if err != nil {
+			continue
+		}
+		tools = append(tools, map[string]any{
+			"name":         name,
+			"description":  schema["description"],
+			"inputSchema":  subset(schema, false),
+			"outputSchema": subset(schema, true),
+		})
+	}
+	return map[string]any{"tools": tools}
+}
+
+func subset(schema map[string]any, result bool) map[string]any {
+	if result {
+		defs, _ := schema["$defs"].(map[string]any)
+		sub, _ := defs["result"].(map[string]any)
+		return pick(sub)
+	}
+	return pick(schema)
+}
+
+func pick(schema map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range []string{"type", "properties", "required", "additionalProperties", "description"} {
+		if value, ok := schema[key]; ok {
+			out[key] = value
+		}
+	}
+	if _, ok := out["type"]; !ok {
+		out["type"] = "object"
+	}
+	return out
+}
+
+func (h *Handler) callTool(ctx context.Context, params json.RawMessage) (any, *Error) {
+	var request struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(params, &request); err != nil {
+		return nil, &Error{Code: CodeInvalidParams, Message: "invalid tools/call params: " + err.Error()}
+	}
+	known := false
+	for _, name := range ToolNames {
+		if name == request.Name {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, &Error{Code: CodeInvalidParams, Message: "unknown tool: " + request.Name}
+	}
+	if len(request.Arguments) == 0 {
+		request.Arguments = json.RawMessage(`{}`)
+	}
+	if err := contract.ValidateArgs(request.Name, request.Arguments); err != nil {
+		return ToolError(err), nil
+	}
+
+	switch request.Name {
+	case "create_task":
+		var args contract.CreateTaskArgs
+		decode(&args, request.Arguments)
+		if args.AgentPlugins == "none" {
+			return ToolError(contract.Wrap(contract.ErrUnsupported,
+				"agent fake cannot disable host plugins; use agent_plugins=inherit")), nil
+		}
+		result, err := h.svc.Create(ctx, args)
+		return toolResult(result, err)
+	case "list_tasks":
+		var args contract.ListTasksArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.ListTasks(ctx, args)
+		return toolResult(result, err)
+	case "get_status":
+		var args contract.GetStatusArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.GetStatus(ctx, args)
+		return toolResult(result, err)
+	case "wait":
+		var args contract.WaitArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.WaitArgs(ctx, args)
+		return toolResult(result, err)
+	case "get_diff":
+		var args contract.GetDiffArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.Diff(ctx, args)
+		return toolResult(result, err)
+	case "check_conflicts":
+		var args contract.CheckConflictsArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.CheckConflictsArgs(ctx, args)
+		return toolResult(result, err)
+	case "merge_task":
+		var args contract.MergeTaskArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.Merge(ctx, args)
+		return toolResult(result, err)
+	case "kill_task":
+		var args contract.KillTaskArgs
+		decode(&args, request.Arguments)
+		result, err := h.svc.Kill(ctx, args)
+		return toolResult(result, err)
+	}
+	return nil, &Error{Code: CodeInternalError, Message: "tool not implemented: " + request.Name}
+}
+
+func decode(dst any, raw json.RawMessage) {
+	_ = json.Unmarshal(raw, dst)
+}
+
+func toolResult(result any, err error) (any, *Error) {
+	if err != nil {
+		return ToolError(err), nil
+	}
+	encoded, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		return ToolError(marshalErr), nil
+	}
+	return map[string]any{
+		"content":           []any{map[string]any{"type": "text", "text": string(encoded)}},
+		"structuredContent": result,
+		"isError":           false,
+	}, nil
+}
+
+func toolURIs(result contract.ListTasksResult) []any {
+	uris := make([]any, 0, len(result.Tasks))
+	for _, t := range result.Tasks {
+		uris = append(uris, map[string]any{
+			"uri":         "antakarsa://task/" + string(t.TaskID) + "/log",
+			"name":        fmt.Sprintf("Task %s log", t.TaskID),
+			"description": "Persisted task events in sequence order",
+			"mimeType":    "text/plain",
+		})
+	}
+	return uris
+}
