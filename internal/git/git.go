@@ -1,0 +1,425 @@
+// Package git is the only place in Antakarsa that shells out to the git
+// binary. Every invocation uses an argv slice; no shell string is ever built.
+// It never runs a command that mutates the user's main working tree
+// (checkout, reset, clean, stash): task operations work on the task worktree
+// only, and the merge gate runs outside the working tree entirely.
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// ErrGitNotFound means the git binary could not be found on PATH.
+var ErrGitNotFound = errors.New("git binary not found")
+
+// ErrOldGit means the installed git is older than the feature needs.
+var ErrOldGit = errors.New("git version too old")
+
+// ErrMergeConflict means the two branches do not merge cleanly.
+var ErrMergeConflict = errors.New("branches conflict")
+
+// minMergeTreeMinor is the first git 2.x release with `merge-tree --write-tree`
+// (git 2.38). Anything older cannot run the merge gate.
+const minMergeTreeMinor = 38
+
+// Client runs git commands against one repository. RepoRoot is the working
+// tree the client operates on; WorkDir, when set, is the directory the command
+// runs in (a task worktree, for example).
+type Client struct {
+	// RepoRoot is the absolute path of the repository working tree.
+	RepoRoot string
+	// WorkDir is the directory to run commands in. It defaults to RepoRoot.
+	WorkDir string
+}
+
+// New returns a Client for the repository at repoRoot.
+func New(repoRoot string) *Client {
+	return &Client{RepoRoot: repoRoot}
+}
+
+// InWorktree returns a Client whose commands run inside dir, which may be a
+// linked worktree of the same repository.
+func (c *Client) InWorktree(dir string) *Client {
+	return &Client{RepoRoot: c.RepoRoot, WorkDir: dir}
+}
+
+func (c *Client) dir() string {
+	if c.WorkDir != "" {
+		return c.WorkDir
+	}
+	return c.RepoRoot
+}
+
+// run executes git with argv and returns stdout. A non-zero exit is returned as
+// an error carrying stderr, never as a panic.
+func (c *Client) run(ctx context.Context, args ...string) (string, error) {
+	stdout, _, err := c.runFull(ctx, args...)
+	return stdout, err
+}
+
+// runFull executes git and returns stdout, stderr and any error, so callers
+// that need to inspect stderr (merge-tree, for example) can do so.
+func (c *Client) runFull(ctx context.Context, args ...string) (string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = c.dir()
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		var execErr *exec.Error
+		if errors.As(err, &execErr) {
+			return stdout.String(), stderr.String(), fmt.Errorf("%w: %v", ErrGitNotFound, execErr)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return stdout.String(), stderr.String(), fmt.Errorf("git %s: %w", strings.Join(args, " "), ctxErr)
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return stdout.String(), stderr.String(), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), stderr.String(), nil
+}
+
+// Version reports the installed git version as major and minor numbers.
+func (c *Client) Version(ctx context.Context) (major, minor int, err error) {
+	out, err := c.run(ctx, "version")
+	if err != nil {
+		return 0, 0, err
+	}
+	// "git version 2.49.0.windows.1"
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) < 3 {
+		return 0, 0, fmt.Errorf("unexpected git version output %q", out)
+	}
+	parts := strings.Split(fields[2], ".")
+	if len(parts) < 2 {
+		return 0, 0, fmt.Errorf("unexpected git version output %q", out)
+	}
+	major, err = strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse git major version from %q: %w", out, err)
+	}
+	minor, err = strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse git minor version from %q: %w", out, err)
+	}
+	return major, minor, nil
+}
+
+// CheckMergeTreeSupport fails when git is too old for `merge-tree --write-tree`.
+func (c *Client) CheckMergeTreeSupport(ctx context.Context) error {
+	major, minor, err := c.Version(ctx)
+	if err != nil {
+		return err
+	}
+	if major < 2 || (major == 2 && minor < minMergeTreeMinor) {
+		return fmt.Errorf("%w: merge-tree --write-tree needs git 2.%d or newer, found %d.%d",
+			ErrOldGit, minMergeTreeMinor, major, minor)
+	}
+	return nil
+}
+
+// Toplevel resolves the absolute path of the repository working tree that dir
+// belongs to. It works inside a linked worktree, where .git is a file.
+func (c *Client) Toplevel(ctx context.Context) (string, error) {
+	out, err := c.run(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSpace(out)
+	if path == "" {
+		return "", errors.New("git rev-parse returned an empty toplevel")
+	}
+	return filepath.Clean(path), nil
+}
+
+// CurrentBranch reports the checked-out branch name. It returns an empty string
+// when HEAD is detached.
+func (c *Client) CurrentBranch(ctx context.Context) (string, error) {
+	out, err := c.run(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	branch := strings.TrimSpace(out)
+	if branch == "HEAD" {
+		return "", nil
+	}
+	return branch, nil
+}
+
+// ResolveRef resolves ref to a commit hash.
+func (c *Client) ResolveRef(ctx context.Context, ref string) (string, error) {
+	out, err := c.run(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// BranchExists reports whether a local branch exists.
+func (c *Client) BranchExists(ctx context.Context, branch string) (bool, error) {
+	_, _, err := c.runFull(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(err.Error(), "needed a single revision") {
+		return false, nil
+	}
+	// --quiet suppresses output and exits non-zero when the ref is missing.
+	return false, nil
+}
+
+// IsIgnored reports whether path is matched by any ignore rule. It is how the
+// worktree module decides whether it must append .ak/ to .gitignore.
+func (c *Client) IsIgnored(ctx context.Context, path string) (bool, error) {
+	_, _, err := c.runFull(ctx, "check-ignore", "-q", "--", path)
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(err.Error(), "exit status 1") || strings.Contains(err.Error(), "no such path") {
+		return false, nil
+	}
+	return false, nil
+}
+
+// Worktree is one entry of `git worktree list`.
+type Worktree struct {
+	Path   string
+	HEAD   string
+	Branch string
+	Bare   bool
+}
+
+// WorktreeAdd creates a worktree at path on a new branch based on base.
+func (c *Client) WorktreeAdd(ctx context.Context, path, branch, base string) error {
+	_, err := c.run(ctx, "worktree", "add", "-b", branch, "--", path, base)
+	return err
+}
+
+// WorktreeAddExisting creates a worktree at path from an existing branch.
+func (c *Client) WorktreeAddExisting(ctx context.Context, path, branch string) error {
+	_, err := c.run(ctx, "worktree", "add", "--", path, branch)
+	return err
+}
+
+// WorktreeList parses `git worktree list --porcelain` into structured entries.
+// The porcelain format is stable across git versions, unlike the default output.
+func (c *Client) WorktreeList(ctx context.Context) ([]Worktree, error) {
+	out, err := c.run(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var worktrees []Worktree
+	var current *Worktree
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			if current != nil {
+				worktrees = append(worktrees, *current)
+			}
+			current = &Worktree{Path: strings.TrimPrefix(line, "worktree ")}
+		case strings.HasPrefix(line, "HEAD ") && current != nil:
+			current.HEAD = strings.TrimPrefix(line, "HEAD ")
+		case strings.HasPrefix(line, "branch ") && current != nil:
+			ref := strings.TrimPrefix(line, "branch ")
+			current.Branch = strings.TrimPrefix(ref, "refs/heads/")
+		case line == "bare" && current != nil:
+			current.Bare = true
+		case line == "detached" && current != nil:
+			current.Branch = ""
+		}
+	}
+	if current != nil {
+		worktrees = append(worktrees, *current)
+	}
+	return worktrees, nil
+}
+
+// WorktreeRemove removes the worktree at path. It refuses a dirty worktree
+// unless force is set, and git refuses to remove the main worktree regardless.
+func (c *Client) WorktreeRemove(ctx context.Context, path string, force bool) error {
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, "--", path)
+	_, err := c.run(ctx, args...)
+	return err
+}
+
+// WorktreePrune clears bookkeeping for worktrees deleted outside git.
+func (c *Client) WorktreePrune(ctx context.Context) error {
+	_, err := c.run(ctx, "worktree", "prune")
+	return err
+}
+
+// StatusPorcelain reports the raw `git status --porcelain` output for the
+// worktree. An empty result means the worktree is clean.
+func (c *Client) StatusPorcelain(ctx context.Context) (string, error) {
+	return c.run(ctx, "status", "--porcelain")
+}
+
+// IsClean reports whether the worktree has no staged, unstaged or untracked
+// changes.
+func (c *Client) IsClean(ctx context.Context) (bool, error) {
+	out, err := c.StatusPorcelain(ctx)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) == "", nil
+}
+
+// UnmergedCommits counts commits on branch that are not reachable from base.
+func (c *Client) UnmergedCommits(ctx context.Context, branch, base string) (int, error) {
+	out, err := c.run(ctx, "rev-list", "--count", base+".."+branch)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("parse commit count %q: %w", out, err)
+	}
+	return n, nil
+}
+
+// Diff returns the diff of branch against base, optionally limited to a stat
+// summary. The diff is the reviewable change a user sees before merging.
+func (c *Client) Diff(ctx context.Context, base, branch string, stat bool) (string, error) {
+	args := []string{"diff"}
+	if stat {
+		args = append(args, "--stat")
+	}
+	args = append(args, base+"..."+branch)
+	return c.run(ctx, args...)
+}
+
+// DiffNameOnly lists the paths changed between base and branch.
+func (c *Client) DiffNameOnly(ctx context.Context, base, branch string) ([]string, error) {
+	out, err := c.run(ctx, "diff", "--name-only", base+"..."+branch)
+	if err != nil {
+		return nil, err
+	}
+	return splitLines(out), nil
+}
+
+// MergeTreeResult is the outcome of a merge-tree check.
+type MergeTreeResult struct {
+	// Tree is the tree object of a clean merge; empty when there is a conflict.
+	Tree string
+	// Conflicts lists the paths that conflict, one per stage.
+	Conflicts []string
+}
+
+// MergeTree runs `git merge-tree --write-tree` to detect conflicts without
+// touching the index or working tree. A clean merge returns a result with no
+// conflicts; a conflicting merge returns ErrMergeConflict wrapping the paths.
+// It distinguishes conflicts (exit 1) from real errors (exit > 1).
+func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeResult, error) {
+	if err := c.CheckMergeTreeSupport(ctx); err != nil {
+		return MergeTreeResult{}, err
+	}
+	stdout, stderr, err := c.runFull(ctx, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch)
+	if err == nil {
+		return MergeTreeResult{Tree: firstLine(stdout)}, nil
+	}
+	if ctx.Err() != nil {
+		return MergeTreeResult{}, err
+	}
+	// A conflict exits 1 and prints the conflicted paths. Anything else is a
+	// real error (bad ref, missing object) and must not be reported as a conflict.
+	if isExitStatus(err, 1) {
+		conflicts := splitLines(stdout)
+		return MergeTreeResult{Conflicts: conflicts}, fmt.Errorf("%w: %s",
+			ErrMergeConflict, strings.Join(conflicts, ", "))
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = err.Error()
+	}
+	return MergeTreeResult{}, fmt.Errorf("git merge-tree: %s", msg)
+}
+
+// MergeFastForwardOnly merges branch into the current branch of this worktree,
+// refusing anything but a fast-forward. It never runs in the main tree: the
+// caller passes a client bound to a dedicated worktree or uses MergeCommit.
+func (c *Client) MergeFastForwardOnly(ctx context.Context, branch string) error {
+	_, err := c.run(ctx, "merge", "--ff-only", "--no-edit", branch)
+	return err
+}
+
+// MergeCommit merges branch into the current branch with an explicit commit
+// message. It is used by the merge gate after its checks pass.
+func (c *Client) MergeCommit(ctx context.Context, branch, message string) error {
+	_, err := c.run(ctx, "merge", "--no-ff", "--no-edit", "-m", message, branch)
+	return err
+}
+
+// AddAll stages every change in the worktree.
+func (c *Client) AddAll(ctx context.Context) error {
+	_, err := c.run(ctx, "add", "-A")
+	return err
+}
+
+// Commit records the staged changes with message and returns the new commit.
+func (c *Client) Commit(ctx context.Context, message string) (string, error) {
+	if _, err := c.run(ctx, "commit", "--no-gpg-sign", "-m", message); err != nil {
+		return "", err
+	}
+	return c.ResolveRef(ctx, "HEAD")
+}
+
+// HasStagedChanges reports whether the index differs from HEAD.
+func (c *Client) HasStagedChanges(ctx context.Context) (bool, error) {
+	_, _, err := c.runFull(ctx, "diff", "--cached", "--quiet")
+	if err == nil {
+		return false, nil
+	}
+	if isExitStatus(err, 1) {
+		return true, nil
+	}
+	return false, err
+}
+
+// isExitStatus reports whether err is a git command exiting with code.
+func isExitStatus(err error, code int) bool {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode() == code
+	}
+	return strings.Contains(err.Error(), "exit status "+strconv.Itoa(code))
+}
+
+func splitLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func firstLine(s string) string {
+	lines := splitLines(s)
+	if len(lines) == 0 {
+		return ""
+	}
+	return lines[0]
+}
