@@ -1,15 +1,23 @@
 # MCP tools
 
-Phase 2 will add `antakarsa mcp`, a stdio server exposing the eight task tools
-below. Phase 1 ships the same operations through the CLI (`cmd/antakarsa`). The
+`antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the eight task tools
+below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
+The contract version is `1.1.0`; the binary version is `0.1.0`.
+
+The server writes protocol messages only to stdout and logs only to stderr. It
+answers `initialize` before opening a database or running git, so a headless
+host does not drop it before the first turn. Messages are compact JSON objects
+separated by newlines. `ping` is answered; `notifications/initialized` and
+`notifications/cancelled` produce no response. `resources/list` and
+`resources/read` expose task logs.
 
 All tools take structured arguments. Prompts are passed through verbatim:
 orchestrator keywords such as `ulw` are never parsed or rewritten.
 
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
-| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
+| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
 | `list_tasks` | none | `tasks[]` | Returns tasks newest first. |
 | `get_status` | `task_id` | task fields including `status` and `outcome` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
@@ -22,6 +30,18 @@ Statuses: `attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
 `conflicted`, `merged`. Outcomes: `unknown`, `clean_exit`, `nonzero_exit`,
 `crashed`, `timed_out`, `killed`.
 
-Task logs are MCP resources. In `launch` mode Antakarsa controls the process and
-sandbox; in `attach` mode it does not, and a host may commit or change git
-config on its own. Only `launch` can be sandboxed.
+Task logs are MCP resources at `antakarsa://task/<task_id>/log`, with
+`text/plain` contents built from persisted task events. The task ID must match
+`^[A-Za-z0-9_-]{1,128}$`; path traversal is refused.
+
+A tool-level failure is returned as a result with `isError: true` and an
+actionable text message, so a bad call cannot tear down the protocol stream.
+Protocol failures (parse error, invalid request, unknown method, invalid params,
+internal error) use JSON-RPC error codes -32700, -32600, -32601, -32602 and
+-32603. A panic is recovered at the request boundary and returned as -32603;
+the next request still succeeds. Destructive tools keep the same `confirm` and
+`force` arguments over MCP as over the CLI.
+
+In `launch` mode Antakarsa controls the process and sandbox; in `attach` mode it
+does not, and a host may commit or change git config on its own. Only `launch`
+can be sandboxed.

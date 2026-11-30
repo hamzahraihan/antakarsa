@@ -1,9 +1,11 @@
 # JSON schema and `--json` output
 
 `schemas/` holds the JSON Schema definitions for tool arguments and results.
-`internal/contract` mirrors those field names in Go, and TypeScript types are
-generated from the schemas in Phase 2. Never hand-write a type that duplicates
-a schema.
+`internal/contract` mirrors those field names in Go and embeds the schema files
+for validation; TypeScript types are generated from the same files with
+`npm run gen-types`. Never hand-write a type that duplicates a schema. Go
+validation is fail-closed: a schema keyword the validator does not implement is
+an error, so adding a keyword forces the validator to be updated.
 
 `common.json` defines the shared vocabulary: mode (`launch` or `attach`), status
 (`attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
@@ -39,5 +41,9 @@ Errors are written to stderr and mapped to exit codes by
 conflict, 4 failed merge checks. A conflict or failed check still returns a
 result payload to the caller through the MCP layer in Phase 2.
 
-The contract version is `1.0.0` and the binary version is `0.1.0`. Shims check
-the contract version at startup and refuse a mismatch.
+The contract version is `1.1.0` and the binary version is `0.1.0`.
+`schemas/contract.json` holds the version shared with generated TypeScript
+types. Shims check the contract version at startup and refuse a mismatch, naming
+both the detected and supported versions. A change to any tool, argument or
+result updates `schemas/`, `docs/mcp-tools.md`, the tool tables at the bottom of
+each skill and the contract version in the same change.

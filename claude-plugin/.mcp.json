@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "antakarsa": {
+      "command": "antakarsa",
+      "args": ["mcp"]
+    }
+  }
+}

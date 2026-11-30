@@ -4,9 +4,9 @@ Antakarsa gives every AI coding task its own git worktree and branch, and brings
 the result back safely. It does not care which agent or orchestrator does the
 work. The core is Go; host-agent plugins are added in later phases.
 
-This repository currently implements Phase 1: the core vertical slice with a
-scripted fake agent. The MCP server, real agent adapters and host bindings are
-not implemented yet.
+This repository implements Phases 1 and 2: the core vertical slice with a
+scripted fake agent, plus the stdio MCP server and host-facing skills. Real
+agent adapters, agentbox and host bindings are not implemented yet.
 
 ## Build
 
@@ -44,6 +44,13 @@ ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do
 starting a process. An attached worktree may be a live session, so removing it
 always needs `--force`. Only `launch` mode can be sandboxed.
 
+To drive Antakarsa from an MCP host, register the server with command
+`antakarsa` and argument `mcp`, then follow `skills/antakarsa/SKILL.md`. The
+host-facing skills are `skills/antakarsa/SKILL.md` and
+`skills/opencode/SKILL.md`; the Claude Code plugin carries a byte-identical copy
+of the canonical skill. Task logs are MCP resources at
+`antakarsa://task/<task_id>/log`.
+
 The fake agent writes a file named `result.txt` in its worktree. Antakarsa
 commits that change on the task branch after the agent exits successfully; the
 merge gate then checks for conflicts and a non-empty diff before advancing the
@@ -61,7 +68,8 @@ base branch. It never checks out, resets or cleans any working tree.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
-| `doctor`, `--version` | Report versions and detected tools. |
+| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary and detected agents with supported modes. |
+| `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
 
 All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2
 invalid input, 3 merge conflict, 4 failed merge checks.
