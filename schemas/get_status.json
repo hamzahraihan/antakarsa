@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/get_status.json",
+  "title": "get_status",
+  "description": "Report a task's status, PID and session ID, and process outcome, so a host agent can tell a crash, hang, timeout and clean exit apart.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Task to report on.",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Task status. An attached task has status attached, no pid and outcome unknown.",
+      "additionalProperties": false,
+      "required": ["task_id", "name", "mode", "status", "outcome", "session_id", "branch", "base_branch", "worktree_path", "repo_root", "created_at", "updated_at"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "name": { "type": "string" },
+        "mode": { "type": "string", "enum": ["launch", "attach"] },
+        "status": { "type": "string", "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"] },
+        "outcome": { "type": "string", "enum": ["unknown", "clean_exit", "nonzero_exit", "crashed", "timed_out", "killed"] },
+        "pid": { "type": ["integer", "null"], "description": "Process ID while running; null once exited or for attach." },
+        "session_id": { "type": "string", "description": "Agent session ID reported by the adapter, empty when unavailable." },
+        "branch": { "type": "string" },
+        "base_branch": { "type": "string" },
+        "worktree_path": { "type": "string" },
+        "repo_root": { "type": "string" },
+        "exit_code": { "type": ["integer", "null"], "description": "Process exit code, when it exited." },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}
