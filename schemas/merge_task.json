@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/merge_task.json",
+  "title": "merge_task",
+  "description": "Merge a task branch into its base branch after running the merge gate. Every commit on the task branch is treated as untrusted. The merge runs the same checks as check_conflicts, requires a reviewable diff, and refuses when checks fail. Requires an explicit confirm.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id", "confirm"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Task to merge.",
+      "minLength": 1
+    },
+    "confirm": {
+      "type": "boolean",
+      "description": "Must be true. A destructive operation; merging without confirmation is refused.",
+      "const": true
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Merge result. status is merged when the base branch advanced, failed when the gate refused.",
+      "additionalProperties": false,
+      "required": ["task_id", "branch", "base_branch", "status", "merged", "commit"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "branch": { "type": "string" },
+        "base_branch": { "type": "string" },
+        "status": { "type": "string", "enum": ["merged", "failed"] },
+        "merged": { "type": "boolean" },
+        "commit": { "type": "string", "description": "Merge commit hash, empty when merged is false." },
+        "reason": { "type": ["string", "null"], "description": "Why the merge was refused, when merged is false." }
+      }
+    }
+  }
+}
