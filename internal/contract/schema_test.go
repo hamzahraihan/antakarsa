@@ -1,0 +1,343 @@
+package contract
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/hamzahraihan/antakarsa/schemas"
+)
+
+// schemaFiles is the complete set of JSON documents shipped in schemas/,
+// including the definitions-only common.json. contract.json is added by the
+// contract-version work and must be embedded as well.
+var schemaFiles = []string{
+	"check_conflicts.json",
+	"common.json",
+	"create_task.json",
+	"get_diff.json",
+	"get_status.json",
+	"kill_task.json",
+	"list_tasks.json",
+	"merge_task.json",
+	"version.json",
+	"wait.json",
+	"contract.json",
+}
+
+func TestEmbeddedSchemasContainContractFiles(t *testing.T) {
+	for _, name := range schemaFiles {
+		data, err := fs.ReadFile(schemas.FS, name)
+		if err != nil {
+			t.Errorf("schemas.FS is missing %s: %v", name, err)
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Errorf("schemas.FS/%s is not valid JSON: %v", name, err)
+		}
+	}
+}
+
+func TestLoadSchemaRejectsUnsupportedKeyword(t *testing.T) {
+	fsys := fstest.MapFS{
+		"bogus.json": &fstest.MapFile{
+			Data: []byte(`{"type":"object","oneOf":[{"type":"string"}]}`),
+		},
+	}
+	_, err := loadSchema(fsys, "bogus")
+	if err == nil {
+		t.Fatal("loadSchema accepted a schema with oneOf")
+	}
+	for _, want := range []string{"oneOf", "bogus.json"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("errors.Is(%v, ErrInvalidInput) = false, want true", err)
+	}
+}
+
+func TestLoadSchemaRejectsUnsupportedKeywordInNestedDef(t *testing.T) {
+	fsys := fstest.MapFS{
+		"bogus.json": &fstest.MapFile{
+			Data: []byte(`{"type":"object","$defs":{"result":{"type":"object","properties":{"x":{"pattern":"^a"}}}}}`),
+		},
+	}
+	_, err := loadSchema(fsys, "bogus")
+	if err == nil {
+		t.Fatal("loadSchema accepted a nested unsupported keyword")
+	}
+	for _, want := range []string{"pattern", "$defs.result.properties.x"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+func TestLoadSchemaRejectsUnsupportedForms(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema string
+		want   string
+	}{
+		{"additionalProperties true", `{"type":"object","additionalProperties":true}`, "additionalProperties"},
+		{"additionalProperties schema", `{"type":"object","additionalProperties":{"type":"string"}}`, "additionalProperties"},
+		{"other format", `{"type":"string","format":"email"}`, "format"},
+		{"unknown type", `{"type":"weird"}`, "weird"},
+		{"unknown union type", `{"type":["string","weird"]}`, "weird"},
+		{"tuple items", `{"type":"array","items":[{"type":"string"}]}`, "items"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"bogus.json": &fstest.MapFile{Data: []byte(tc.schema)},
+			}
+			_, err := loadSchema(fsys, "bogus")
+			if err == nil {
+				t.Fatalf("loadSchema accepted %s", tc.schema)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadSchemaCommonDefinitions(t *testing.T) {
+	schema, err := LoadSchema("common")
+	if err != nil {
+		t.Fatalf("LoadSchema(common): %v", err)
+	}
+	if _, ok := schema["$defs"]; !ok {
+		t.Fatal("common schema has no $defs")
+	}
+	if err := ValidateResult("common", map[string]any{"ok": true}); err == nil {
+		t.Fatal("ValidateResult(common) should fail: common has no $defs.result")
+	}
+}
+
+func TestValidateArgsUnknownTool(t *testing.T) {
+	if err := ValidateArgs("no_such_tool", []byte(`{}`)); err == nil {
+		t.Fatal("ValidateArgs with an unknown tool succeeded")
+	}
+}
+
+func decodeResult(t *testing.T, raw string) any {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		t.Fatalf("decode result %q: %v", raw, err)
+	}
+	return value
+}
+
+func TestValidArgsAndResults(t *testing.T) {
+	cases := []struct {
+		tool   string
+		args   string
+		result string
+	}{
+		{
+			tool:   "create_task",
+			args:   `{"name":"issue-42","prompt":"ulw add auth","mode":"launch","timeout":30}`,
+			result: `{"task_id":"t_1","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","repo_root":"/repo","mode":"launch","status":"running","pid":4242,"timeout":30,"gitignore_warning":null}`,
+		},
+		{
+			tool:   "list_tasks",
+			args:   `{}`,
+			result: `{"tasks":[{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","branch":"ak/issue-42","worktree_path":".ak/worktree-issue-42","base_branch":"main","created_at":"2026-11-30T10:00:00Z"}]}`,
+		},
+		{
+			tool:   "get_status",
+			args:   `{"task_id":"t_1"}`,
+			result: `{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","outcome":"unknown","pid":4242,"session_id":"s-1","branch":"ak/issue-42","base_branch":"main","worktree_path":".ak/worktree-issue-42","repo_root":"/repo","exit_code":null,"created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:01:00.123456789Z"}`,
+		},
+		{
+			tool:   "wait",
+			args:   `{"task_ids":["t_1"],"timeout":30}`,
+			result: `{"outcome":"finished","finished":["t_1"],"pending":[],"tasks":[{"task_id":"t_1","status":"completed","outcome":"clean_exit"}]}`,
+		},
+		{
+			tool:   "get_diff",
+			args:   `{"task_id":"t_1","stat":true}`,
+			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","diff":"+x","stat":"1 file"}`,
+		},
+		{
+			tool:   "check_conflicts",
+			args:   `{"task_id":"t_1"}`,
+			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","conflicted":false,"conflicts":[]}`,
+		},
+		{
+			tool:   "merge_task",
+			args:   `{"task_id":"t_1","confirm":true}`,
+			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","status":"merged","merged":true,"commit":"abc123","reason":null}`,
+		},
+		{
+			tool:   "kill_task",
+			args:   `{"task_id":"t_1","confirm":true,"force":true}`,
+			result: `{"task_id":"t_1","status":"killed","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","removed":true,"reason":null}`,
+		},
+		{
+			tool:   "version",
+			args:   `{}`,
+			result: `{"binary_version":"0.1.0","contract_version":"1.0.0","go_version":"go1.27.1"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			if err := ValidateArgs(tc.tool, []byte(tc.args)); err != nil {
+				t.Errorf("ValidateArgs(%s, %s): %v", tc.tool, tc.args, err)
+			}
+			if err := ValidateResult(tc.tool, decodeResult(t, tc.result)); err != nil {
+				t.Errorf("ValidateResult(%s, %s): %v", tc.tool, tc.result, err)
+			}
+		})
+	}
+}
+
+func TestValidateArgsAcceptsPositiveFractionalTimeout(t *testing.T) {
+	// The schema declares timeout as a number with exclusiveMinimum 0, so a
+	// positive fraction is valid; only non-positive values are rejected.
+	if err := ValidateArgs("create_task", []byte(`{"name":"x","prompt":"x","mode":"launch","timeout":0.5}`)); err != nil {
+		t.Fatalf("positive fractional timeout should be valid: %v", err)
+	}
+}
+
+func TestInvalidArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		args string
+	}{
+		{"wrong type for name", "create_task", `{"name":42,"prompt":"x","mode":"launch"}`},
+		{"missing required", "create_task", `{"name":"x","prompt":"x"}`},
+		{"extra property", "create_task", `{"name":"x","prompt":"x","mode":"launch","bogus":1}`},
+		{"short name", "create_task", `{"name":"","prompt":"x","mode":"launch"}`},
+		{"bad mode enum", "create_task", `{"name":"x","prompt":"x","mode":"sandbox"}`},
+		{"negative timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":-1}`},
+		{"negative fractional timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":-0.5}`},
+		{"zero timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":0}`},
+		{"string timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":"30"}`},
+		{"empty task_ids", "wait", `{"task_ids":[],"timeout":30}`},
+		{"empty id in task_ids", "wait", `{"task_ids":[""],"timeout":30}`},
+		{"wrong item type", "wait", `{"task_ids":[1],"timeout":30}`},
+		{"extra property in wait", "wait", `{"task_ids":["t_1"],"timeout":30,"bogus":true}`},
+		{"merge confirm false", "merge_task", `{"task_id":"t_1","confirm":false}`},
+		{"kill confirm false", "kill_task", `{"task_id":"t_1","confirm":false}`},
+		{"top-level array", "create_task", `[]`},
+		{"top-level null", "create_task", `null`},
+		{"trailing token", "check_conflicts", `{"task_id":"t_1"} {"task_id":"t_2"}`},
+		{"malformed JSON", "create_task", `{`},
+		{"empty input", "create_task", ``},
+		{"bad status enum", "list_tasks", `{"status":"bogus"}`},
+		{"stat wrong type", "get_diff", `{"task_id":"t_1","stat":"yes"}`},
+		{"empty task_id", "check_conflicts", `{"task_id":""}`},
+		{"version extra property", "version", `{"bogus":1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateArgs(tc.tool, []byte(tc.args))
+			if err == nil {
+				t.Fatalf("ValidateArgs(%s, %s) succeeded, want error", tc.tool, tc.args)
+			}
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("errors.Is(%v, ErrInvalidInput) = false, want true", err)
+			}
+		})
+	}
+}
+
+func TestInvalidResults(t *testing.T) {
+	cases := []struct {
+		name   string
+		tool   string
+		result string
+	}{
+		{
+			"fractional pid", "create_task",
+			`{"task_id":"t_1","worktree_path":"w","branch":"b","repo_root":"r","mode":"launch","status":"running","pid":1.5}`,
+		},
+		{
+			"string pid", "create_task",
+			`{"task_id":"t_1","worktree_path":"w","branch":"b","repo_root":"r","mode":"launch","status":"running","pid":"42"}`,
+		},
+		{
+			"missing required", "create_task", `{"task_id":"t_1"}`,
+		},
+		{
+			"extra property", "create_task",
+			`{"task_id":"t_1","worktree_path":"w","branch":"b","repo_root":"r","mode":"launch","status":"running","bogus":1}`,
+		},
+		{
+			"bad status enum", "create_task",
+			`{"task_id":"t_1","worktree_path":"w","branch":"b","repo_root":"r","mode":"launch","status":"bogus"}`,
+		},
+		{
+			"bad date-time", "get_status",
+			`{"task_id":"t_1","name":"n","mode":"launch","status":"running","outcome":"unknown","session_id":"s","branch":"b","base_branch":"main","worktree_path":"w","repo_root":"r","created_at":"not-a-date","updated_at":"2026-11-30T10:00:00Z"}`,
+		},
+		{
+			"wrong outcome type", "get_status",
+			`{"task_id":"t_1","name":"n","mode":"launch","status":"running","outcome":42,"session_id":"s","branch":"b","base_branch":"main","worktree_path":"w","repo_root":"r","created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:00:00Z"}`,
+		},
+		{
+			"missing created_at in item", "list_tasks",
+			`{"tasks":[{"task_id":"t_1","name":"n","mode":"launch","status":"running","branch":"b","worktree_path":"w","base_branch":"main"}]}`,
+		},
+		{
+			"bad outcome enum", "wait",
+			`{"outcome":"maybe","finished":[],"pending":[],"tasks":[]}`,
+		},
+		{
+			"wrong merged type", "merge_task",
+			`{"task_id":"t_1","branch":"b","base_branch":"main","status":"merged","merged":"yes","commit":"c"}`,
+		},
+		{
+			"missing contract_version", "version", `{"binary_version":"0.1.0"}`,
+		},
+		{
+			"wrong conflicts type", "check_conflicts",
+			`{"task_id":"t_1","branch":"b","base_branch":"main","conflicted":false,"conflicts":"x"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateResult(tc.tool, decodeResult(t, tc.result))
+			if err == nil {
+				t.Fatalf("ValidateResult(%s, %s) succeeded, want error", tc.tool, tc.result)
+			}
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("errors.Is(%v, ErrInvalidInput) = false, want true", err)
+			}
+		})
+	}
+}
+
+func TestValidateResultAcceptsGoValues(t *testing.T) {
+	result := map[string]any{
+		"task_id":       "t_1",
+		"worktree_path": "w",
+		"branch":        "b",
+		"repo_root":     "r",
+		"mode":          "launch",
+		"status":        "running",
+		"pid":           float64(4242),
+		"timeout":       float64(30),
+	}
+	if err := ValidateResult("create_task", result); err != nil {
+		t.Fatalf("ValidateResult with float64 numbers: %v", err)
+	}
+	if err := ValidateResult("version", VersionResult{
+		BinaryVersion:   BinaryVersion,
+		ContractVersion: ContractVersion,
+	}); err != nil {
+		t.Fatalf("ValidateResult with a struct: %v", err)
+	}
+}
