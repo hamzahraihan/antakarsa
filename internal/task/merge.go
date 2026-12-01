@@ -12,9 +12,9 @@ import (
 )
 
 // Merge runs the merge gate: it requires confirmation, checks conflicts and a
-// non-empty diff, then merges. A checked-out base branch is fast-forwarded when
-// git can do so safely; otherwise the ref advances and the result carries a
-// warning about the stale checkout.
+// non-empty diff, then merges. When RefreshBase is true, a checked-out base
+// branch is fast-forwarded if git can do so safely; otherwise the ref advances
+// and the result carries a warning about the stale checkout.
 func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contract.MergeTaskResult, error) {
 	if !args.Confirm {
 		return contract.MergeTaskResult{}, contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true")
@@ -66,14 +66,15 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		return contract.MergeTaskResult{}, err
 	}
 
-	result, err := s.git.MergeNoWorktree(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID))
+	result, err := s.git.MergeBase(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID), args.RefreshBase)
 	if err != nil {
 		return contract.MergeTaskResult{}, err
 	}
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusMerged), t.Outcome, t.ExitCode, t.Error)
 	var warning *string
-	if result.Warning != "" {
-		warning = &result.Warning
+	if result.Warning != nil {
+		msg := mergeWarning(t.BaseBranch, result.Warning)
+		warning = &msg
 	}
 	return contract.MergeTaskResult{
 		TaskID:     t.ID,
@@ -84,6 +85,16 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		Commit:     result.Commit,
 		Warning:    warning,
 	}, nil
+}
+
+// mergeWarning turns a git refresh warning into the human-readable message
+// returned by merge_task. It deliberately does not print a shell command: the
+// host must decide how to reconcile a checkout with local changes.
+func mergeWarning(base string, w *git.MergeWarning) string {
+	if w.Stale {
+		return fmt.Sprintf("base branch %q advanced, but its checkout at %s could not be fast-forwarded (%s); that checkout still shows the previous commit. Preserve any local changes there and refresh it before continuing.", base, w.Path, w.Detail)
+	}
+	return fmt.Sprintf("base branch %q was refreshed at %s, but git reported: %s. Verify that checkout before continuing.", base, w.Path, w.Detail)
 }
 
 // Kill terminates a launched agent and removes its worktree when safe.
