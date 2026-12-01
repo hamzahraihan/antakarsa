@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
 )
@@ -19,11 +20,12 @@ import (
 // AgentInfo is one detected agent and the workspace modes it supports. Attach
 // stays false until a Phase 0 check proves the binding for that host.
 type AgentInfo struct {
-	Name    string `json:"name"`
-	Found   bool   `json:"found"`
-	Version string `json:"version,omitempty"`
-	Launch  bool   `json:"launch"`
-	Attach  bool   `json:"attach"`
+	Name        string `json:"name"`
+	Found       bool   `json:"found"`
+	Version     string `json:"version,omitempty"`
+	Launch      bool   `json:"launch"`
+	Attach      bool   `json:"attach"`
+	PluginsNone bool   `json:"plugins_none"`
 }
 
 // Report is the complete doctor result, shared by text and JSON output.
@@ -38,12 +40,25 @@ type Report struct {
 	Reason          string      `json:"reason,omitempty"`
 	CrossBoundary   bool        `json:"cross_boundary"`
 	Agents          []AgentInfo `json:"agents"`
+	// AgentsError reports a malformed definition file; the remaining agents
+	// are still reported.
+	AgentsError string `json:"agents_error,omitempty"`
 }
 
 // Prober reports an agent's version without executing a real agent in tests.
 type Prober func(ctx context.Context, name string) (version string, found bool)
 
-var agentNames = []string{"claude", "codex", "opencode", "omo", "omp", "pi", "gemini", "copilot"}
+// adapterList is the set of adapters doctor reports: the fake agent, the
+// built-in adapters, then every definition file.
+func adapterList(repoRoot string) ([]agent.Agent, error) {
+	adapters := []agent.Agent{&agent.Fake{}}
+	adapters = append(adapters, agent.BuiltinAdapters()...)
+	defs, err := agent.LoadDefinitions(agent.DefinitionsDir(repoRoot))
+	if err != nil {
+		return adapters, err
+	}
+	return append(adapters, defs...), nil
+}
 
 // Collect builds a Report. Cross-boundary setups are flagged, not silently
 // accepted; a native unsupported platform is reported but still usable.
@@ -74,13 +89,30 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	for _, name := range agentNames {
-		version, found := prober(probeCtx, name)
-		report.Agents = append(report.Agents, AgentInfo{
-			Name: name, Found: found, Version: version, Launch: found, Attach: false,
-		})
+	for _, a := range mustAdapters(repoRoot, &report) {
+		info := AgentInfo{
+			Name:        a.Name(),
+			Launch:      true,
+			Attach:      false,
+			PluginsNone: agent.ValidateRequest(a, agent.Request{AgentPlugins: "none"}) == nil,
+		}
+		if prober != nil {
+			info.Version, info.Found = prober(probeCtx, a.Name())
+		} else if detected, _ := a.Detect(probeCtx); detected.Found {
+			info.Found, info.Version = true, detected.Version
+		}
+		report.Agents = append(report.Agents, info)
 	}
 	return report
+}
+
+// mustAdapters is adapterList with the load error recorded on the report.
+func mustAdapters(repoRoot string, report *Report) []agent.Agent {
+	adapters, err := adapterList(repoRoot)
+	if err != nil {
+		report.AgentsError = err.Error()
+	}
+	return adapters
 }
 
 func isWSLPath(path string) bool {
@@ -145,9 +177,12 @@ func (r Report) Text() string {
 	if r.Reason != "" {
 		fmt.Fprintf(&b, "reason=%s\n", r.Reason)
 	}
+	if r.AgentsError != "" {
+		fmt.Fprintf(&b, "agents_error=%s\n", r.AgentsError)
+	}
 	for _, agent := range r.Agents {
-		fmt.Fprintf(&b, "agent=%s found=%t version=%q launch=%t attach=%t\n",
-			agent.Name, agent.Found, agent.Version, agent.Launch, agent.Attach)
+		fmt.Fprintf(&b, "agent=%s found=%t version=%q launch=%t attach=%t plugins_none=%t\n",
+			agent.Name, agent.Found, agent.Version, agent.Launch, agent.Attach, agent.PluginsNone)
 	}
 	return b.String()
 }

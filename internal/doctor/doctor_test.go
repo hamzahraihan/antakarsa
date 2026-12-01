@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,7 +15,7 @@ func fakeProber(ctx context.Context, name string) (string, bool) {
 	return "", false
 }
 
-func TestCollectReportsVersionsAndAgents(t *testing.T) {
+func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
@@ -24,23 +26,79 @@ func TestCollectReportsVersionsAndAgents(t *testing.T) {
 	if report.Platform == "" {
 		t.Fatal("platform missing")
 	}
-	if len(report.Agents) != 8 {
-		t.Fatalf("want 8 probed agents, got %d", len(report.Agents))
+	if report.AgentsError != "" {
+		t.Fatalf("unexpected adapter load error: %s", report.AgentsError)
 	}
+
+	got := make([]string, 0, len(report.Agents))
 	found := 0
-	for _, agent := range report.Agents {
-		if agent.Attach {
-			t.Fatalf("attach must stay unverified for %s", agent.Name)
+	for _, a := range report.Agents {
+		got = append(got, a.Name)
+		if a.Attach {
+			t.Fatalf("attach must stay unverified for %s", a.Name)
 		}
-		if agent.Found {
+		if a.Found {
 			found++
-			if agent.Name != "claude" || agent.Version != "1.0.127" || !agent.Launch {
-				t.Fatalf("unexpected detected agent: %+v", agent)
+			if a.Name != "claude" || a.Version != "1.0.127" || !a.Launch {
+				t.Fatalf("unexpected detected agent: %+v", a)
 			}
 		}
 	}
+	if names := strings.Join(got, ","); names != "fake,claude,omo" {
+		t.Fatalf("adapters = %q, want fake,claude,omo", names)
+	}
 	if found != 1 {
 		t.Fatalf("want one detected agent, got %d", found)
+	}
+	for _, a := range report.Agents {
+		if a.PluginsNone {
+			t.Fatalf("%s claims it can run without host plugins", a.Name)
+		}
+	}
+}
+
+func TestCollectListsDataFileAgent(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	def := `{"name":"testagent","binary":"testagent-bin","args":["run","{workdir}","{prompt}"]}`
+	if err := os.WriteFile(filepath.Join(agentsDir, "testagent.json"), []byte(def), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report := Collect(context.Background(), dir, fakeProber)
+	if len(report.Agents) != 4 {
+		t.Fatalf("adapters = %d, want 4: %+v", len(report.Agents), report.Agents)
+	}
+	if report.Agents[3].Name != "testagent" || !report.Agents[3].Launch {
+		t.Fatalf("data-file agent = %+v", report.Agents[3])
+	}
+	if !strings.Contains(report.Text(), "agent=testagent") {
+		t.Fatalf("text does not list the data-file agent: %s", report.Text())
+	}
+}
+
+func TestCollectRecordsMalformedDefinition(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "bad.json"), []byte(`{"name":"broken"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report := Collect(context.Background(), dir, fakeProber)
+	if report.AgentsError == "" || !strings.Contains(report.AgentsError, "bad.json") {
+		t.Fatalf("agents error = %q, want it to name the file", report.AgentsError)
+	}
+	if len(report.Agents) != 3 {
+		t.Fatalf("built-in adapters were lost: %+v", report.Agents)
+	}
+	if !strings.Contains(report.Text(), "agents_error=") {
+		t.Fatalf("text does not report the adapter error: %s", report.Text())
 	}
 }
 
@@ -55,7 +113,7 @@ func TestBinaryLookupHonoursOverride(t *testing.T) {
 func TestTextContainsEveryField(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	text := report.Text()
-	for _, field := range []string{"binary=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agent=claude"} {
+	for _, field := range []string{"binary=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agent=claude", "plugins_none="} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %s: %s", field, text)
 		}

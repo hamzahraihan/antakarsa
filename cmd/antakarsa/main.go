@@ -114,13 +114,14 @@ func handleDoctor(args []string) {
 type lazyMCPHandler struct {
 	repo    string
 	session string
+	agent   string
 	inner   mcp.MethodHandler
 	wired   *wired
 }
 
 func (l *lazyMCPHandler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *mcp.Error) {
 	if l.inner == nil {
-		w, err := wire(l.repo, l.session)
+		w, err := wire(l.repo, l.session, l.agent)
 		if err != nil {
 			return nil, &mcp.Error{Code: -32603, Message: err.Error()}
 		}
@@ -140,9 +141,10 @@ func handleMCP(args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
 	session := fs.String("session", "", "session id")
+	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
 	_ = fs.Parse(args)
 
-	h := &lazyMCPHandler{repo: *repo, session: *session}
+	h := &lazyMCPHandler{repo: *repo, session: *session, agent: *agentName}
 	defer h.Close()
 	srv := mcp.New(h, os.Stderr)
 	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
@@ -158,7 +160,7 @@ type wired struct {
 	dbPath   string
 }
 
-func wire(repoRoot string, sessionID string) (*wired, error) {
+func wire(repoRoot string, sessionID string, agentName string) (*wired, error) {
 	abs, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return nil, err
@@ -171,12 +173,48 @@ func wire(repoRoot string, sessionID string) (*wired, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dbDir, defaultDBName)
-	st, err := store.Open(context.Background(), dbPath)
+	svc, st, err := buildService(abs, dbPath, sessionID, agentName)
 	if err != nil {
 		return nil, err
 	}
-	g := git.New(abs)
-	fake := &agent.Fake{Script: defaultFakeScript()}
+	return &wired{repoRoot: abs, store: st, git: git.New(abs), service: svc, dbPath: dbPath}, nil
+}
+
+// selectAgent resolves the adapter for one task: the explicit name, then
+// ANTAKARSA_AGENT, then the fake agent. Built-in and definition-file adapters
+// share one registry, so a data file never shadows a built-in.
+func selectAgent(repoRoot, name string) (agent.Agent, error) {
+	if strings.TrimSpace(name) == "" {
+		name = strings.TrimSpace(os.Getenv("ANTAKARSA_AGENT"))
+	}
+	if name == "" || name == "fake" {
+		return &agent.Fake{Script: defaultFakeScript()}, nil
+	}
+	reg, err := agent.LoadRegistry(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	a, ok := reg.Get(name)
+	if !ok {
+		available := append([]string{"fake"}, reg.Available()...)
+		return nil, contract.Wrap(contract.ErrInvalidInput,
+			"unknown agent %q; available: %s", name, strings.Join(available, ", "))
+	}
+	return a, nil
+}
+
+// buildService resolves the agent and wires the core around one database.
+func buildService(repoRoot, dbPath, sessionID, agentName string) (*task.Service, *store.Store, error) {
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	g := git.New(repoRoot)
+	a, err := selectAgent(repoRoot, agentName)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, err
+	}
 
 	maxConc := 2
 	if v := os.Getenv("ANTAKARSA_MAX_CONCURRENT"); v != "" {
@@ -184,14 +222,14 @@ func wire(repoRoot string, sessionID string) (*wired, error) {
 			maxConc = n
 		}
 	}
-	svc := task.New(abs, st, g, fake, runner.Direct{}, task.Config{
+	svc := task.New(repoRoot, st, g, a, runner.Direct{}, task.Config{
 		SessionID:     sessionID,
 		MaxConcurrent: maxConc,
 		LaunchSupervisor: func(taskID string) error {
-			return spawnSupervisor(abs, dbPath, taskID)
+			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name())
 		},
 	})
-	return &wired{repoRoot: abs, store: st, git: g, service: svc, dbPath: dbPath}, nil
+	return svc, st, nil
 }
 
 func defaultFakeScript() agent.Script {
@@ -201,12 +239,12 @@ func defaultFakeScript() agent.Script {
 	}
 }
 
-func spawnSupervisor(repoRoot, dbPath, taskID string) error {
+func spawnSupervisor(repoRoot, dbPath, taskID, agentName string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "__supervise", "--repo", repoRoot, "--db", dbPath, taskID)
+	cmd := exec.Command(exe, "__supervise", "--repo", repoRoot, "--db", dbPath, "--agent", agentName, taskID)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
@@ -226,10 +264,12 @@ func handleCreateTask(args []string) {
 	worktreeRoot := fs.String("worktree-root", "", "worktree root override")
 	hostRoot := fs.String("host-root", "", "host binding root")
 	session := fs.String("session", "", "session id")
+	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
+	agentPlugins := fs.String("agent-plugins", "inherit", "host plugins: inherit or none")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
 
-	w, err := wire(*repo, *session)
+	w, err := wire(*repo, *session, *agentName)
 	if err != nil {
 		fail(err)
 	}
@@ -242,6 +282,7 @@ func handleCreateTask(args []string) {
 		WorktreeRoot: *worktreeRoot,
 		HostRoot:     *hostRoot,
 		Timeout:      *timeout,
+		AgentPlugins: *agentPlugins,
 	})
 	if err != nil {
 		fail(err)
@@ -259,7 +300,7 @@ func handleListTasks(args []string) {
 	status := fs.String("status", "", "filter by status")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -283,7 +324,7 @@ func handleGetStatus(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -306,7 +347,7 @@ func handleWait(args []string) {
 	timeout := fs.Float64("timeout", 60, "timeout in seconds")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -336,7 +377,7 @@ func handleGetDiff(args []string) {
 	stat := fs.Bool("stat", false, "include stat")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -358,7 +399,7 @@ func handleCheckConflicts(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -382,7 +423,7 @@ func handleMergeTask(args []string) {
 	refreshBase := fs.Bool("refresh-base", false, "fast-forward a checked-out base branch")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -406,7 +447,7 @@ func handleKillTask(args []string) {
 	force := fs.Bool("force", false, "force removal")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "")
+	w, err := wire(*repo, "", "fake")
 	if err != nil {
 		fail(err)
 	}
@@ -439,6 +480,7 @@ func handleSupervise(args []string) {
 	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
 	db := fs.String("db", "", "db path")
+	agentName := fs.String("agent", "fake", "agent adapter name")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
 		fmt.Fprintln(os.Stderr, "supervise requires task id")
@@ -446,18 +488,15 @@ func handleSupervise(args []string) {
 	}
 	taskID := fs.Args()[0]
 
-	st, err := store.Open(context.Background(), *db)
-	if err != nil {
-		fail(err)
-	}
-	defer st.Close()
 	abs, _ := filepath.Abs(*repo)
 	if r, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = r
 	}
-	g := git.New(abs)
-	fake := &agent.Fake{Script: defaultFakeScript()}
-	svc := task.New(abs, st, g, fake, runner.Direct{}, task.Config{})
+	svc, st, err := buildService(abs, *db, "", *agentName)
+	if err != nil {
+		fail(err)
+	}
+	defer st.Close()
 	if err := svc.Supervise(context.Background(), taskID); err != nil {
 		fail(err)
 	}
