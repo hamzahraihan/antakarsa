@@ -17,7 +17,7 @@ import (
 )
 
 // SchemaVersion is the version of the on-disk schema this package expects.
-const SchemaVersion = "1"
+const SchemaVersion = "2"
 
 // ErrNotFound means the requested task does not exist.
 var ErrNotFound = errors.New("task not found")
@@ -107,6 +107,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			status          TEXT NOT NULL,
 			outcome         TEXT NOT NULL DEFAULT 'unknown',
 			agent           TEXT NOT NULL DEFAULT '',
+			agent_plugins   TEXT NOT NULL DEFAULT 'inherit',
 			repo_root       TEXT NOT NULL,
 			worktree_path   TEXT NOT NULL,
 			branch          TEXT NOT NULL,
@@ -138,11 +139,34 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("apply schema: %w", err)
 		}
 	}
+	// agent_plugins was added after the first release. CREATE TABLE covers new
+	// databases; an existing one needs the column added once.
+	if err := s.ensureAgentPluginsColumn(ctx); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO meta(key, value) VALUES('schema_version', ?)
 		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SchemaVersion)
 	if err != nil {
 		return fmt.Errorf("record schema version: %w", err)
+	}
+	return nil
+}
+
+// ensureAgentPluginsColumn adds the agent_plugins column to a database created
+// before it existed. Identifiers are compile-time constants, never input.
+func (s *Store) ensureAgentPluginsColumn(ctx context.Context) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'agent_plugins'`).Scan(&n); err != nil {
+		return fmt.Errorf("inspect tasks columns: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE tasks ADD COLUMN agent_plugins TEXT NOT NULL DEFAULT 'inherit'`); err != nil {
+		return fmt.Errorf("add agent_plugins column: %w", err)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
@@ -34,11 +35,16 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	plugins := t.AgentPlugins
+	if plugins == "" {
+		plugins = "inherit"
+	}
+
 	stopWatch := make(chan struct{})
 	defer close(stopWatch)
 	go s.watchKill(runCtx, taskID, cancel, stopWatch)
 
-	cmd, err := s.agent.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath})
+	cmd, err := s.agent.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath, AgentPlugins: plugins})
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
@@ -49,6 +55,15 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	if logFile != nil {
 		defer logFile.Close()
 	}
+
+	// An adapter whose completion rule reads the event stream settles the run
+	// as soon as its terminal event arrives; the process is then stopped.
+	var tracker agent.Tracker
+	if factory, ok := s.agent.(agent.TrackerFactory); ok {
+		tracker = factory.NewTracker()
+	}
+	var trackMu sync.Mutex
+	trackSettled, trackSuccess, trackMessage := false, false, ""
 
 	result, err := s.runner.Run(runCtx, cmd, runner.Hooks{
 		OnStart: func(pid int) {
@@ -62,15 +77,36 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 				fmt.Fprintf(logFile, "%s: %s\n", stream, line)
 			}
 			_ = s.store.AppendEvent(bg, taskID, string(stream), string(line))
-			if event, ok := s.agent.ParseEvent(line); ok && event.SessionID != "" {
+			event, ok := s.agent.ParseEvent(line)
+			if !ok {
+				return
+			}
+			if event.SessionID != "" {
 				_ = s.store.SetSessionID(bg, taskID, event.SessionID)
 			}
+			if tracker == nil {
+				return
+			}
+			settled, success := tracker.Observe(event)
+			if !settled {
+				return
+			}
+			trackMu.Lock()
+			if !trackSettled {
+				trackSettled, trackSuccess, trackMessage = true, success, event.Message
+			}
+			trackMu.Unlock()
+			cancel()
 		},
 	})
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
 	}
+
+	trackMu.Lock()
+	settled, settledOK, settleMessage := trackSettled, trackSuccess, trackMessage
+	trackMu.Unlock()
 
 	final, err := s.store.Get(context.Background(), taskID)
 	if err == nil && final.Status == string(contract.StatusKilled) {
@@ -81,7 +117,16 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 
 	status, outcome := mapResult(result)
+	if settled {
+		status, outcome = contract.StatusCompleted, contract.OutcomeCleanExit
+		if !settledOK {
+			status, outcome = contract.StatusFailed, contract.OutcomeNonzeroExit
+		}
+	}
 	exit := result.ExitCode
+	if settled && settledOK {
+		exit = 0
+	}
 
 	if status == contract.StatusCompleted {
 		if err := s.commitTaskChanges(taskID, t.WorktreePath); err != nil {
@@ -90,7 +135,11 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 		}
 	}
 
-	s.finish(taskID, status, outcome, &exit, "")
+	errMsg := ""
+	if status == contract.StatusFailed && settled && !settledOK {
+		errMsg = settleMessage
+	}
+	s.finish(taskID, status, outcome, &exit, errMsg)
 	return nil
 }
 

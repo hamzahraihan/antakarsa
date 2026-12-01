@@ -117,10 +117,6 @@ func (h *Handler) callTool(ctx context.Context, params json.RawMessage) (any, *E
 	case "create_task":
 		var args contract.CreateTaskArgs
 		decode(&args, request.Arguments)
-		if args.AgentPlugins == "none" {
-			return ToolError(contract.Wrap(contract.ErrUnsupported,
-				"agent fake cannot disable host plugins; use agent_plugins=inherit")), nil
-		}
 		result, err := h.svc.Create(ctx, args)
 		return toolResult(result, err)
 	case "list_tasks":

@@ -22,6 +22,7 @@ type Task struct {
 	Status         string
 	Outcome        string
 	Agent          string
+	AgentPlugins   string
 	RepoRoot       string
 	WorktreePath   string
 	Branch         string
@@ -48,7 +49,7 @@ func NewID() string {
 	return "t_" + hex.EncodeToString(b[:])
 }
 
-const taskColumns = `id, name, title, prompt, mode, status, outcome, agent,
+const taskColumns = `id, name, title, prompt, mode, status, outcome, agent, agent_plugins,
 	repo_root, worktree_path, branch, base_branch, pid, session_id,
 	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at`
 
@@ -64,8 +65,8 @@ func (s *Store) Create(ctx context.Context, t Task) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent, t.AgentPlugins,
 		t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
@@ -138,12 +139,12 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE tasks SET
 			name = ?, title = ?, prompt = ?, mode = ?, status = ?, outcome = ?,
-			agent = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
+			agent = ?, agent_plugins = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
 			pid = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
 			updated_at = ?, started_at = ?, finished_at = ?
 		WHERE id = ?`,
 		t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome,
-		t.Agent, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
+		t.Agent, t.AgentPlugins, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.UpdatedAt), nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
@@ -310,7 +311,7 @@ func scanTask(sc rowScanner) (Task, error) {
 		finished sql.NullString
 	)
 	err := sc.Scan(
-		&t.ID, &t.Name, &t.Title, &t.Prompt, &t.Mode, &t.Status, &t.Outcome, &t.Agent,
+		&t.ID, &t.Name, &t.Title, &t.Prompt, &t.Mode, &t.Status, &t.Outcome, &t.Agent, &t.AgentPlugins,
 		&t.RepoRoot, &t.WorktreePath, &t.Branch, &t.BaseBranch,
 		&pid, &session, &timeout, &exitCode, &errMsg,
 		&created, &updated, &started, &finished,

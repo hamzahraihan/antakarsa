@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -338,3 +339,58 @@ func TestConcurrentEventAppendsGetUniqueSeq(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestMigrateAddsAgentPluginsToAnOlderDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE tasks (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+			prompt TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL, status TEXT NOT NULL,
+			outcome TEXT NOT NULL DEFAULT 'unknown', agent TEXT NOT NULL DEFAULT '',
+			repo_root TEXT NOT NULL, worktree_path TEXT NOT NULL, branch TEXT NOT NULL,
+			base_branch TEXT NOT NULL, pid INTEGER, session_id TEXT,
+			timeout_seconds INTEGER, exit_code INTEGER, error TEXT,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT,
+			finished_at TEXT)`,
+		`INSERT INTO meta(key, value) VALUES('schema_version', '1')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("prepare v1 database: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	task := sampleTask("t_migrated")
+	task.AgentPlugins = "inherit"
+	if err := s.Create(ctx, task); err != nil {
+		t.Fatalf("Create after migration: %v", err)
+	}
+	got, err := s.Get(ctx, "t_migrated")
+	if err != nil {
+		t.Fatalf("Get after migration: %v", err)
+	}
+	if got.AgentPlugins != "inherit" {
+		t.Fatalf("agent_plugins = %q, want the inherit default", got.AgentPlugins)
+	}
+	var version string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != SchemaVersion {
+		t.Fatalf("schema version = %q, want %q", version, SchemaVersion)
+	}
+}

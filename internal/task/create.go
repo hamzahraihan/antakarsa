@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/worktree"
@@ -23,6 +24,19 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	}
 	if !mode.Valid() {
 		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid mode %q", mode)
+	}
+	plugins := args.AgentPlugins
+	switch plugins {
+	case "", "inherit":
+		plugins = "inherit"
+	case "none":
+	default:
+		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid agent_plugins %q", args.AgentPlugins)
+	}
+	// A configuration the adapter cannot run is rejected before a worktree or
+	// process exists, so a rejected request leaves nothing behind.
+	if err := agent.ValidateRequest(s.agent, agent.Request{Prompt: args.Prompt, AgentPlugins: plugins}); err != nil {
+		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrUnsupported, "%v", err)
 	}
 	if err := recursionGuard(); err != nil {
 		return contract.CreateTaskResult{}, err
@@ -70,6 +84,7 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		Status:       string(contract.StatusRunning),
 		Outcome:      string(contract.OutcomeUnknown),
 		Agent:        s.agent.Name(),
+		AgentPlugins: plugins,
 		RepoRoot:     s.repoRoot,
 		WorktreePath: path,
 		Branch:       branch,
