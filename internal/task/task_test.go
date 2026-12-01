@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -392,4 +393,153 @@ func (t *settleTracker) Observe(ev agent.Event) (bool, bool) {
 		return true, false
 	}
 	return false, false
+}
+
+// eventShapeAgent is the fake agent reading its output through a real adapter's
+// parser, so the supervised child emits that adapter's event format.
+type eventShapeAgent struct {
+	*agent.Fake
+	name  string
+	parse func([]byte) (agent.Event, bool)
+}
+
+func (a *eventShapeAgent) Name() string { return a.name }
+
+func (a *eventShapeAgent) ParseEvent(line []byte) (agent.Event, bool) { return a.parse(line) }
+
+func TestSuperviseCapturesSessionFromAdapterEventShapes(t *testing.T) {
+	claude := agent.NewClaude("claude")
+	omo := agent.NewOmo("omo")
+	cases := []struct {
+		name    string
+		parse   func([]byte) (agent.Event, bool)
+		session string
+	}{
+		{"claude", claude.ParseEvent, "claude-session"},
+		{"omo", omo.ParseEvent, "omo-session"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, st := newTestRepo(t)
+			fake := &agent.Fake{Script: agent.Script{
+				Events: []agent.Event{{Type: "system", Subtype: "init", SessionID: tc.session}},
+			}}
+			a := &eventShapeAgent{Fake: fake, name: tc.name, parse: tc.parse}
+			svc := New(dir, st, git.New(dir), a, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+			res, err := launch(t, svc, "shape-"+tc.name, contract.CreateTaskArgs{Prompt: "p"})
+			if err != nil {
+				t.Fatalf("launch: %v", err)
+			}
+			task, err := st.Get(context.Background(), res.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if task.Status != string(contract.StatusCompleted) {
+				t.Fatalf("status = %s/%s", task.Status, task.Outcome)
+			}
+			if task.SessionID == nil || *task.SessionID != tc.session {
+				t.Fatalf("session = %v, want %q", task.SessionID, tc.session)
+			}
+		})
+	}
+}
+
+// TestSuperviseSettlesThroughADataFileAgent drives completion from a definition
+// file: the fake child emits the definition's own event type, which settles the
+// run before the process would have exited.
+func TestSuperviseSettlesThroughADataFileAgent(t *testing.T) {
+	dir, st := newTestRepo(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(t.TempDir(), "script.json")
+	data, err := json.Marshal(agent.Script{
+		Events:  []agent.Event{{Type: "finished", Message: "done"}},
+		SleepMS: 15000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.NewGeneric(agent.Definition{
+		Name:   "fileagent",
+		Binary: exe,
+		Args:   []string{"__fake-agent", "--script", scriptPath, "{prompt}"},
+		Completion: agent.CompletionRule{
+			Mode:    "events",
+			Success: []string{"done"},
+		},
+		Events: &agent.EventMap{Types: map[string]string{"finished": "done"}},
+	})
+	if err != nil {
+		t.Fatalf("definition: %v", err)
+	}
+	svc := New(dir, st, git.New(dir), a, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	start := time.Now()
+	res, err := launch(t, svc, "file-agent", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("run took %v; the definition's success event should have settled it", elapsed)
+	}
+	task, err := st.Get(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Agent != "fileagent" || task.Status != string(contract.StatusCompleted) {
+		t.Fatalf("agent/status = %s/%s", task.Agent, task.Status)
+	}
+	if task.ExitCode == nil || *task.ExitCode != 0 {
+		t.Fatalf("exit code = %v, want 0 after a success event", task.ExitCode)
+	}
+}
+
+// TestSuperviseCommitsNestedFilesWrittenByChild simulates the files a child's
+// own subagents leave behind: they are inside the worktree and Antakarsa commits
+// them from outside.
+func TestSuperviseCommitsNestedFilesWrittenByChild(t *testing.T) {
+	dir, st := newTestRepo(t)
+	files := []agent.FileOp{
+		{Path: "internal/auth/handler.go", Content: "package auth\n"},
+		{Path: "internal/auth/handler_test.go", Content: "package auth\n"},
+		{Path: "notes/subagent.md", Content: "- drafted by a child subagent\n"},
+	}
+	fake := &agent.Fake{Script: agent.Script{Files: files}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "nested-writes", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	task, err := st.Get(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if _, err := os.Stat(filepath.Join(task.WorktreePath, f.Path)); err != nil {
+			t.Fatalf("%s was not written in the worktree: %v", f.Path, err)
+		}
+	}
+	show := exec.Command("git", "show", "--name-only", "--format=", "HEAD")
+	show.Dir = task.WorktreePath
+	out, err := show.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git show: %v\n%s", err, out)
+	}
+	for _, f := range files {
+		if !strings.Contains(string(out), f.Path) {
+			t.Fatalf("commit does not include %s:\n%s", f.Path, out)
+		}
+	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = task.WorktreePath
+	if out, err := status.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("worktree not clean after the outside commit: %v\n%s", err, out)
+	}
 }

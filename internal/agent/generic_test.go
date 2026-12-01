@@ -306,3 +306,21 @@ func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 		t.Fatalf("shadowing built-in error = %v", err)
 	}
 }
+
+func FuzzGenericDefinition(f *testing.F) {
+	for _, seed := range []string{
+		`{"name":"a","binary":"b","args":["{prompt}"]}`,
+		`{"name":"a","binary":"b","args":["{workdir}"]}`,
+		`{"name":"-bad","binary":"","args":[]}`,
+		`{}`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var def Definition
+		// A definition file is untrusted input: malformed JSON is rejected by
+		// LoadDefinitions and must never panic here.
+		_ = json.Unmarshal(data, &def)
+		_, _ = NewGeneric(def)
+	})
+}
