@@ -301,10 +301,13 @@ func TestEightToolsLifecycle(t *testing.T) {
 	}
 
 	merged := structured(t, c.call(t, "tools/call", map[string]any{
-		"name": "merge_task", "arguments": map[string]any{"task_id": id, "confirm": true},
+		"name": "merge_task", "arguments": map[string]any{"task_id": id, "confirm": true, "refresh_base": true},
 	}))
 	if merged["merged"] != true {
 		t.Fatalf("merge failed: %v", merged)
+	}
+	if merged["warning"] != nil {
+		t.Fatalf("clean refresh returned a warning: %v", merged)
 	}
 
 	listed := structured(t, c.call(t, "tools/call", map[string]any{
