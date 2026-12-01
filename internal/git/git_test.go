@@ -255,7 +255,43 @@ func TestMergeTreeConflict(t *testing.T) {
 	}
 }
 
-func TestMergeNoWorktreeRefreshesCheckedOutBase(t *testing.T) {
+func TestMergeBaseWithoutRefreshDoesNotTouchCheckout(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-merge-default")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/default", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "default.txt"), "done\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "add default file"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	res, err := c.MergeBase(ctx, "main", "ak/default", "merge ak/default", false)
+	if err != nil {
+		t.Fatalf("MergeBase: %v", err)
+	}
+	if res.Warning != nil {
+		t.Fatalf("Warning = %+v, want nil without refresh", res.Warning)
+	}
+	base, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if base != res.Commit {
+		t.Errorf("main = %s, want merge commit %s", base, res.Commit)
+	}
+	// The ref moved but the user's checkout was not touched.
+	if _, err := os.Stat(filepath.Join(c.RepoRoot, "default.txt")); !os.IsNotExist(err) {
+		t.Errorf("checked-out default.txt exists or stat failed unexpectedly: %v", err)
+	}
+}
+
+func TestMergeBaseRefreshesCheckedOutBase(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "worktree-merge")
@@ -275,15 +311,15 @@ func TestMergeNoWorktreeRefreshesCheckedOutBase(t *testing.T) {
 	// fast-forward and the merge must not lose it.
 	writeFile(t, filepath.Join(c.RepoRoot, "uncommitted.txt"), "keep me\n")
 
-	res, err := c.MergeNoWorktree(ctx, "main", "ak/merge", "merge ak/merge")
+	res, err := c.MergeBase(ctx, "main", "ak/merge", "merge ak/merge", true)
 	if err != nil {
-		t.Fatalf("MergeNoWorktree: %v", err)
+		t.Fatalf("MergeBase: %v", err)
 	}
 	if res.Commit == "" {
 		t.Fatal("merge commit is empty")
 	}
-	if res.Warning != "" {
-		t.Fatalf("Warning = %q, want empty for a clean fast-forward", res.Warning)
+	if res.Warning != nil {
+		t.Fatalf("Warning = %+v, want nil for a clean fast-forward", res.Warning)
 	}
 
 	// The base branch and its checkout both contain the merged file.
@@ -315,7 +351,7 @@ func TestMergeNoWorktreeRefreshesCheckedOutBase(t *testing.T) {
 	}
 }
 
-func TestMergeNoWorktreeAdvancesUncheckedOutBase(t *testing.T) {
+func TestMergeBaseAdvancesUncheckedOutBase(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "worktree-merge-unchecked")
@@ -334,12 +370,12 @@ func TestMergeNoWorktreeAdvancesUncheckedOutBase(t *testing.T) {
 	// Detach the main checkout so no worktree has main checked out.
 	run(t, c.RepoRoot, "checkout", "--detach")
 
-	res, err := c.MergeNoWorktree(ctx, "main", "ak/unchecked", "merge ak/unchecked")
+	res, err := c.MergeBase(ctx, "main", "ak/unchecked", "merge ak/unchecked", true)
 	if err != nil {
-		t.Fatalf("MergeNoWorktree: %v", err)
+		t.Fatalf("MergeBase: %v", err)
 	}
-	if res.Warning != "" {
-		t.Fatalf("Warning = %q, want empty when the base is not checked out", res.Warning)
+	if res.Warning != nil {
+		t.Fatalf("Warning = %+v, want nil when the base is not checked out", res.Warning)
 	}
 	base, err := c.ResolveRef(ctx, "refs/heads/main")
 	if err != nil {
@@ -350,7 +386,7 @@ func TestMergeNoWorktreeAdvancesUncheckedOutBase(t *testing.T) {
 	}
 }
 
-func TestMergeNoWorktreeWarnsWhenCheckedOutBaseCannotRefresh(t *testing.T) {
+func TestMergeBaseWarnsWhenCheckedOutBaseCannotRefresh(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "worktree-merge-dirty")
@@ -371,15 +407,18 @@ func TestMergeNoWorktreeWarnsWhenCheckedOutBaseCannotRefresh(t *testing.T) {
 	// checkout instead of silently losing the edit.
 	writeFile(t, filepath.Join(c.RepoRoot, "README.md"), "local\n")
 
-	res, err := c.MergeNoWorktree(ctx, "main", "ak/dirty", "merge ak/dirty")
+	res, err := c.MergeBase(ctx, "main", "ak/dirty", "merge ak/dirty", true)
 	if err != nil {
-		t.Fatalf("MergeNoWorktree: %v", err)
+		t.Fatalf("MergeBase: %v", err)
 	}
 	if res.Commit == "" {
 		t.Fatal("merge commit is empty")
 	}
-	if !strings.Contains(res.Warning, "could not be fast-forwarded") {
-		t.Fatalf("Warning = %q, want a stale-checkout warning", res.Warning)
+	if res.Warning == nil || !res.Warning.Stale {
+		t.Fatalf("Warning = %+v, want a stale-checkout warning", res.Warning)
+	}
+	if !strings.Contains(res.Warning.Detail, "would be overwritten") {
+		t.Errorf("Warning.Detail = %q, want git's refusal", res.Warning.Detail)
 	}
 
 	out, err := c.run(ctx, "show", "main:README.md")
@@ -405,7 +444,7 @@ func TestMergeNoWorktreeWarnsWhenCheckedOutBaseCannotRefresh(t *testing.T) {
 	}
 }
 
-func TestMergeNoWorktreeRefusesConflict(t *testing.T) {
+func TestMergeBaseRefusesConflict(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "worktree-merge-conflict")
@@ -428,8 +467,8 @@ func TestMergeNoWorktreeRefusesConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRef: %v", err)
 	}
-	if _, err := c.MergeNoWorktree(ctx, "main", "ak/mc", "merge"); !errors.Is(err, ErrMergeConflict) {
-		t.Fatalf("MergeNoWorktree conflict error = %v, want ErrMergeConflict", err)
+	if _, err := c.MergeBase(ctx, "main", "ak/mc", "merge", true); !errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("MergeBase conflict error = %v, want ErrMergeConflict", err)
 	}
 	baseAfter, err := c.ResolveRef(ctx, "refs/heads/main")
 	if err != nil {
