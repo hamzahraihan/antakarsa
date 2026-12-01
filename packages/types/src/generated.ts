@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.1.0" as const;
+export const CONTRACT_VERSION = "1.2.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -118,6 +118,7 @@ export interface MergeTaskResult {
   reason?: string | null;
   status: "merged" | "failed";
   task_id: string;
+  warning?: string | null;
 }
 
 export interface WaitArgs {

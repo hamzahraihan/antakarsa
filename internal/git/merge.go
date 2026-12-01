@@ -16,16 +16,20 @@ type MergeResult struct {
 	Base string
 	// Branch is the task branch that was merged in.
 	Branch string
+	// Warning explains why a checked-out base worktree was not refreshed. It is
+	// empty when the merge was clean or the base was not checked out.
+	Warning string
 }
 
-// MergeNoWorktree merges branch into base without checking out, resetting or
-// cleaning any working tree. It computes the merged tree with
-// `git merge-tree --write-tree`, writes a merge commit with `git commit-tree`
-// and advances refs/heads/<base> with a compare-and-swap `git update-ref`.
+// MergeNoWorktree merges branch into base. It computes the merged tree with
+// `git merge-tree --write-tree` and writes a merge commit with `git commit-tree`,
+// so a conflict is reported as ErrMergeConflict before any ref is touched.
 //
-// This is the only merge path Antakarsa uses, so a task operation can never
-// disturb the user's main working tree. A conflict is reported as
-// ErrMergeConflict before any ref is touched.
+// When base is checked out in a worktree, the checkout is fast-forwarded to the
+// merge commit so its index and files do not stay behind the advanced ref. Git
+// refuses the fast-forward when local changes would be overwritten; in that case
+// only refs/heads/<base> is advanced with a compare-and-swap `git update-ref`,
+// and Warning tells the caller that the checkout is stale.
 func (c *Client) MergeNoWorktree(ctx context.Context, base, branch, message string) (MergeResult, error) {
 	baseCommit, err := c.ResolveRef(ctx, "refs/heads/"+base)
 	if err != nil {
@@ -49,18 +53,63 @@ func (c *Client) MergeNoWorktree(ctx context.Context, base, branch, message stri
 		return MergeResult{}, err
 	}
 
+	result := MergeResult{
+		Commit: commit,
+		Tree:   merged.Tree,
+		Base:   base,
+		Branch: branch,
+	}
+
+	// A checked-out base branch has an index and a working tree that would
+	// otherwise keep pointing at the old commit. Fast-forward the checkout first
+	// so the ref, index and files move together. Git preserves unrelated local
+	// changes and refuses when the merge would overwrite them.
+	if wt, checkedOut, err := c.worktreeForBranch(ctx, base); err != nil {
+		return MergeResult{}, err
+	} else if checkedOut && !wt.Bare {
+		if ffErr := c.InWorktree(wt.Path).MergeFastForwardOnly(ctx, commit); ffErr == nil {
+			return result, nil
+		} else {
+			now, resolveErr := c.ResolveRef(ctx, "refs/heads/"+base)
+			if resolveErr != nil {
+				return MergeResult{}, fmt.Errorf("verify base branch %q after fast-forward: %w", base, resolveErr)
+			}
+			switch now {
+			case commit:
+				// The ref moved even though git reported an error; the checkout is
+				// consistent with it, so report success and keep the detail.
+				result.Warning = fmt.Sprintf("base branch %q was refreshed at %s, but git reported: %v", base, wt.Path, ffErr)
+				return result, nil
+			case baseCommit:
+				result.Warning = fmt.Sprintf("base branch %q advanced, but its checkout at %s could not be fast-forwarded (%v); that checkout still shows the previous commit. After preserving any local changes there, refresh it with `git -C %s reset --hard %s`.",
+					base, wt.Path, ffErr, wt.Path, commit)
+			default:
+				return MergeResult{}, fmt.Errorf("base branch %q moved while merging (%s -> %s): %w", base, baseCommit, now, ffErr)
+			}
+		}
+	}
+
 	// Compare-and-swap: only move the base branch if it still points where we
 	// think it does. This refuses to clobber a concurrent update.
 	if err := c.UpdateRef(ctx, "refs/heads/"+base, commit, baseCommit); err != nil {
 		return MergeResult{}, err
 	}
 
-	return MergeResult{
-		Commit: commit,
-		Tree:   merged.Tree,
-		Base:   base,
-		Branch: branch,
-	}, nil
+	return result, nil
+}
+
+// worktreeForBranch returns the worktree that has branch checked out.
+func (c *Client) worktreeForBranch(ctx context.Context, branch string) (Worktree, bool, error) {
+	worktrees, err := c.WorktreeList(ctx)
+	if err != nil {
+		return Worktree{}, false, err
+	}
+	for _, wt := range worktrees {
+		if wt.Branch == branch {
+			return wt, true, nil
+		}
+	}
+	return Worktree{}, false, nil
 }
 
 // CommitTree writes a commit object for tree with the given parents.
@@ -117,14 +166,6 @@ func (c *Client) SetIdentity(ctx context.Context, name, email string) error {
 
 // IsBranchCheckedOut reports whether branch is checked out in any worktree.
 func (c *Client) IsBranchCheckedOut(ctx context.Context, branch string) (bool, error) {
-	worktrees, err := c.WorktreeList(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, wt := range worktrees {
-		if wt.Branch == branch {
-			return true, nil
-		}
-	}
-	return false, nil
+	_, checkedOut, err := c.worktreeForBranch(ctx, branch)
+	return checkedOut, err
 }

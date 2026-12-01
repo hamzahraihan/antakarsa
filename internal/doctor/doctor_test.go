@@ -18,7 +18,7 @@ func TestCollectReportsVersionsAndAgents(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.1.0" {
+	if report.ContractVersion != "1.2.0" {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {

@@ -54,7 +54,9 @@ of the canonical skill. Task logs are MCP resources at
 The fake agent writes a file named `result.txt` in its worktree. Antakarsa
 commits that change on the task branch after the agent exits successfully; the
 merge gate then checks for conflicts and a non-empty diff before advancing the
-base branch. It never checks out, resets or cleans any working tree.
+base branch. When the base branch is checked out, it fast-forwards that worktree
+so its files match; if local changes block the fast-forward, it advances the ref
+only and returns a warning naming the stale checkout.
 
 ## Commands
 
@@ -66,7 +68,7 @@ base branch. It never checks out, resets or cleans any working tree.
 | `wait` | Block until any listed task finishes or a timeout expires. |
 | `get-diff` | Show the reviewable diff of a task branch. |
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
-| `merge-task` | Merge a reviewed task into its base branch with `--confirm`. |
+| `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary and detected agents with supported modes. |
 | `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |

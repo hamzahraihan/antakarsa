@@ -144,6 +144,7 @@ type MergeTaskResult struct {
 	Merged     bool       `json:"merged"`
 	Commit     string     `json:"commit"`
 	Reason     *string    `json:"reason"`
+	Warning    *string    `json:"warning,omitempty"`
 }
 
 // KillTaskArgs are the arguments accepted by kill_task. Confirm must be true or

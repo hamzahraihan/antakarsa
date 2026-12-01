@@ -180,6 +180,11 @@ func TestValidArgsAndResults(t *testing.T) {
 			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","status":"merged","merged":true,"commit":"abc123","reason":null}`,
 		},
 		{
+			tool:   "merge_task",
+			args:   `{"task_id":"t_1","confirm":true}`,
+			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","status":"merged","merged":true,"commit":"abc123","reason":null,"warning":"base checkout is stale"}`,
+		},
+		{
 			tool:   "kill_task",
 			args:   `{"task_id":"t_1","confirm":true,"force":true}`,
 			result: `{"task_id":"t_1","status":"killed","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","removed":true,"reason":null}`,
@@ -298,6 +303,10 @@ func TestInvalidResults(t *testing.T) {
 		{
 			"wrong merged type", "merge_task",
 			`{"task_id":"t_1","branch":"b","base_branch":"main","status":"merged","merged":"yes","commit":"c"}`,
+		},
+		{
+			"wrong warning type", "merge_task",
+			`{"task_id":"t_1","branch":"b","base_branch":"main","status":"merged","merged":true,"commit":"c","warning":1}`,
 		},
 		{
 			"missing contract_version", "version", `{"binary_version":"0.1.0"}`,

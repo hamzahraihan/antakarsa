@@ -12,7 +12,9 @@ import (
 )
 
 // Merge runs the merge gate: it requires confirmation, checks conflicts and a
-// non-empty diff, then merges without touching any working tree.
+// non-empty diff, then merges. A checked-out base branch is fast-forwarded when
+// git can do so safely; otherwise the ref advances and the result carries a
+// warning about the stale checkout.
 func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contract.MergeTaskResult, error) {
 	if !args.Confirm {
 		return contract.MergeTaskResult{}, contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true")
@@ -69,6 +71,10 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		return contract.MergeTaskResult{}, err
 	}
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusMerged), t.Outcome, t.ExitCode, t.Error)
+	var warning *string
+	if result.Warning != "" {
+		warning = &result.Warning
+	}
 	return contract.MergeTaskResult{
 		TaskID:     t.ID,
 		Branch:     t.Branch,
@@ -76,6 +82,7 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		Status:     contract.StatusMerged,
 		Merged:     true,
 		Commit:     result.Commit,
+		Warning:    warning,
 	}, nil
 }
 

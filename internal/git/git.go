@@ -1,8 +1,9 @@
 // Package git is the only place in Antakarsa that shells out to the git
 // binary. Every invocation uses an argv slice; no shell string is ever built.
-// It never runs a command that mutates the user's main working tree
-// (checkout, reset, clean, stash): task operations work on the task worktree
-// only, and the merge gate runs outside the working tree entirely.
+// It never runs checkout, reset, clean or stash. A merge may fast-forward the
+// checked-out base branch after the merge gate has produced a clean commit, so
+// the ref, index and files move together; git refuses when local changes would
+// be overwritten and the caller reports the stale checkout instead.
 package git
 
 import (
@@ -359,11 +360,12 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 	return MergeTreeResult{}, fmt.Errorf("git merge-tree: %s", msg)
 }
 
-// MergeFastForwardOnly merges branch into the current branch of this worktree,
-// refusing anything but a fast-forward. It never runs in the main tree: the
-// caller passes a client bound to a dedicated worktree or uses MergeCommit.
-func (c *Client) MergeFastForwardOnly(ctx context.Context, branch string) error {
-	_, err := c.run(ctx, "merge", "--ff-only", "--no-edit", branch)
+// MergeFastForwardOnly fast-forwards the current branch of this worktree to
+// revision, refusing anything but a fast-forward. The merge gate uses it only
+// after writing a clean merge commit and only on a worktree that has the base
+// branch checked out, so the checkout does not keep a stale index.
+func (c *Client) MergeFastForwardOnly(ctx context.Context, revision string) error {
+	_, err := c.run(ctx, "merge", "--ff-only", "--no-edit", revision)
 	return err
 }
 

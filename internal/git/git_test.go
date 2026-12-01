@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -254,7 +255,7 @@ func TestMergeTreeConflict(t *testing.T) {
 	}
 }
 
-func TestMergeNoWorktreeAdvancesBaseWithoutTouchingWorkingTree(t *testing.T) {
+func TestMergeNoWorktreeRefreshesCheckedOutBase(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
 	wtPath := filepath.Join(t.TempDir(), "worktree-merge")
@@ -270,7 +271,8 @@ func TestMergeNoWorktreeAdvancesBaseWithoutTouchingWorkingTree(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
-	// Leave an uncommitted change in the main tree; a safe merge must not lose it.
+	// Leave an untracked file in the main tree; git preserves it across the
+	// fast-forward and the merge must not lose it.
 	writeFile(t, filepath.Join(c.RepoRoot, "uncommitted.txt"), "keep me\n")
 
 	res, err := c.MergeNoWorktree(ctx, "main", "ak/merge", "merge ak/merge")
@@ -280,8 +282,11 @@ func TestMergeNoWorktreeAdvancesBaseWithoutTouchingWorkingTree(t *testing.T) {
 	if res.Commit == "" {
 		t.Fatal("merge commit is empty")
 	}
+	if res.Warning != "" {
+		t.Fatalf("Warning = %q, want empty for a clean fast-forward", res.Warning)
+	}
 
-	// The base branch now contains the merged file.
+	// The base branch and its checkout both contain the merged file.
 	out, err := c.run(ctx, "show", "main:merged.txt")
 	if err != nil {
 		t.Fatalf("show main:merged.txt: %v", err)
@@ -289,10 +294,114 @@ func TestMergeNoWorktreeAdvancesBaseWithoutTouchingWorkingTree(t *testing.T) {
 	if out != "merged\n" {
 		t.Errorf("merged content = %q, want %q", out, "merged\n")
 	}
+	got, err := os.ReadFile(filepath.Join(c.RepoRoot, "merged.txt"))
+	if err != nil {
+		t.Fatalf("checked-out merged file: %v", err)
+	}
+	if normalized := strings.ReplaceAll(string(got), "\r\n", "\n"); normalized != "merged\n" {
+		t.Errorf("checked-out merged content = %q, want %q", normalized, "merged\n")
+	}
 
-	// The user's uncommitted file is still there: the working tree was untouched.
+	// The user's untracked file is still there and the index is not stale.
 	if _, err := os.Stat(filepath.Join(c.RepoRoot, "uncommitted.txt")); err != nil {
 		t.Fatalf("uncommitted file was lost: %v", err)
+	}
+	status, err := c.StatusPorcelain(ctx)
+	if err != nil {
+		t.Fatalf("StatusPorcelain: %v", err)
+	}
+	if status = strings.TrimSpace(status); status != "?? uncommitted.txt" {
+		t.Errorf("status = %q, want only the untracked file", status)
+	}
+}
+
+func TestMergeNoWorktreeAdvancesUncheckedOutBase(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-merge-unchecked")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/unchecked", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "unchecked.txt"), "done\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "add unchecked file"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// Detach the main checkout so no worktree has main checked out.
+	run(t, c.RepoRoot, "checkout", "--detach")
+
+	res, err := c.MergeNoWorktree(ctx, "main", "ak/unchecked", "merge ak/unchecked")
+	if err != nil {
+		t.Fatalf("MergeNoWorktree: %v", err)
+	}
+	if res.Warning != "" {
+		t.Fatalf("Warning = %q, want empty when the base is not checked out", res.Warning)
+	}
+	base, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if base != res.Commit {
+		t.Errorf("main = %s, want merge commit %s", base, res.Commit)
+	}
+}
+
+func TestMergeNoWorktreeWarnsWhenCheckedOutBaseCannotRefresh(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-merge-dirty")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/dirty", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "README.md"), "task\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "task edits readme"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// The main checkout has a conflicting local edit, so git must refuse the
+	// fast-forward. The ref still advances and the result warns about the stale
+	// checkout instead of silently losing the edit.
+	writeFile(t, filepath.Join(c.RepoRoot, "README.md"), "local\n")
+
+	res, err := c.MergeNoWorktree(ctx, "main", "ak/dirty", "merge ak/dirty")
+	if err != nil {
+		t.Fatalf("MergeNoWorktree: %v", err)
+	}
+	if res.Commit == "" {
+		t.Fatal("merge commit is empty")
+	}
+	if !strings.Contains(res.Warning, "could not be fast-forwarded") {
+		t.Fatalf("Warning = %q, want a stale-checkout warning", res.Warning)
+	}
+
+	out, err := c.run(ctx, "show", "main:README.md")
+	if err != nil {
+		t.Fatalf("show main:README.md: %v", err)
+	}
+	if out != "task\n" {
+		t.Errorf("merged content = %q, want %q", out, "task\n")
+	}
+	got, err := os.ReadFile(filepath.Join(c.RepoRoot, "README.md"))
+	if err != nil {
+		t.Fatalf("read local README.md: %v", err)
+	}
+	if string(got) != "local\n" {
+		t.Errorf("local edit = %q, want it preserved", got)
+	}
+	status, err := c.StatusPorcelain(ctx)
+	if err != nil {
+		t.Fatalf("StatusPorcelain: %v", err)
+	}
+	if !strings.Contains(status, "README.md") {
+		t.Errorf("status = %q, want a stale README.md entry", status)
 	}
 }
 

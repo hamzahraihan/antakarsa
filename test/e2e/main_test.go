@@ -58,7 +58,10 @@ func repo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("initial\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "README.md")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".ak/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md", ".gitignore")
 	git("commit", "-m", "initial")
 	return dir
 }
@@ -145,6 +148,24 @@ func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
 		if merged["merged"] != true || merged["commit"] == "" {
 			t.Fatalf("merge-task of %s failed: %v", id, merged)
 		}
+		if merged["warning"] != nil {
+			t.Fatalf("merge-task of %s warned about a stale checkout: %v", id, merged)
+		}
+	}
+
+	// A clean checked-out base is refreshed, so the merged file is present and
+	// the index is not left behind the advanced ref.
+	if _, err := os.Stat(filepath.Join(dir, "result.txt")); err != nil {
+		t.Fatalf("merged file is missing from the base checkout: %v", err)
+	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = dir
+	statusOut, err := status.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	if strings.TrimSpace(string(statusOut)) != "" {
+		t.Fatalf("base checkout is not clean after merge: %s", statusOut)
 	}
 
 	// Make the third task conflict with the merged result by changing the same
