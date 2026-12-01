@@ -198,12 +198,37 @@ func TestServerRequests(t *testing.T) {
 			},
 		},
 		{
-			name:  "second initialize is rejected",
+			// OpenCode probes with initialize and then sends the real
+			// initialize; rejecting the second call hides all our tools.
+			name:  "repeated initialize is idempotent",
 			lines: []string{initLine, initLine},
 			check: func(t *testing.T, resps []Response, _ string) {
 				requireResponses(t, resps, 2)
-				if got := errorCode(resps[1]); got != CodeInvalidParams {
-					t.Errorf("error code = %d, want %d", got, CodeInvalidParams)
+				for i, resp := range resps {
+					if resp.Error != nil {
+						t.Errorf("response %d error: %+v", i, resp.Error)
+						continue
+					}
+					if got := resultMap(t, resp)["protocolVersion"]; got != "2024-11-05" {
+						t.Errorf("response %d protocolVersion = %v, want 2024-11-05", i, got)
+					}
+				}
+			},
+		},
+		{
+			name: "discover then initialize allows host tools",
+			lines: []string{
+				`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`,
+				initLine,
+				`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+			},
+			handler: &stubHandler{},
+			check: func(t *testing.T, resps []Response, _ string) {
+				requireResponses(t, resps, 3)
+				for i, resp := range resps {
+					if resp.Error != nil {
+						t.Errorf("response %d error: %+v", i, resp.Error)
+					}
 				}
 			},
 		},

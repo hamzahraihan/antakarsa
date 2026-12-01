@@ -212,9 +212,11 @@ func TestHandshakeAndProtocolErrors(t *testing.T) {
 		t.Fatalf("ping result not empty: %v", ping)
 	}
 	c.notify(t, "notifications/initialized", map[string]any{})
-	second := c.call(t, "initialize", map[string]any{})
-	if second["error"] == nil {
-		t.Fatal("second initialize should fail")
+	// Some hosts (for example OpenCode) send a discovery initialize probe
+	// before the real one, so a repeated initialize must be idempotent.
+	second := resultMap(t, c.call(t, "initialize", map[string]any{}))
+	if second["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("second initialize should be accepted: %v", second)
 	}
 	unknown := c.call(t, "no/such/method", map[string]any{})
 	if unknown["error"] == nil {

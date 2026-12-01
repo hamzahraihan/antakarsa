@@ -101,9 +101,9 @@ func (s *Server) dispatch(ctx context.Context, req Request, handshaken *bool) (r
 
 	switch req.Method {
 	case "initialize":
-		if *handshaken {
-			return nil, &Error{Code: CodeInvalidParams, Message: "initialize already completed"}
-		}
+		// Some hosts (for example OpenCode) send a discovery initialize probe
+		// before their real one. Treat initialize as idempotent so both calls
+		// succeed and the host can attach the tools namespace.
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
