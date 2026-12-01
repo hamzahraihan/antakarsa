@@ -92,15 +92,17 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 	for _, a := range mustAdapters(repoRoot, &report) {
 		info := AgentInfo{
 			Name:        a.Name(),
-			Launch:      true,
+			Launch:      false,
 			Attach:      false,
-			PluginsNone: agent.ValidateRequest(a, agent.Request{AgentPlugins: "none"}) == nil,
+			PluginsNone: agent.ValidateRequest(a, agent.Request{AgentPlugins: agent.PluginsNone}) == nil,
 		}
 		if prober != nil {
 			info.Version, info.Found = prober(probeCtx, a.Name())
 		} else if detected, _ := a.Detect(probeCtx); detected.Found {
 			info.Found, info.Version = true, detected.Version
 		}
+		// A mode is only reported for an agent that is actually present.
+		info.Launch = info.Found
 		report.Agents = append(report.Agents, info)
 	}
 	return report

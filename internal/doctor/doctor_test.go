@@ -72,8 +72,13 @@ func TestCollectListsDataFileAgent(t *testing.T) {
 	if len(report.Agents) != 4 {
 		t.Fatalf("adapters = %d, want 4: %+v", len(report.Agents), report.Agents)
 	}
-	if report.Agents[3].Name != "testagent" || !report.Agents[3].Launch {
+	if report.Agents[3].Name != "testagent" {
 		t.Fatalf("data-file agent = %+v", report.Agents[3])
+	}
+	for _, a := range report.Agents {
+		if a.Launch != a.Found {
+			t.Fatalf("%s: launch=%v found=%v, want a mode only for a detected agent", a.Name, a.Launch, a.Found)
+		}
 	}
 	if !strings.Contains(report.Text(), "agent=testagent") {
 		t.Fatalf("text does not list the data-file agent: %s", report.Text())
