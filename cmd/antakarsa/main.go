@@ -379,6 +379,7 @@ func handleMergeTask(args []string) {
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	confirm := fs.Bool("confirm", false, "confirm merge")
+	refreshBase := fs.Bool("refresh-base", false, "fast-forward a checked-out base branch")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
 	w, err := wire(*repo, "")
@@ -386,7 +387,7 @@ func handleMergeTask(args []string) {
 		fail(err)
 	}
 	defer w.store.Close()
-	res, err := w.service.Merge(context.Background(), contract.MergeTaskArgs{TaskID: *id, Confirm: *confirm})
+	res, err := w.service.Merge(context.Background(), contract.MergeTaskArgs{TaskID: *id, Confirm: *confirm, RefreshBase: *refreshBase})
 	if err != nil {
 		fail(err)
 	}
