@@ -73,8 +73,11 @@ omo -p --mode json        # prompt on stdin, unchanged
 ## The generic adapter (no Go change)
 
 A third agent is added by dropping a JSON file into `agents/` at the repo root
-(or into `ANTAKARSA_AGENTS_DIR`). The repository ships `agents/codex.json` as an
-unverified example. Definitions are strict: an unknown field is an error.
+(or into `ANTAKARSA_AGENTS_DIR`). No definition ships with the repository:
+`doctor` lists only what exists, so an unverified agent is never advertised as
+supported. Definitions are strict: an unknown field is an error. The example
+below is a Codex-shaped definition to copy; Codex is not verified (see
+`docs/host-matrix.md`).
 
 ```json
 {
@@ -137,8 +140,11 @@ special cases.
 - `none` runs the child without host plugins, but only when the adapter knows
   the flag. `doctor` reports this, and an unsupported request is rejected with a
   clear message before a worktree exists.
-- A launched child never loads Antakarsa's own MCP server: `ANTAKARSA_DEPTH=1`
-  is set in its environment, and the core refuses to create tasks above zero.
+- A launched child cannot create a nested task: `ANTAKARSA_DEPTH=1` is set in
+  its environment, and the core refuses to create tasks above zero. That guard
+  does not stop the child from loading its own MCP configuration, so never add
+  Antakarsa's server to a child's agent config; `doctor` and the plugins only
+  register it for the host session.
 - A child's own subagents and background agents are inside that one process
   group but outside Antakarsa's view. They multiply cost, and none of them is
   counted against the concurrency cap; the core counts one task as one agent
@@ -148,7 +154,8 @@ special cases.
 
 Automated tests never call a real agent. The adapter flags, output parsers,
 generic definitions and the supervision path are covered by tests using the
-fake agent, which emits each adapter's event shape. The three-child demo in
-`ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent) is
-recorded as phase evidence, not as a test, and `docs/host-matrix.md` stays
-unverified until it is run on a real host.
+fake agent, whose scripted events are fed through each adapter's parser and
+through a definition that completes on an event. The three-child demo in
+`ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent) is the
+phase exit step, not an automated test; it has not been recorded yet, so
+`docs/host-matrix.md` stays unverified until it is run on a real host.
