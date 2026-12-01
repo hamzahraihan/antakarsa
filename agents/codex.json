@@ -1,0 +1,8 @@
+{
+  "name": "codex",
+  "binary": "codex",
+  "version_args": ["--version"],
+  "args": ["exec", "--cd", "{workdir}", "{prompt}"],
+  "prompt_delivery": "argument",
+  "completion": { "mode": "exit" }
+}

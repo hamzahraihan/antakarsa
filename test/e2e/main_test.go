@@ -325,3 +325,79 @@ func TestAttachModeRecordsTaskWithoutProcess(t *testing.T) {
 		t.Fatalf("force kill = %v, want removed", killed)
 	}
 }
+
+func TestDataFileAgentRunsThroughConfigOnly(t *testing.T) {
+	dir := repo(t)
+
+	scriptPath := filepath.Join(t.TempDir(), "generic-script.json")
+	script := `{"files":[{"path":"result.txt","content":"generic\n"}],"events":[{"type":"log","message":"scripted"}]}`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	def, err := json.Marshal(map[string]any{
+		"name":            "testagent",
+		"binary":          binary,
+		"args":            []string{"__fake-agent", "--script", scriptPath},
+		"prompt_delivery": "stdin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agents", "testagent.json"), def, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "config-only",
+		"--prompt", "use antakarsa, ulw add auth", "--agent", "testagent", "--json")
+	id := created["task_id"].(string)
+	wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", id, "--timeout", "30", "--json")
+	if wait["outcome"] != "finished" {
+		t.Fatalf("wait = %v, want finished", wait)
+	}
+
+	st := runJSON(t, dir, "get-status", "--repo", dir, "--task-id", id, "--json")
+	if st["status"] != "completed" || st["outcome"] != "clean_exit" {
+		t.Fatalf("status = %v/%v, want completed/clean_exit", st["status"], st["outcome"])
+	}
+	wt, _ := st["worktree_path"].(string)
+	data, err := os.ReadFile(filepath.Join(wt, "result.txt"))
+	if err != nil {
+		t.Fatalf("read agent output: %v", err)
+	}
+	if string(data) != "generic\n" {
+		t.Fatalf("result.txt = %q", data)
+	}
+}
+
+func TestAgentSelectionRejectsUnsupportedConfigurations(t *testing.T) {
+	dir := repo(t)
+
+	out, err := run(t, dir, "create-task", "--repo", dir, "--name", "no-plugins",
+		"--prompt", "p", "--agent-plugins", "none", "--json")
+	if err == nil {
+		t.Fatalf("pluginless fake run succeeded: %s", out)
+	}
+	if !strings.Contains(out, "cannot disable host plugins") {
+		t.Fatalf("pluginless error = %s", out)
+	}
+
+	out, err = run(t, dir, "create-task", "--repo", dir, "--name", "unknown",
+		"--prompt", "p", "--agent", "no-such-agent", "--json")
+	if err == nil {
+		t.Fatalf("unknown agent run succeeded: %s", out)
+	}
+	if !strings.Contains(out, "unknown agent") {
+		t.Fatalf("unknown agent error = %s", out)
+	}
+
+	matches, globErr := filepath.Glob(filepath.Join(dir, ".ak", "worktree-*"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("rejected configurations created worktrees: %v", matches)
+	}
+}

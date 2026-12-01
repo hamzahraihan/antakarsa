@@ -17,6 +17,12 @@ Register the server in the host with command `antakarsa` and argument `mcp`.
 host plugins. Use `none` only for cost-sensitive or untrusted work; an adapter
 that cannot disable plugins must reject `none` with a clear unsupported error.
 
+A launch uses the scripted `fake` agent unless the server is started with
+`--agent <name>` or `ANTAKARSA_AGENT`. Built-in adapters are `claude` and `omo`;
+a JSON definition in `agents/` adds any other headless agent without a Go
+change. See `docs/agents/adapters.md` for flags, completion rules and plugin
+support.
+
 ## Workflow
 
 1. `create_task` with a name, the user's prompt verbatim, and a mode. Do not parse

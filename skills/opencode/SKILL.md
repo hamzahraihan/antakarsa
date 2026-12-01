@@ -23,6 +23,11 @@ Register the server with command `antakarsa` and argument `mcp`. `agent_plugins`
 defaults to `inherit`; `none` runs the child without host plugins and is rejected
 by adapters that cannot do it.
 
+A launch uses the scripted `fake` agent unless the server is started with
+`--agent <name>` or `ANTAKARSA_AGENT`. Built-in adapters are `claude` and `omo`;
+a JSON definition in `agents/` adds any other headless agent without a Go
+change. See `docs/agents/adapters.md`.
+
 ## Workflow
 
 1. `create_task` with a name, the user's prompt verbatim, and a mode. Orchestrator

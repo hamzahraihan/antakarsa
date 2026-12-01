@@ -4,9 +4,13 @@ Antakarsa gives every AI coding task its own git worktree and branch, and brings
 the result back safely. It does not care which agent or orchestrator does the
 work. The core is Go; host-agent plugins are added in later phases.
 
-This repository implements Phases 1 and 2: the core vertical slice with a
-scripted fake agent, plus the stdio MCP server and host-facing skills. Real
-agent adapters, agentbox and host bindings are not implemented yet.
+This repository implements Phases 1 to 3: the core vertical slice, the stdio MCP
+server and host-facing skills, and real agent adapters driven by the Direct
+runner. The `claude` and native `omo` adapters are built in, and any other
+headless agent is added with a data file in `agents/`. Sandbox enforcement
+(`Agentbox`) and host bindings are later phases, so every launched agent runs
+unconfined and the merge gate is the safety boundary. See
+[docs/agents/adapters.md](docs/agents/adapters.md).
 
 ## Build
 
@@ -44,6 +48,19 @@ ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do
 starting a process. An attached worktree may be a live session, so removing it
 always needs `--force`. Only `launch` mode can be sandboxed.
 
+The launched agent is chosen with `--agent <name>` or `ANTAKARSA_AGENT`; without
+either, the scripted `fake` agent runs. Built-in adapters are `claude` and `omo`.
+Any other headless agent is added by dropping a JSON definition into `agents/`
+(or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
+adapter it finds with its version and whether it accepts
+`agent_plugins=none`. A name that does not exist fails before a worktree is
+created. The MCP tool contract is unchanged: a host selects the agent with the
+`--agent` flag on the `mcp` subcommand.
+
+Launching a real agent costs real tokens. A launched child also loads the user's
+normal plugins, so an orchestrator such as OmO works inside the worktree; its
+own subagents multiply cost and are not counted against the concurrency cap.
+
 To drive Antakarsa from an MCP host, register the server with command
 `antakarsa` and argument `mcp`, then follow `skills/antakarsa/SKILL.md`. The
 host-facing skills are `skills/antakarsa/SKILL.md` and
@@ -63,7 +80,7 @@ the result carries a warning naming the stale checkout.
 
 | Command | Purpose |
 |---|---|
-| `create-task` | Create a worktree, branch and task record; launch or attach. |
+| `create-task` | Create a worktree, branch and task record; launch or attach, choosing an adapter with `--agent`. |
 | `list-tasks` | List tasks, optionally filtered with `--status`. |
 | `get-status` | Show the state and outcome of one task. |
 | `wait` | Block until any listed task finishes or a timeout expires. |
@@ -71,7 +88,7 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
-| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary and detected agents with supported modes. |
+| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
 
 All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2

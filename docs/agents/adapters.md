@@ -1,0 +1,154 @@
+# Agent adapters
+
+Antakarsa drives agents through the `Agent` interface in `internal/agent`. An
+adapter only builds the command, parses output into our `Event` type and reports
+detection; it makes no decisions about worktrees, merges or limits. Every task
+runs through the `Direct` runner in Phase 3: the process never runs in a sandbox
+(that is Phase 4), so the merge gate is the safety boundary.
+
+## Choosing an agent
+
+The agent is chosen per `create-task` call and carried to the spawned
+`__supervise` process, so a task always finishes with the adapter that started
+it.
+
+```bash
+antakarsa create-task --name fix-auth --prompt "use antakarsa, ulw add auth" --agent claude
+ANTAKARSA_AGENT=omo antakarsa create-task ...
+```
+
+- `--agent <name>` wins. Without it, `ANTAKARSA_AGENT` is used. Without either,
+  the `fake` agent runs, which keeps the demo and existing tests unchanged.
+- An unknown name fails before a worktree is created, and lists the available
+  adapters.
+- The MCP tool surface does not take an agent name in Phase 3: the contract is
+  unchanged. A host selects an agent through the `--agent` flag on the `mcp`
+  subcommand.
+- `doctor` lists every registered adapter with its version, whether `launch` and
+  `attach` are supported, and whether `agent_plugins=none` is accepted.
+
+## Adapters
+
+### `claude` (Claude Code)
+
+Flags are pinned by tests:
+
+```
+claude -p <prompt> --output-format stream-json --verbose
+```
+
+`--model` and `--permission-mode` are added only when the task sets them.
+Antakarsa never passes a permission-bypass flag by default. The prompt is one
+argv element, byte for byte, so `ulw` reaches the child untouched.
+
+- **Completion rule:** process exit. `claude -p` exits after the final
+  `result` event; exit 0 is success and any other exit is a failure.
+- **Events:** `stream-json` lines (`system`, `assistant`, `result`) map to our
+  types; `session_id` is stored, assistant text is joined, and unknown lines are
+  kept as `raw` events.
+- **Resume:** `--resume <session_id>`.
+- **`agent_plugins=none`:** rejected. Claude Code needs its normal config and
+  plugins to start.
+- **Sandbox profile:** a draft (`~/.claude.json` read-only, `~/.claude` and
+  `~/.cache/claude` writable, `ANTHROPIC_*` env, `api.anthropic.com`). The Direct
+  runner ignores it.
+
+### `omo` (native omo)
+
+```
+omo -p --mode json        # prompt on stdin, unchanged
+```
+
+- **Completion rule:** process exit. The headless CLI is reported to finish only
+  after its background agents and todos are done. That report is unverified, so
+  the adapter trusts the exit code alone and the task timeout covers a child
+  that never exits.
+- **Events:** tolerant JSON parsing (`type`, `subtype`, `session_id`/`sessionId`,
+  `message`/`text`/`content`); anything else becomes `raw`.
+- **Resume:** unsupported.
+- **`agent_plugins=none`:** rejected; flag knowledge for disabling omo plugins
+  is not available.
+- **Sandbox profile:** draft (`~/.omo`, `~/.cache/omo`).
+
+## The generic adapter (no Go change)
+
+A third agent is added by dropping a JSON file into `agents/` at the repo root
+(or into `ANTAKARSA_AGENTS_DIR`). The repository ships `agents/codex.json` as an
+unverified example. Definitions are strict: an unknown field is an error.
+
+```json
+{
+  "name": "codex",
+  "binary": "codex",
+  "version_args": ["--version"],
+  "args": ["exec", "--cd", "{workdir}", "{prompt}"],
+  "prompt_delivery": "argument",
+  "plugins_none_args": [],
+  "completion": { "mode": "exit" },
+  "events": {
+    "type_field": "type",
+    "message_field": "message",
+    "session_id_field": "session_id",
+    "types": { "finished": "done" }
+  },
+  "sandbox": {
+    "read_only_paths": [],
+    "writable_paths": [],
+    "env": [],
+    "network_hosts": []
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Adapter name; letters, digits, `.`, `_`, `-`. Must be unique. Asking for it with `--agent` is the only selection step. |
+| `binary` | Program name (looked up in `PATH`) or an absolute path. |
+| `version_args` | Printed for `doctor`; default `["--version"]`. |
+| `args` | `argv[1:]`. Only `{workdir}` and `{prompt}` placeholders exist; unknown ones are an error. |
+| `prompt_delivery` | `argument` (default) or `stdin`. Argument mode needs at least one `{prompt}`; stdin mode forbids it and writes the prompt unchanged. |
+| `plugins_none_args` | Appended when the task asks for `agent_plugins=none`. Empty means `none` is rejected. |
+| `completion` | `exit` (default) or `events`. `events` needs `success` and/or `failure` event types; a terminal event stops the process. |
+| `events` | Optional mapping from the agent's JSON lines to our events. Non-JSON lines become `raw`. |
+| `sandbox` | A profile a sandbox runner would enforce. The Direct runner ignores it. |
+
+The definition is argv data only. It cannot add shell strings, retries or
+special cases.
+
+## Completion, timeouts and blocked actions
+
+- Every task has a timeout. A child that never exits is killed with its whole
+  process group and recorded `timed_out`.
+- A crash, a non-zero exit and a cancel are recorded as `failed`/`crashed`,
+  `failed`/`nonzero_exit` and `killed`/`killed`.
+- With the Direct runner a child **can** commit, change git config or write
+  outside the worktree; Antakarsa cannot prevent it in Phase 3. Those commits are
+  untrusted: the merge gate reviews the diff, checks conflicts and requires
+  confirmation. Antakarsa still stages and commits the agent's changes from
+  outside after a successful exit, and never makes `.git` hooks or config
+  writable.
+- A retrying child cannot trap the supervisor: the timeout ends it and the task
+  fails clearly instead of hanging.
+
+## Host plugins and subagents
+
+- `agent_plugins` defaults to `inherit`, so a launched child loads the user's
+  normal configuration and plugins; an orchestrator works inside the worktree.
+- `none` runs the child without host plugins, but only when the adapter knows
+  the flag. `doctor` reports this, and an unsupported request is rejected with a
+  clear message before a worktree exists.
+- A launched child never loads Antakarsa's own MCP server: `ANTAKARSA_DEPTH=1`
+  is set in its environment, and the core refuses to create tasks above zero.
+- A child's own subagents and background agents are inside that one process
+  group but outside Antakarsa's view. They multiply cost, and none of them is
+  counted against the concurrency cap; the core counts one task as one agent
+  process.
+
+## Real-agent evidence
+
+Automated tests never call a real agent. The adapter flags, output parsers,
+generic definitions and the supervision path are covered by tests using the
+fake agent, which emits each adapter's event shape. The three-child demo in
+`ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent) is
+recorded as phase evidence, not as a test, and `docs/host-matrix.md` stays
+unverified until it is run on a real host.
