@@ -343,7 +343,12 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 	// A conflict exits 1 and prints the conflicted paths. Anything else is a
 	// real error (bad ref, missing object) and must not be reported as a conflict.
 	if isExitStatus(err, 1) {
+		// merge-tree prints the merged tree OID on the first line even when
+		// the merge conflicts; only the lines after it are conflicted paths.
 		conflicts := splitLines(stdout)
+		if len(conflicts) > 0 {
+			conflicts = conflicts[1:]
+		}
 		return MergeTreeResult{Conflicts: conflicts}, fmt.Errorf("%w: %s",
 			ErrMergeConflict, strings.Join(conflicts, ", "))
 	}

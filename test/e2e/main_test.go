@@ -169,6 +169,10 @@ func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
 	if cc["conflicted"] != true {
 		t.Fatalf("check-conflicts of third task = %v, want true: %v", cc["conflicted"], cc)
 	}
+	conflicts, _ := cc["conflicts"].([]any)
+	if len(conflicts) != 1 || conflicts[0] != "result.txt" {
+		t.Fatalf("check-conflicts paths = %v, want [result.txt]", cc["conflicts"])
+	}
 	out, err := run(t, dir, "merge-task", "--repo", dir, "--task-id", ids[2], "--confirm", "--json")
 	if err == nil {
 		t.Fatalf("merge of conflicting task succeeded: %s", out)

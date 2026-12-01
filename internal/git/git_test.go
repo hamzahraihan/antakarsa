@@ -245,9 +245,12 @@ func TestMergeTreeConflict(t *testing.T) {
 	run(t, c.RepoRoot, "add", "README.md")
 	run(t, c.RepoRoot, "commit", "-m", "base edits readme")
 
-	_, err := c.MergeTree(ctx, "main", "ak/conflict")
+	res, err := c.MergeTree(ctx, "main", "ak/conflict")
 	if !errors.Is(err, ErrMergeConflict) {
 		t.Fatalf("MergeTree conflict error = %v, want ErrMergeConflict", err)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0] != "README.md" {
+		t.Fatalf("MergeTree conflicts = %v, want [README.md]", res.Conflicts)
 	}
 }
 
