@@ -211,3 +211,20 @@ func FuzzToolArgs(f *testing.F) {
 		}
 	})
 }
+
+func TestWrapErrKeepsCauseAndSentinel(t *testing.T) {
+	cause := errors.New("adapter said no")
+	err := WrapErr(ErrUnsupported, cause, "agent configuration rejected")
+	if !errors.Is(err, cause) {
+		t.Fatalf("cause is not reachable: %v", err)
+	}
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("sentinel is not reachable: %v", err)
+	}
+	if ExitCodeFor(err) != ExitError {
+		t.Fatalf("exit code = %d, want %d", ExitCodeFor(err), ExitError)
+	}
+	if got := WrapErr(ErrUnsupported, nil, "no cause"); !errors.Is(got, ErrUnsupported) {
+		t.Fatalf("nil cause lost the sentinel: %v", got)
+	}
+}

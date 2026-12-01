@@ -25,18 +25,14 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	if !mode.Valid() {
 		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid mode %q", mode)
 	}
-	plugins := args.AgentPlugins
-	switch plugins {
-	case "", "inherit":
-		plugins = "inherit"
-	case "none":
-	default:
-		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid agent_plugins %q", args.AgentPlugins)
+	plugins, err := agent.ParsePlugins(args.AgentPlugins)
+	if err != nil {
+		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "%v", err)
 	}
 	// A configuration the adapter cannot run is rejected before a worktree or
 	// process exists, so a rejected request leaves nothing behind.
 	if err := agent.ValidateRequest(s.agent, agent.Request{Prompt: args.Prompt, AgentPlugins: plugins}); err != nil {
-		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrUnsupported, "%v", err)
+		return contract.CreateTaskResult{}, contract.WrapErr(contract.ErrUnsupported, err, "agent configuration rejected")
 	}
 	if err := recursionGuard(); err != nil {
 		return contract.CreateTaskResult{}, err

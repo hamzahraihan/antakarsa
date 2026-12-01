@@ -61,3 +61,16 @@ func Wrap(sentinel error, format string, args ...any) error {
 	msg := fmt.Sprintf(format, args...)
 	return fmt.Errorf("%s: %w", msg, sentinel)
 }
+
+// WrapErr is Wrap for a caller that also holds the underlying cause. Both the
+// cause and the sentinel stay reachable through errors.Is.
+func WrapErr(sentinel, cause error, format string, args ...any) error {
+	if sentinel == nil {
+		return nil
+	}
+	msg := fmt.Sprintf(format, args...)
+	if cause == nil {
+		return fmt.Errorf("%s: %w", msg, sentinel)
+	}
+	return fmt.Errorf("%s: %w: %w", msg, cause, sentinel)
+}

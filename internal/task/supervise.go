@@ -64,7 +64,6 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 	var trackMu sync.Mutex
 	trackSettled, trackSuccess, trackMessage := false, false, ""
-
 	result, err := s.runner.Run(runCtx, cmd, runner.Hooks{
 		OnStart: func(pid int) {
 			bg := context.Background()
@@ -105,7 +104,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 
 	trackMu.Lock()
-	settled, settledOK, settleMessage := trackSettled, trackSuccess, trackMessage
+	settled, success, settleMessage := trackSettled, trackSuccess, trackMessage
 	trackMu.Unlock()
 
 	final, err := s.store.Get(context.Background(), taskID)
@@ -117,14 +116,16 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 
 	status, outcome := mapResult(result)
+	// An adapter that reports its own failure maps to nonzero_exit even when
+	// the process exited 0; the exit field keeps the real code.
 	if settled {
 		status, outcome = contract.StatusCompleted, contract.OutcomeCleanExit
-		if !settledOK {
+		if !success {
 			status, outcome = contract.StatusFailed, contract.OutcomeNonzeroExit
 		}
 	}
 	exit := result.ExitCode
-	if settled && settledOK {
+	if settled && success {
 		exit = 0
 	}
 
@@ -136,7 +137,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 
 	errMsg := ""
-	if status == contract.StatusFailed && settled && !settledOK {
+	if status == contract.StatusFailed && settled && !success {
 		errMsg = settleMessage
 	}
 	s.finish(taskID, status, outcome, &exit, errMsg)
