@@ -3,8 +3,23 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
+
+// MergeWarning describes a problem refreshing the checked-out base branch.
+// It is returned only when the caller asked to refresh and the checkout could
+// not be left in a clean state.
+type MergeWarning struct {
+	// Path is the resolved base checkout.
+	Path string
+	// Stale reports that only the base ref advanced; the checkout still shows
+	// the previous commit.
+	Stale bool
+	// Detail is git's report, when it produced one.
+	Detail string
+}
 
 // MergeResult describes a completed merge.
 type MergeResult struct {
@@ -16,21 +31,22 @@ type MergeResult struct {
 	Base string
 	// Branch is the task branch that was merged in.
 	Branch string
-	// Warning explains why a checked-out base worktree was not refreshed. It is
-	// empty when the merge was clean or the base was not checked out.
-	Warning string
+	// Warning is set only when RefreshBase was requested and the base checkout
+	// could not be refreshed cleanly.
+	Warning *MergeWarning
 }
 
-// MergeNoWorktree merges branch into base. It computes the merged tree with
+// MergeBase merges branch into base. It computes the merged tree with
 // `git merge-tree --write-tree` and writes a merge commit with `git commit-tree`,
 // so a conflict is reported as ErrMergeConflict before any ref is touched.
 //
-// When base is checked out in a worktree, the checkout is fast-forwarded to the
-// merge commit so its index and files do not stay behind the advanced ref. Git
-// refuses the fast-forward when local changes would be overwritten; in that case
-// only refs/heads/<base> is advanced with a compare-and-swap `git update-ref`,
-// and Warning tells the caller that the checkout is stale.
-func (c *Client) MergeNoWorktree(ctx context.Context, base, branch, message string) (MergeResult, error) {
+// With refresh false it advances refs/heads/<base> with a compare-and-swap
+// `git update-ref` and never touches a working tree. With refresh true it first
+// fast-forwards the worktree that has base checked out, so the ref, index and
+// files move together. Git refuses that fast-forward when local changes would
+// be overwritten; in that case only the base ref is advanced and Warning tells
+// the caller that the checkout is stale.
+func (c *Client) MergeBase(ctx context.Context, base, branch, message string, refresh bool) (MergeResult, error) {
 	baseCommit, err := c.ResolveRef(ctx, "refs/heads/"+base)
 	if err != nil {
 		return MergeResult{}, fmt.Errorf("resolve base branch %q: %w", base, err)
@@ -59,43 +75,111 @@ func (c *Client) MergeNoWorktree(ctx context.Context, base, branch, message stri
 		Base:   base,
 		Branch: branch,
 	}
-
-	// A checked-out base branch has an index and a working tree that would
-	// otherwise keep pointing at the old commit. Fast-forward the checkout first
-	// so the ref, index and files move together. Git preserves unrelated local
-	// changes and refuses when the merge would overwrite them.
-	if wt, checkedOut, err := c.worktreeForBranch(ctx, base); err != nil {
-		return MergeResult{}, err
-	} else if checkedOut && !wt.Bare {
-		if ffErr := c.InWorktree(wt.Path).MergeFastForwardOnly(ctx, commit); ffErr == nil {
-			return result, nil
-		} else {
-			now, resolveErr := c.ResolveRef(ctx, "refs/heads/"+base)
-			if resolveErr != nil {
-				return MergeResult{}, fmt.Errorf("verify base branch %q after fast-forward: %w", base, resolveErr)
-			}
-			switch now {
-			case commit:
-				// The ref moved even though git reported an error; the checkout is
-				// consistent with it, so report success and keep the detail.
-				result.Warning = fmt.Sprintf("base branch %q was refreshed at %s, but git reported: %v", base, wt.Path, ffErr)
-				return result, nil
-			case baseCommit:
-				result.Warning = fmt.Sprintf("base branch %q advanced, but its checkout at %s could not be fast-forwarded (%v); that checkout still shows the previous commit. After preserving any local changes there, refresh it with `git -C %s reset --hard %s`.",
-					base, wt.Path, ffErr, wt.Path, commit)
-			default:
-				return MergeResult{}, fmt.Errorf("base branch %q moved while merging (%s -> %s): %w", base, baseCommit, now, ffErr)
-			}
+	if !refresh {
+		if err := c.UpdateRef(ctx, "refs/heads/"+base, commit, baseCommit); err != nil {
+			return MergeResult{}, err
 		}
+		return result, nil
 	}
 
-	// Compare-and-swap: only move the base branch if it still points where we
-	// think it does. This refuses to clobber a concurrent update.
-	if err := c.UpdateRef(ctx, "refs/heads/"+base, commit, baseCommit); err != nil {
+	warning, err := c.refreshCheckedOutBase(ctx, base, baseCommit, commit)
+	if err != nil {
 		return MergeResult{}, err
 	}
-
+	result.Warning = warning
 	return result, nil
+}
+
+// refreshCheckedOutBase fast-forwards the worktree that has base checked out.
+// It returns a warning when git refused the fast-forward, and nil when the base
+// is not checked out. The base ref is advanced with a compare-and-swap when the
+// checkout cannot be refreshed, so a concurrent move is still refused.
+func (c *Client) refreshCheckedOutBase(ctx context.Context, base, baseCommit, commit string) (*MergeWarning, error) {
+	wt, checkedOut, err := c.worktreeForBranch(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	if !checkedOut || wt.Bare {
+		if err := c.UpdateRef(ctx, "refs/heads/"+base, commit, baseCommit); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	path, err := resolveWorktreeDir(wt.Path)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.requireRef(ctx, base, baseCommit); err != nil {
+		return nil, err
+	}
+
+	ffErr := c.InWorktree(path).MergeFastForwardOnly(ctx, commit)
+	now, err := c.ResolveRef(ctx, "refs/heads/"+base)
+	if err != nil {
+		return nil, fmt.Errorf("verify base branch %q after fast-forward: %w", base, err)
+	}
+	switch {
+	case ffErr == nil && now == commit:
+		return nil, nil
+	case ffErr == nil:
+		return nil, fmt.Errorf("base branch %q is at %s after fast-forward, want %s", base, now, commit)
+	case now == commit:
+		// Git moved the ref but reported an error. The checkout is consistent
+		// with the ref, so keep the detail without calling it stale.
+		return &MergeWarning{Path: path, Detail: ffErr.Error()}, nil
+	case now == baseCommit:
+		// Git refused to touch the checkout. Advance the ref and tell the caller
+		// that the checkout still shows the previous commit.
+		if err := c.UpdateRef(ctx, "refs/heads/"+base, commit, baseCommit); err != nil {
+			return nil, err
+		}
+		return &MergeWarning{Path: path, Stale: true, Detail: ffErr.Error()}, nil
+	default:
+		return nil, fmt.Errorf("base branch %q moved while merging (%s -> %s): %w", base, baseCommit, now, ffErr)
+	}
+}
+
+// requireRef verifies that branch still points at want before a merge writes
+// into the worktree that has it checked out.
+func (c *Client) requireRef(ctx context.Context, branch, want string) error {
+	now, err := c.ResolveRef(ctx, "refs/heads/"+branch)
+	if err != nil {
+		return fmt.Errorf("resolve base branch %q: %w", branch, err)
+	}
+	if now != want {
+		return fmt.Errorf("base branch %q moved from %s to %s while merging", branch, want, now)
+	}
+	return nil
+}
+
+// resolveWorktreeDir resolves the checkout path with symlinks evaluated and
+// verifies that it is an existing directory before git writes into it. The
+// path comes from git worktree list, and the checkout itself is the root that
+// must contain the write.
+func resolveWorktreeDir(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve worktree path %s: %w", path, err)
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve worktree path %s: %w", path, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("stat worktree %s: %w", resolved, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("worktree path %s is not a directory", resolved)
+	}
+	// git worktree list is the source of this path. Verify the root itself
+	// before writing into it: a worktree has a .git file or directory, and the
+	// merge must not run in an arbitrary directory.
+	if _, err := os.Stat(filepath.Join(resolved, ".git")); err != nil {
+		return "", fmt.Errorf("worktree %s has no .git entry: %w", resolved, err)
+	}
+	return resolved, nil
 }
 
 // worktreeForBranch returns the worktree that has branch checked out.
@@ -162,10 +246,4 @@ func (c *Client) SetIdentity(ctx context.Context, name, email string) error {
 	}
 	_, err := c.run(ctx, "config", "user.email", email)
 	return err
-}
-
-// IsBranchCheckedOut reports whether branch is checked out in any worktree.
-func (c *Client) IsBranchCheckedOut(ctx context.Context, branch string) (bool, error) {
-	_, checkedOut, err := c.worktreeForBranch(ctx, branch)
-	return checkedOut, err
 }

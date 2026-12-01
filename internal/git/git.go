@@ -1,9 +1,10 @@
 // Package git is the only place in Antakarsa that shells out to the git
 // binary. Every invocation uses an argv slice; no shell string is ever built.
-// It never runs checkout, reset, clean or stash. A merge may fast-forward the
-// checked-out base branch after the merge gate has produced a clean commit, so
-// the ref, index and files move together; git refuses when local changes would
-// be overwritten and the caller reports the stale checkout instead.
+// It never runs checkout, reset, clean or stash. When the caller opts in, a
+// merge may fast-forward the checked-out base branch after the merge gate has
+// produced a clean commit, so the ref, index and files move together; git
+// refuses when local changes would be overwritten and the caller reports the
+// stale checkout instead.
 package git
 
 import (
@@ -350,6 +351,9 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 		if len(conflicts) > 0 {
 			conflicts = conflicts[1:]
 		}
+		if len(conflicts) == 0 {
+			return MergeTreeResult{}, fmt.Errorf("git merge-tree reported a conflict with no paths")
+		}
 		return MergeTreeResult{Conflicts: conflicts}, fmt.Errorf("%w: %s",
 			ErrMergeConflict, strings.Join(conflicts, ", "))
 	}
@@ -362,8 +366,9 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 
 // MergeFastForwardOnly fast-forwards the current branch of this worktree to
 // revision, refusing anything but a fast-forward. The merge gate uses it only
-// after writing a clean merge commit and only on a worktree that has the base
-// branch checked out, so the checkout does not keep a stale index.
+// after writing a clean merge commit, only when the caller opted in, and only
+// on a worktree that has the base branch checked out, so the checkout does not
+// keep a stale index.
 func (c *Client) MergeFastForwardOnly(ctx context.Context, revision string) error {
 	_, err := c.run(ctx, "merge", "--ff-only", "--no-edit", revision)
 	return err
