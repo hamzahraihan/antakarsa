@@ -54,9 +54,10 @@ of the canonical skill. Task logs are MCP resources at
 The fake agent writes a file named `result.txt` in its worktree. Antakarsa
 commits that change on the task branch after the agent exits successfully; the
 merge gate then checks for conflicts and a non-empty diff before advancing the
-base branch. When the base branch is checked out, it fast-forwards that worktree
-so its files match; if local changes block the fast-forward, it advances the ref
-only and returns a warning naming the stale checkout.
+base branch. By default only the base ref moves and no working tree is touched.
+With `refresh_base: true`, a checked-out base branch is fast-forwarded so its
+files match; if local changes block the fast-forward, the ref still advances and
+the result carries a warning naming the stale checkout.
 
 ## Commands
 

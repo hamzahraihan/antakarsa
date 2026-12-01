@@ -37,10 +37,9 @@ by adapters that cannot do it.
    branch is untrusted.
 5. `merge_task` with `confirm: true` to advance the base branch, or `kill_task`
    with `confirm: true` and `force: true` when the worktree is dirty or has
-   unmerged commits. A successful merge refreshes a checked-out base worktree
-   when git can fast-forward it safely. If the result has a `warning`, the
-   checkout still shows the old commit: relay the warning and the refresh
-   command instead of treating the working tree as up to date.
+   unmerged commits. Add `refresh_base: true` only when the checked-out base
+   worktree should be fast-forwarded too. If the result has a `warning`, relay
+   it: the checkout may still show the old commit or need verification.
 
 Task logs are MCP resources at `antakarsa://task/<task_id>/log`. Errors come back
 as tool results with `isError: true` and an actionable message.
@@ -75,5 +74,5 @@ for isolated worktree implementation.
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |
 | `get_diff` | `task_id`, optional `stat` | `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
 | `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
-| `merge_task` | `task_id`, `confirm` | `merged`, `commit`, `status`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `warning` means a checked-out base still shows the old commit. |
+| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `merged`, `commit`, `status`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
 | `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `status`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. |
