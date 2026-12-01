@@ -87,6 +87,34 @@ type Agent interface {
 	SandboxProfile() Profile
 }
 
+// Plugin modes accepted by Request.AgentPlugins.
+const (
+	// PluginsInherit is the default: the child loads the user's agent
+	// configuration and plugins.
+	PluginsInherit = "inherit"
+	// PluginsNone runs the child without host plugins, for adapters that
+	// support it and for cost-sensitive tasks.
+	PluginsNone = "none"
+)
+
+// ParsePlugins normalises an agent_plugins value. An empty value means inherit.
+func ParsePlugins(value string) (string, error) {
+	switch value {
+	case "", PluginsInherit:
+		return PluginsInherit, nil
+	case PluginsNone:
+		return PluginsNone, nil
+	default:
+		return "", fmt.Errorf("invalid agent_plugins %q", value)
+	}
+}
+
+// PluginsNoneError is the one message an adapter returns when it cannot start
+// without host plugins.
+func PluginsNoneError(name string) error {
+	return fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", name)
+}
+
 // Validator is implemented by agents that accept a configuration the default
 // rule would reject, for example an adapter that can disable host plugins.
 type Validator interface {
@@ -99,8 +127,8 @@ func ValidateRequest(a Agent, req Request) error {
 	if v, ok := a.(Validator); ok {
 		return v.ValidateRequest(req)
 	}
-	if req.AgentPlugins == "none" {
-		return fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", a.Name())
+	if req.AgentPlugins == PluginsNone {
+		return PluginsNoneError(a.Name())
 	}
 	return nil
 }

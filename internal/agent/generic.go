@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Definition is a generic adapter described by a JSON file in the agents
@@ -135,10 +133,6 @@ func validAgentName(name string) bool {
 	return agentNamePattern.MatchString(name)
 }
 
-func (g *Generic) delivery() string {
-	return g.def.Delivery()
-}
-
 // Delivery returns the effective prompt delivery mode.
 func (d Definition) Delivery() string {
 	if d.PromptDelivery == "" {
@@ -154,7 +148,7 @@ func (g *Generic) Name() string { return g.def.Name }
 // error, so one absent agent cannot fail the others.
 func (g *Generic) Detect(ctx context.Context) (DetectInfo, error) {
 	info := DetectInfo{Name: g.def.Name, Launch: true, PluginsNone: len(g.def.PluginsNoneArgs) > 0}
-	path, err := g.resolveBinary()
+	path, err := resolveAgentBinary(g.def.Name, g.def.Binary)
 	if err != nil {
 		return info, nil
 	}
@@ -165,62 +159,40 @@ func (g *Generic) Detect(ctx context.Context) (DetectInfo, error) {
 	if len(args) == 0 {
 		args = []string{"--version"}
 	}
-	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(vctx, path, args...).CombinedOutput()
-	version := strings.TrimSpace(string(out))
-	if err != nil && version == "" {
-		return info, nil
-	}
-	if i := strings.IndexByte(version, '\n'); i >= 0 {
-		version = strings.TrimSpace(version[:i])
-	}
-	info.Version = version
+	info.Version = probeAgentVersion(ctx, path, args...)
 	return info, nil
-}
-
-func (g *Generic) resolveBinary() (string, error) {
-	if filepath.IsAbs(g.def.Binary) || strings.ContainsAny(g.def.Binary, `/\`) {
-		return g.def.Binary, nil
-	}
-	path, err := exec.LookPath(g.def.Binary)
-	if err != nil {
-		return "", fmt.Errorf("agent %s: %w", g.def.Name, err)
-	}
-	return path, nil
 }
 
 // BuildCommand implements Agent. The prompt is passed byte for byte, either as
 // one argv element or on stdin.
 func (g *Generic) BuildCommand(ctx context.Context, req Request) (Command, error) {
-	path, err := g.resolveBinary()
+	path, err := resolveAgentBinary(g.def.Name, g.def.Binary)
 	if err != nil {
 		return Command{}, err
 	}
-	plugins := req.AgentPlugins
-	if plugins == "" {
-		plugins = "inherit"
+	plugins, err := ParsePlugins(req.AgentPlugins)
+	if err != nil {
+		return Command{}, err
 	}
-	if plugins == "none" {
-		if len(g.def.PluginsNoneArgs) == 0 {
-			return Command{}, fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", g.def.Name)
-		}
+	if plugins == PluginsNone && len(g.def.PluginsNoneArgs) == 0 {
+		return Command{}, PluginsNoneError(g.def.Name)
 	}
+	delivery := g.def.Delivery()
 	args := make([]string, 0, len(g.def.Args)+len(g.def.PluginsNoneArgs)+len(req.ExtraArgs))
 	for _, arg := range g.def.Args {
 		arg = strings.ReplaceAll(arg, "{workdir}", req.WorkDir)
-		if g.delivery() == "argument" {
+		if delivery == "argument" {
 			arg = strings.ReplaceAll(arg, "{prompt}", req.Prompt)
 		}
 		args = append(args, arg)
 	}
-	if plugins == "none" {
+	if plugins == PluginsNone {
 		args = append(args, g.def.PluginsNoneArgs...)
 	}
 	args = append(args, req.ExtraArgs...)
 
 	cmd := Command{Path: path, Args: args, Dir: req.WorkDir, Env: os.Environ()}
-	if g.delivery() == "stdin" {
+	if delivery == "stdin" {
 		cmd.Stdin = strings.NewReader(req.Prompt)
 	}
 	return cmd, nil
@@ -290,8 +262,8 @@ func (g *Generic) SandboxProfile() Profile {
 // ValidateRequest implements Validator: a definition that has plugin-free
 // arguments can run without host plugins.
 func (g *Generic) ValidateRequest(req Request) error {
-	if req.AgentPlugins == "none" && len(g.def.PluginsNoneArgs) == 0 {
-		return fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", g.def.Name)
+	if req.AgentPlugins == PluginsNone && len(g.def.PluginsNoneArgs) == 0 {
+		return PluginsNoneError(g.def.Name)
 	}
 	return nil
 }

@@ -187,7 +187,7 @@ func selectAgent(repoRoot, name string) (agent.Agent, error) {
 	if strings.TrimSpace(name) == "" {
 		name = strings.TrimSpace(os.Getenv("ANTAKARSA_AGENT"))
 	}
-	if name == "" || name == "fake" {
+	if name == "" || name == agent.FakeName {
 		return &agent.Fake{Script: defaultFakeScript()}, nil
 	}
 	reg, err := agent.LoadRegistry(repoRoot)
@@ -196,7 +196,7 @@ func selectAgent(repoRoot, name string) (agent.Agent, error) {
 	}
 	a, ok := reg.Get(name)
 	if !ok {
-		available := append([]string{"fake"}, reg.Available()...)
+		available := append([]string{agent.FakeName}, reg.Available()...)
 		return nil, contract.Wrap(contract.ErrInvalidInput,
 			"unknown agent %q; available: %s", name, strings.Join(available, ", "))
 	}
@@ -300,7 +300,7 @@ func handleListTasks(args []string) {
 	status := fs.String("status", "", "filter by status")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -324,7 +324,7 @@ func handleGetStatus(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -347,7 +347,7 @@ func handleWait(args []string) {
 	timeout := fs.Float64("timeout", 60, "timeout in seconds")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -377,7 +377,7 @@ func handleGetDiff(args []string) {
 	stat := fs.Bool("stat", false, "include stat")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -399,7 +399,7 @@ func handleCheckConflicts(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -423,7 +423,7 @@ func handleMergeTask(args []string) {
 	refreshBase := fs.Bool("refresh-base", false, "fast-forward a checked-out base branch")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -447,7 +447,7 @@ func handleKillTask(args []string) {
 	force := fs.Bool("force", false, "force removal")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", "fake")
+	w, err := wire(*repo, "", agent.FakeName)
 	if err != nil {
 		fail(err)
 	}
@@ -480,7 +480,7 @@ func handleSupervise(args []string) {
 	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
 	db := fs.String("db", "", "db path")
-	agentName := fs.String("agent", "fake", "agent adapter name")
+	agentName := fs.String("agent", agent.FakeName, "agent adapter name")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
 		fmt.Fprintln(os.Stderr, "supervise requires task id")

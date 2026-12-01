@@ -10,6 +10,11 @@ import (
 	"path/filepath"
 )
 
+// FakeName is the adapter name of the scripted fake agent, which is the CLI
+// default and is registered by the CLI rather than by BuiltinAdapters because
+// it needs a script.
+const FakeName = "fake"
+
 // Fake is a scripted agent used by tests and by the CLI demo. It runs the same
 // binary with a hidden subcommand that follows a JSON script, so task creation
 // exercises a real process, real files and real exit codes.
@@ -24,17 +29,17 @@ type Fake struct {
 }
 
 // Name implements Agent.
-func (f *Fake) Name() string { return "fake" }
+func (f *Fake) Name() string { return FakeName }
 
 // Detect implements Agent.
 func (f *Fake) Detect(_ context.Context) (DetectInfo, error) {
 	path, err := f.binaryPath()
 	if err != nil {
-		return DetectInfo{Name: "fake", Found: false}, nil
+		return DetectInfo{Name: FakeName, Found: false}, nil
 	}
 	_, statErr := os.Stat(path)
 	return DetectInfo{
-		Name:    "fake",
+		Name:    FakeName,
 		Found:   statErr == nil,
 		Version: "scripted",
 		Path:    path,

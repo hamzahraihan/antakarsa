@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,8 +43,8 @@ func (c *claudeAdapter) Detect(ctx context.Context) (DetectInfo, error) {
 // BuildCommand implements Agent. The prompt is one argv element, byte for
 // byte, so orchestrator keywords such as "ulw" reach the child unchanged.
 func (c *claudeAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {
-	if req.AgentPlugins == "none" {
-		return Command{}, fmt.Errorf("agent claude cannot disable host plugins; use agent_plugins=inherit")
+	if req.AgentPlugins == PluginsNone {
+		return Command{}, PluginsNoneError("claude")
 	}
 	path, err := resolveAgentBinary("claude", c.binaryPath)
 	if err != nil {

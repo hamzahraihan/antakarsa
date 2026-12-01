@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,8 +45,8 @@ func (o *omoAdapter) Detect(ctx context.Context) (DetectInfo, error) {
 // BuildCommand implements Agent. The prompt is written to stdin unchanged, so
 // orchestrator keywords survive byte for byte.
 func (o *omoAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {
-	if req.AgentPlugins == "none" {
-		return Command{}, fmt.Errorf("agent omo cannot disable host plugins; use agent_plugins=inherit")
+	if req.AgentPlugins == PluginsNone {
+		return Command{}, PluginsNoneError("omo")
 	}
 	path, err := resolveAgentBinary("omo", o.binaryPath)
 	if err != nil {
