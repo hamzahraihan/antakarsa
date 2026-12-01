@@ -144,7 +144,7 @@ func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
 		if cc["conflicted"] != false {
 			t.Fatalf("check-conflicts of %s = %v, want false", id, cc["conflicted"])
 		}
-		merged := runJSON(t, dir, "merge-task", "--repo", dir, "--task-id", id, "--confirm", "--json")
+		merged := runJSON(t, dir, "merge-task", "--repo", dir, "--task-id", id, "--confirm", "--refresh-base", "--json")
 		if merged["merged"] != true || merged["commit"] == "" {
 			t.Fatalf("merge-task of %s failed: %v", id, merged)
 		}
@@ -228,6 +228,70 @@ func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
 	}
 	if !strings.Contains(string(logOut), "merge task") {
 		t.Fatalf("main branch has no merge commits: %s", logOut)
+	}
+}
+
+func TestMergeTaskWithoutRefreshLeavesCheckoutUntouched(t *testing.T) {
+	dir := repo(t)
+	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "plain",
+		"--prompt", "verbatim", "--json")
+	id := created["task_id"].(string)
+	wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", id, "--timeout", "30", "--json")
+	if wait["outcome"] != "finished" {
+		t.Fatalf("wait = %v, want finished", wait["outcome"])
+	}
+
+	merged := runJSON(t, dir, "merge-task", "--repo", dir, "--task-id", id, "--confirm", "--json")
+	if merged["merged"] != true {
+		t.Fatalf("merge-task = %v, want merged", merged)
+	}
+	if merged["warning"] != nil {
+		t.Fatalf("merge-task without refresh warned: %v", merged)
+	}
+	// The base ref advanced, but the user's checked-out files did not move.
+	if _, err := os.Stat(filepath.Join(dir, "result.txt")); !os.IsNotExist(err) {
+		t.Fatalf("merge without refresh wrote into the base checkout: %v", err)
+	}
+	show := exec.Command("git", "show", "main:result.txt")
+	show.Dir = dir
+	out, err := show.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git show main:result.txt: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "done" {
+		t.Fatalf("main:result.txt = %q, want done", out)
+	}
+}
+
+func TestMergeTaskRefreshBaseReportsWarning(t *testing.T) {
+	dir := repo(t)
+	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "dirty",
+		"--prompt", "verbatim", "--json")
+	id := created["task_id"].(string)
+	wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", id, "--timeout", "30", "--json")
+	if wait["outcome"] != "finished" {
+		t.Fatalf("wait = %v, want finished", wait["outcome"])
+	}
+
+	// An untracked local file blocks the fast-forward that would add result.txt.
+	if err := os.WriteFile(filepath.Join(dir, "result.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	merged := runJSON(t, dir, "merge-task", "--repo", dir, "--task-id", id,
+		"--confirm", "--refresh-base", "--json")
+	if merged["merged"] != true {
+		t.Fatalf("merge-task = %v, want merged with a warning", merged)
+	}
+	warning, _ := merged["warning"].(string)
+	if !strings.Contains(warning, "could not be fast-forwarded") {
+		t.Fatalf("warning = %q, want the stale-checkout explanation", warning)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "result.txt"))
+	if err != nil {
+		t.Fatalf("local result.txt: %v", err)
+	}
+	if string(got) != "local\n" {
+		t.Fatalf("local result.txt = %q, want it preserved", got)
 	}
 }
 
