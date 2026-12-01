@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://antakarsa.dev/schemas/merge_task.json",
   "title": "merge_task",
-  "description": "Merge a task branch into its base branch after running the merge gate. Every commit on the task branch is treated as untrusted. The merge runs the same checks as check_conflicts, requires a reviewable diff, and refuses when checks fail. A checked-out base branch is fast-forwarded when git can do so safely; otherwise the ref advances and the result carries a warning. Requires an explicit confirm.",
+  "description": "Merge a task branch into its base branch after running the merge gate. Every commit on the task branch is treated as untrusted. The merge runs the same checks as check_conflicts, requires a reviewable diff, and refuses when checks fail. By default only the base ref advances and no working tree is touched. With refresh_base true, a checked-out base branch is fast-forwarded when git can do so safely; otherwise the ref advances and the result carries a warning. Requires an explicit confirm.",
   "type": "object",
   "additionalProperties": false,
   "required": ["task_id", "confirm"],
@@ -16,6 +16,11 @@
       "type": "boolean",
       "description": "Must be true. A destructive operation; merging without confirmation is refused.",
       "const": true
+    },
+    "refresh_base": {
+      "type": "boolean",
+      "description": "Opt in to fast-forwarding the worktree that has the base branch checked out. When false or omitted, only the base ref advances and no working tree is touched. When git refuses the fast-forward, the ref still advances and the result carries a warning naming the stale checkout.",
+      "default": false
     }
   },
   "$defs": {
@@ -32,7 +37,7 @@
         "merged": { "type": "boolean" },
         "commit": { "type": "string", "description": "Merge commit hash, empty when merged is false." },
         "reason": { "type": ["string", "null"], "description": "Why the merge was refused, when merged is false." },
-        "warning": { "type": ["string", "null"], "description": "Why a checked-out base worktree was not refreshed and still shows the previous commit, when merged is true." }
+        "warning": { "type": ["string", "null"], "description": "A checkout refresh problem when refresh_base was true. It says whether the base checkout is stale or was refreshed but git still reported an error. Absent otherwise." }
       }
     }
   }

@@ -129,10 +129,12 @@ type CheckConflictsResult struct {
 }
 
 // MergeTaskArgs are the arguments accepted by merge_task. Confirm must be true
-// or the merge is refused.
+// or the merge is refused. RefreshBase opts in to fast-forwarding a checked-out
+// base branch after the merge; without it, only the base ref is advanced.
 type MergeTaskArgs struct {
-	TaskID  string `json:"task_id"`
-	Confirm bool   `json:"confirm"`
+	TaskID      string `json:"task_id"`
+	Confirm     bool   `json:"confirm"`
+	RefreshBase bool   `json:"refresh_base,omitempty"`
 }
 
 // MergeTaskResult is the payload of merge_task.
@@ -144,7 +146,9 @@ type MergeTaskResult struct {
 	Merged     bool       `json:"merged"`
 	Commit     string     `json:"commit"`
 	Reason     *string    `json:"reason"`
-	Warning    *string    `json:"warning,omitempty"`
+	// Warning is set only when refresh_base was requested and the checked-out
+	// base could not be refreshed cleanly.
+	Warning *string `json:"warning,omitempty"`
 }
 
 // KillTaskArgs are the arguments accepted by kill_task. Confirm must be true or

@@ -181,7 +181,7 @@ func TestValidArgsAndResults(t *testing.T) {
 		},
 		{
 			tool:   "merge_task",
-			args:   `{"task_id":"t_1","confirm":true}`,
+			args:   `{"task_id":"t_1","confirm":true,"refresh_base":true}`,
 			result: `{"task_id":"t_1","branch":"ak/issue-42","base_branch":"main","status":"merged","merged":true,"commit":"abc123","reason":null,"warning":"base checkout is stale"}`,
 		},
 		{
@@ -235,6 +235,7 @@ func TestInvalidArgs(t *testing.T) {
 		{"wrong item type", "wait", `{"task_ids":[1],"timeout":30}`},
 		{"extra property in wait", "wait", `{"task_ids":["t_1"],"timeout":30,"bogus":true}`},
 		{"merge confirm false", "merge_task", `{"task_id":"t_1","confirm":false}`},
+		{"refresh_base wrong type", "merge_task", `{"task_id":"t_1","confirm":true,"refresh_base":"yes"}`},
 		{"kill confirm false", "kill_task", `{"task_id":"t_1","confirm":false}`},
 		{"top-level array", "create_task", `[]`},
 		{"top-level null", "create_task", `null`},
