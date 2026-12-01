@@ -1,0 +1,122 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// claudeAdapter drives Claude Code in headless mode.
+//
+// Completion rule: process exit. `claude -p` prints one stream-json line per
+// event and exits after the final result event; exit 0 is success, any other
+// exit is a failure. Antakarsa never passes a permission-bypass flag.
+type claudeAdapter struct {
+	binaryPath string
+}
+
+// NewClaude returns the Claude Code adapter. An empty binaryPath means the
+// binary is looked up in PATH.
+func NewClaude(binaryPath string) Agent {
+	return &claudeAdapter{binaryPath: binaryPath}
+}
+
+// Name implements Agent.
+func (c *claudeAdapter) Name() string { return "claude" }
+
+// Detect implements Agent.
+func (c *claudeAdapter) Detect(ctx context.Context) (DetectInfo, error) {
+	info := DetectInfo{Name: "claude", Launch: true}
+	path, err := resolveAgentBinary("claude", c.binaryPath)
+	if err != nil {
+		return info, nil
+	}
+	info.Found = true
+	info.Path = path
+	info.Version = probeAgentVersion(ctx, path, "--version")
+	return info, nil
+}
+
+// BuildCommand implements Agent. The prompt is one argv element, byte for
+// byte, so orchestrator keywords such as "ulw" reach the child unchanged.
+func (c *claudeAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {
+	if req.AgentPlugins == "none" {
+		return Command{}, fmt.Errorf("agent claude cannot disable host plugins; use agent_plugins=inherit")
+	}
+	path, err := resolveAgentBinary("claude", c.binaryPath)
+	if err != nil {
+		return Command{}, err
+	}
+	args := []string{"-p", req.Prompt, "--output-format", "stream-json", "--verbose"}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	if req.PermissionMode != "" {
+		args = append(args, "--permission-mode", req.PermissionMode)
+	}
+	args = append(args, req.ExtraArgs...)
+	return Command{Path: path, Args: args, Dir: req.WorkDir, Env: os.Environ()}, nil
+}
+
+// ParseEvent implements Agent for `--output-format stream-json`.
+func (c *claudeAdapter) ParseEvent(line []byte) (Event, bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
+		return Event{}, false
+	}
+	var parsed struct {
+		Type      string `json:"type"`
+		Subtype   string `json:"subtype"`
+		SessionID string `json:"session_id"`
+		Result    string `json:"result"`
+		Message   struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed.Type == "" {
+		return Event{Type: "raw", Message: string(trimmed)}, true
+	}
+	ev := Event{Type: parsed.Type, Subtype: parsed.Subtype, SessionID: parsed.SessionID}
+	if parsed.Result != "" {
+		ev.Message = parsed.Result
+	} else {
+		var parts []string
+		for _, part := range parsed.Message.Content {
+			if part.Type == "text" && part.Text != "" {
+				parts = append(parts, part.Text)
+			}
+		}
+		ev.Message = strings.Join(parts, "\n")
+	}
+	return ev, true
+}
+
+// Resume implements Agent.
+func (c *claudeAdapter) Resume(sessionID string) ([]string, bool) {
+	if sessionID == "" {
+		return nil, false
+	}
+	return []string{"--resume", sessionID}, true
+}
+
+// SandboxProfile implements Agent. It is a draft for the sandbox runner; the
+// Direct runner ignores it.
+func (c *claudeAdapter) SandboxProfile() Profile {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return Profile{}
+	}
+	return Profile{
+		ReadOnlyPaths: []string{filepath.Join(home, ".claude.json")},
+		WritablePaths: []string{filepath.Join(home, ".claude"), filepath.Join(home, ".cache", "claude")},
+		Env:           []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"},
+		NetworkHosts:  []string{"api.anthropic.com"},
+	}
+}

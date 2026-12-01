@@ -17,6 +17,7 @@ import (
 // Event is one parsed line of agent output.
 type Event struct {
 	Type      string `json:"type"`
+	Subtype   string `json:"subtype,omitempty"`
 	Message   string `json:"message,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	Path      string `json:"path,omitempty"`
@@ -43,6 +44,9 @@ type Request struct {
 	PermissionMode string
 	Model          string
 	ExtraArgs      []string
+	// AgentPlugins is "inherit" (the default) or "none". An adapter that
+	// cannot start without host plugins rejects "none" with a clear error.
+	AgentPlugins string
 }
 
 // DetectInfo reports whether an agent is available and which modes it supports.
@@ -53,15 +57,17 @@ type DetectInfo struct {
 	Path    string
 	Launch  bool
 	Attach  bool
+	// PluginsNone reports whether the adapter can start without host plugins.
+	PluginsNone bool
 }
 
 // Profile is an agent's sandbox profile. Only a sandbox runner enforces it; the
-// Direct runner ignores it.
+// Direct runner ignores it. It is data so the same shape can come from a file.
 type Profile struct {
-	ReadOnlyPaths []string
-	WritablePaths []string
-	Env           []string
-	NetworkHosts  []string
+	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
+	WritablePaths []string `json:"writable_paths,omitempty"`
+	Env           []string `json:"env,omitempty"`
+	NetworkHosts  []string `json:"network_hosts,omitempty"`
 }
 
 // Agent is the interface every supported agent implements.
@@ -79,6 +85,39 @@ type Agent interface {
 	Resume(sessionID string) (args []string, ok bool)
 	// SandboxProfile returns the profile a sandbox runner must enforce.
 	SandboxProfile() Profile
+}
+
+// Validator is implemented by agents that accept a configuration the default
+// rule would reject, for example an adapter that can disable host plugins.
+type Validator interface {
+	ValidateRequest(req Request) error
+}
+
+// ValidateRequest applies the default configuration rule, letting an adapter
+// override it through Validator. It contains no agent-specific knowledge.
+func ValidateRequest(a Agent, req Request) error {
+	if v, ok := a.(Validator); ok {
+		return v.ValidateRequest(req)
+	}
+	if req.AgentPlugins == "none" {
+		return fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", a.Name())
+	}
+	return nil
+}
+
+// Tracker observes parsed events for one task. It is used by agents whose
+// completion rule reads the event stream rather than only the process exit.
+type Tracker interface {
+	// Observe reports whether ev settles the run and, if it does, whether it
+	// settled as a success.
+	Observe(ev Event) (settled bool, success bool)
+}
+
+// TrackerFactory is implemented by agents whose completion rule is not only
+// process exit. NewTracker is called once per task; a nil tracker means the
+// agent completes on process exit alone.
+type TrackerFactory interface {
+	NewTracker() Tracker
 }
 
 // Script is the program the fake agent follows.

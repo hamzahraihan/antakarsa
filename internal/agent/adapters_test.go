@@ -1,0 +1,235 @@
+package agent
+
+import (
+	"context"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func stubBinary(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "agent-binary")
+}
+
+func readStdin(t *testing.T, cmd Command) string {
+	t.Helper()
+	if cmd.Stdin == nil {
+		t.Fatal("Stdin is nil")
+	}
+	data, err := io.ReadAll(cmd.Stdin)
+	if err != nil {
+		t.Fatalf("read stdin: %v", err)
+	}
+	return string(data)
+}
+
+func TestClaudeBuildCommandPinsFlagsAndPrompt(t *testing.T) {
+	ctx := context.Background()
+	bin := stubBinary(t)
+	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	work := t.TempDir()
+
+	cmd, err := NewClaude(bin).BuildCommand(ctx, Request{Prompt: prompt, WorkDir: work})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	want := []string{"-p", prompt, "--output-format", "stream-json", "--verbose"}
+	if cmd.Path != bin {
+		t.Errorf("Path = %q, want %q", cmd.Path, bin)
+	}
+	if len(cmd.Args) != len(want) {
+		t.Fatalf("Args = %v, want %v", cmd.Args, want)
+	}
+	for i := range want {
+		if cmd.Args[i] != want[i] {
+			t.Fatalf("Args[%d] = %q, want %q", i, cmd.Args[i], want[i])
+		}
+	}
+	if cmd.Args[1] != prompt {
+		t.Fatalf("prompt was rewritten: %q", cmd.Args[1])
+	}
+	if cmd.Dir != work {
+		t.Errorf("Dir = %q, want %q", cmd.Dir, work)
+	}
+	if cmd.Stdin != nil {
+		t.Error("claude takes the prompt as an argument, not on stdin")
+	}
+	for _, arg := range cmd.Args {
+		if strings.Contains(arg, "dangerously") || arg == "--permission-mode" {
+			t.Fatalf("default command carries a permission flag: %v", cmd.Args)
+		}
+	}
+}
+
+func TestClaudeBuildCommandHonoursOptionalSettings(t *testing.T) {
+	cmd, err := NewClaude(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt:         "p",
+		WorkDir:        t.TempDir(),
+		Model:          "opus",
+		PermissionMode: "plan",
+		ExtraArgs:      []string{"--max-turns", "3"},
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"--model opus", "--permission-mode plan", "--max-turns 3"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Args = %v, want %q", cmd.Args, want)
+		}
+	}
+}
+
+func TestClaudeRejectsPluginsNone(t *testing.T) {
+	_, err := NewClaude(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot disable host plugins") {
+		t.Fatalf("error = %v, want the plugins-none rejection", err)
+	}
+	if err := ValidateRequest(NewClaude(stubBinary(t)), Request{AgentPlugins: "none"}); err == nil {
+		t.Fatal("ValidateRequest accepted agent_plugins=none for claude")
+	}
+}
+
+func TestClaudeParseEvent(t *testing.T) {
+	c := NewClaude(stubBinary(t))
+
+	ev, ok := c.ParseEvent([]byte(`{"type":"system","subtype":"init","session_id":"s-1"}`))
+	if !ok || ev.Type != "system" || ev.Subtype != "init" || ev.SessionID != "s-1" {
+		t.Fatalf("system event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = c.ParseEvent([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"one"},{"type":"tool_use"},{"type":"text","text":"two"}]}}`))
+	if !ok || ev.Message != "one\ntwo" {
+		t.Fatalf("assistant event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = c.ParseEvent([]byte(`{"type":"result","subtype":"success","result":"all done"}`))
+	if !ok || ev.Message != "all done" {
+		t.Fatalf("result event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = c.ParseEvent([]byte(`plain output`))
+	if !ok || ev.Type != "raw" || ev.Message != "plain output" {
+		t.Fatalf("raw event = %+v ok=%v", ev, ok)
+	}
+
+	if _, ok := c.ParseEvent([]byte(" \r\n")); ok {
+		t.Error("blank line should be ignored")
+	}
+}
+
+func TestClaudeResume(t *testing.T) {
+	args, ok := NewClaude(stubBinary(t)).Resume("sess-9")
+	if !ok || len(args) != 2 || args[0] != "--resume" || args[1] != "sess-9" {
+		t.Fatalf("Resume = %v, %v", args, ok)
+	}
+	if _, ok := NewClaude(stubBinary(t)).Resume(""); ok {
+		t.Error("Resume accepted an empty session id")
+	}
+}
+
+func TestClaudeDetectMissingBinary(t *testing.T) {
+	t.Setenv("PATH", "")
+	info, err := NewClaude("").Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if info.Found {
+		t.Fatalf("missing claude reported as found: %+v", info)
+	}
+	if !info.Launch || info.Attach {
+		t.Fatalf("modes = launch %v attach %v, want true/false", info.Launch, info.Attach)
+	}
+}
+
+func TestOmoBuildCommandPipesPromptVerbatim(t *testing.T) {
+	bin := stubBinary(t)
+	prompt := "use antakarsa, ulw add auth\n  keep 'quotes'\r\n"
+	work := t.TempDir()
+
+	cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if cmd.Path != bin {
+		t.Errorf("Path = %q, want %q", cmd.Path, bin)
+	}
+	if got, want := strings.Join(cmd.Args, " "), "-p --mode json"; got != want {
+		t.Fatalf("Args = %q, want %q", got, want)
+	}
+	if cmd.Dir != work {
+		t.Errorf("Dir = %q, want %q", cmd.Dir, work)
+	}
+	if got := readStdin(t, cmd); got != prompt {
+		t.Fatalf("stdin = %q, want %q", got, prompt)
+	}
+}
+
+func TestOmoRejectsPluginsNone(t *testing.T) {
+	_, err := NewOmo(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot disable host plugins") {
+		t.Fatalf("error = %v, want the plugins-none rejection", err)
+	}
+}
+
+func TestOmoParseEvent(t *testing.T) {
+	o := NewOmo(stubBinary(t))
+
+	ev, ok := o.ParseEvent([]byte(`{"type":"message","sessionId":"s-2","message":"hello"}`))
+	if !ok || ev.Type != "message" || ev.SessionID != "s-2" || ev.Message != "hello" {
+		t.Fatalf("event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = o.ParseEvent([]byte(`{"type":"log","content":"text output"}`))
+	if !ok || ev.Message != "text output" {
+		t.Fatalf("content event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = o.ParseEvent([]byte(`{"no_type":true}`))
+	if !ok || ev.Type != "raw" {
+		t.Fatalf("typeless event = %+v ok=%v", ev, ok)
+	}
+
+	if _, ok := o.ParseEvent(nil); ok {
+		t.Error("empty line should be ignored")
+	}
+}
+
+func TestOmoResumeUnsupported(t *testing.T) {
+	if args, ok := NewOmo(stubBinary(t)).Resume("sess-1"); ok || args != nil {
+		t.Fatalf("Resume = %v, %v; want nil, false", args, ok)
+	}
+}
+
+func FuzzAdapterParseEvent(f *testing.F) {
+	generic, err := NewGeneric(Definition{
+		Name:   "fuzz",
+		Binary: "bin",
+		Args:   []string{"{prompt}"},
+		Events: &EventMap{Types: map[string]string{"finished": "done"}},
+	})
+	if err != nil {
+		f.Fatalf("NewGeneric: %v", err)
+	}
+	adapters := []Agent{NewClaude("bin"), NewOmo("bin"), generic}
+	for _, seed := range []string{`{"type":"result","result":"ok"}`, `{"type":""}`, `not json`, `{"message":{"content":"text"}}`, `{"type":"done","message":"m"}`} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		for _, a := range adapters {
+			ev, ok := a.ParseEvent([]byte(line))
+			if !ok && strings.TrimSpace(line) != "" {
+				t.Fatalf("%s dropped a non-empty line: %q", a.Name(), line)
+			}
+			if ok && ev.Type == "" {
+				t.Fatalf("%s parsed an event with no type: %+v", a.Name(), ev)
+			}
+		}
+	})
+}
