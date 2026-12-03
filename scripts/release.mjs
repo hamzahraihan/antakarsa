@@ -171,6 +171,12 @@ function npmInvocation() {
   throw new Error('cannot locate npm-cli.js next to the running node; run this with npm installed');
 }
 
+// binaryVersionSymbol is the link-time variable a release stamps, so the
+// binary reports the release version it shipped in rather than the source
+// default. It must stay in step with internal/contract.BinaryVersion's package
+// path, which is the module path in go.mod.
+const binaryVersionSymbol = 'github.com/hamzahraihan/antakarsa/internal/contract.BinaryVersion';
+
 function buildAndPackage(version, outDir) {
   const releaseDir = join(outDir, version);
   mkdirSync(releaseDir, { recursive: true });
@@ -178,7 +184,8 @@ function buildAndPackage(version, outDir) {
     const binDir = join(releaseDir, 'bin', `${goos}-${goarch}`);
     mkdirSync(binDir, { recursive: true });
     run('go', [
-      'build', '-trimpath', '-ldflags', '-s -w',
+      'build', '-trimpath',
+      '-ldflags', `-s -w -X ${binaryVersionSymbol}=${version}`,
       '-o', join(binDir, binaryName(goos)),
       './cmd/antakarsa',
     ], {
