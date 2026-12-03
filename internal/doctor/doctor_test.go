@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hamzahraihan/antakarsa/internal/contract"
 )
 
 func fakeProber(ctx context.Context, name string) (string, bool) {
@@ -104,6 +106,24 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	}
 	if !strings.Contains(report.Text(), "agents_error=") {
 		t.Fatalf("text does not report the adapter error: %s", report.Text())
+	}
+}
+
+func TestReportValidatesAgainstSchema(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := []byte(`{"name":`)
+	if err := os.WriteFile(filepath.Join(dir, "agents", "bad.json"), bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report := Collect(context.Background(), dir, fakeProber)
+	if report.AgentsError == "" {
+		t.Fatal("expected a malformed definition to be reported")
+	}
+	if err := contract.ValidateResult("doctor", report); err != nil {
+		t.Fatalf("doctor report does not match schemas/doctor.json: %v", err)
 	}
 }
 

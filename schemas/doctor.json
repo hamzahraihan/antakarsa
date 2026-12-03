@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/doctor.json",
+  "title": "doctor",
+  "description": "Report the environment Antakarsa will run in: the chosen binary, versions, git, the platform and the agents it can detect. Not an MCP tool; it backs `antakarsa doctor --json`.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "$defs": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binary",
+        "binary_version",
+        "contract_version",
+        "go_version",
+        "git_version",
+        "platform",
+        "supported",
+        "cross_boundary",
+        "agents"
+      ],
+      "properties": {
+        "binary": { "type": "string" },
+        "binary_version": { "type": "string" },
+        "contract_version": { "type": "string" },
+        "go_version": { "type": "string" },
+        "git_version": { "type": "string" },
+        "platform": { "type": "string" },
+        "supported": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "cross_boundary": { "type": "boolean" },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "found", "launch", "attach", "plugins_none"],
+            "properties": {
+              "name": { "type": "string" },
+              "found": { "type": "boolean" },
+              "version": { "type": "string" },
+              "launch": { "type": "boolean" },
+              "attach": { "type": "boolean" },
+              "plugins_none": { "type": "boolean" }
+            }
+          }
+        },
+        "agents_error": { "type": "string" }
+      }
+    }
+  }
+}

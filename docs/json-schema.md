@@ -33,7 +33,8 @@ $ antakarsa create-task --repo . --name issue-42 --prompt "..." --json
 ```
 
 `antakarsa --version --json` writes the version result. `antakarsa doctor --json`
-writes versions and detected tools. `wait --json` writes `outcome`, `finished`,
+writes its report, defined by `schemas/doctor.json` (`doctor` is not an MCP tool,
+so it has no tool argument schema). `wait --json` writes `outcome`, `finished`,
 `pending` and a `tasks` array of `task_id`, `status` and `outcome`.
 
 Errors are written to stderr and mapped to exit codes by
