@@ -3,7 +3,7 @@
 `antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the eight task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.3.0`; the binary version is `0.1.0`.
+The contract version is `1.4.0`; the binary version is `0.1.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -15,9 +15,15 @@ separated by newlines. `ping` is answered; `notifications/initialized` and
 All tools take structured arguments. Prompts are passed through verbatim:
 orchestrator keywords such as `ulw` are never parsed or rewritten.
 
+`create_task`'s `agent` names a per-task adapter and wins over the adapter the
+server started with. It is resolved against the registry before a worktree
+exists, so an unknown name returns a tool error and leaves nothing behind.
+Without it, the server's `--agent` value, `ANTAKARSA_AGENT`, then the scripted
+`fake` agent apply, in that order.
+
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
-| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
+| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
 | `list_tasks` | none | `tasks[]` | Returns tasks newest first. |
 | `get_status` | `task_id` | task fields including `status` and `outcome` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |

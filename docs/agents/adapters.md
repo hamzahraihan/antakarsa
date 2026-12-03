@@ -8,22 +8,23 @@ runs through the `Direct` runner in Phase 3: the process never runs in a sandbox
 
 ## Choosing an agent
 
-The agent is chosen per `create-task` call and carried to the spawned
-`__supervise` process, so a task always finishes with the adapter that started
-it.
+The agent is chosen per task and carried to the spawned `__supervise` process,
+so a task always finishes with the adapter that started it. Both `create-task`
+and the MCP `create_task` tool take the name; `create_task`'s `agent` wins over
+the server default.
 
 ```bash
 antakarsa create-task --name fix-auth --prompt "use antakarsa, ulw add auth" --agent claude
 ANTAKARSA_AGENT=omo antakarsa create-task ...
 ```
 
-- `--agent <name>` wins. Without it, `ANTAKARSA_AGENT` is used. Without either,
-  the `fake` agent runs, which keeps the demo and existing tests unchanged.
+- `create_task`'s `agent` argument names a per-task adapter and wins over both
+  the server default and `--agent`. Without any of them, the adapter the server
+  or command started with is used.
 - An unknown name fails before a worktree is created, and lists the available
   adapters.
-- The MCP tool surface does not take an agent name in Phase 3: the contract is
-  unchanged. A host selects an agent through the `--agent` flag on the `mcp`
-  subcommand.
+- A host selects a default adapter with the `--agent` flag on the `mcp`
+  subcommand, and overrides it per task with `create_task`'s `agent`.
 - `doctor` lists every registered adapter with its version, whether `launch` and
   `attach` are supported, and whether `agent_plugins=none` is accepted.
 

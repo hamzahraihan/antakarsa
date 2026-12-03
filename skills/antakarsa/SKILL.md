@@ -17,11 +17,12 @@ Register the server in the host with command `antakarsa` and argument `mcp`.
 host plugins. Use `none` only for cost-sensitive or untrusted work; an adapter
 that cannot disable plugins must reject `none` with a clear unsupported error.
 
-A launch uses the scripted `fake` agent unless the server is started with
-`--agent <name>` or `ANTAKARSA_AGENT`. Built-in adapters are `claude` and `omo`;
-a JSON definition in `agents/` adds any other headless agent without a Go
-change. See `docs/agents/adapters.md` for flags, completion rules and plugin
-support.
+A launch uses the scripted `fake` agent unless `create_task` names an `agent`,
+the server is started with `--agent <name>`, or `ANTAKARSA_AGENT` is set. A
+per-task `agent` wins over the server default and is validated against the
+registry before a worktree exists. Built-in adapters are `claude` and `omo`; a
+JSON definition in `agents/` adds any other headless agent without a Go change.
+See `docs/agents/adapters.md` for flags, completion rules and plugin support.
 
 ## Workflow
 
@@ -81,7 +82,7 @@ cap.
 
 | Tool | Arguments | Result | Notes |
 |---|---|---|---|
-| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. |
+| `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. |
 | `list_tasks` | optional `status` | `tasks[]` | Tasks newest first; filter by any status. |
 | `get_status` | `task_id` | task fields including `status`, `outcome`, `pid` | `outcome` separates clean exit, crash, timeout and kill. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |

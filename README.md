@@ -48,14 +48,14 @@ ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do
 starting a process. An attached worktree may be a live session, so removing it
 always needs `--force`. Only `launch` mode can be sandboxed.
 
-The launched agent is chosen with `--agent <name>` or `ANTAKARSA_AGENT`; without
-either, the scripted `fake` agent runs. Built-in adapters are `claude` and `omo`.
-Any other headless agent is added by dropping a JSON definition into `agents/`
+The launched agent is chosen per task with `create_task`'s `agent` argument, or
+for every task with `--agent <name>` or `ANTAKARSA_AGENT`; without any of them,
+the scripted `fake` agent runs. Built-in adapters are `claude` and `omo`. Any
+other headless agent is added by dropping a JSON definition into `agents/`
 (or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
-adapter it finds with its version and whether it accepts
-`agent_plugins=none`. A name that does not exist fails before a worktree is
-created. The MCP tool contract is unchanged: a host selects the agent with the
-`--agent` flag on the `mcp` subcommand.
+adapter it finds with its version and whether it accepts `agent_plugins=none`.
+A name that does not exist fails before a worktree is created, and the
+per-task `agent` wins over the server default.
 
 Launching a real agent costs real tokens. A launched child also loads the user's
 normal plugins, so an orchestrator such as OmO works inside the worktree; its
