@@ -22,7 +22,7 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.4.0" {
+	if report.ContractVersion != "1.5.0" {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {
@@ -106,6 +106,21 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	}
 	if !strings.Contains(report.Text(), "agents_error=") {
 		t.Fatalf("text does not report the adapter error: %s", report.Text())
+	}
+}
+
+func TestBinarySourceReportsTheOverride(t *testing.T) {
+	t.Setenv("ANTAKARSA_BIN", `C:\tools\antakarsa.exe`)
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.Binary != `C:\tools\antakarsa.exe` {
+		t.Fatalf("binary = %q, want the override", report.Binary)
+	}
+	if report.BinarySource != "override" {
+		t.Fatalf("binary source = %q, want override", report.BinarySource)
+	}
+	if !strings.Contains(report.Text(), "binary_source=override") {
+		t.Fatalf("text does not report the source: %s", report.Text())
 	}
 }
 

@@ -31,6 +31,7 @@ type AgentInfo struct {
 // Report is the complete doctor result, shared by text and JSON output.
 type Report struct {
 	Binary          string      `json:"binary"`
+	BinarySource    string      `json:"binary_source"`
 	BinaryVersion   string      `json:"binary_version"`
 	ContractVersion string      `json:"contract_version"`
 	GoVersion       string      `json:"go_version"`
@@ -63,8 +64,10 @@ func adapterList(repoRoot string) ([]agent.Agent, error) {
 // Collect builds a Report. Cross-boundary setups are flagged, not silently
 // accepted; a native unsupported platform is reported but still usable.
 func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
+	binary, binarySource := locateBinary()
 	report := Report{
-		Binary:          locateBinary(),
+		Binary:          binary,
+		BinarySource:    binarySource,
 		BinaryVersion:   contract.BinaryVersion,
 		ContractVersion: contract.ContractVersion,
 		GoVersion:       runtime.Version(),
@@ -144,9 +147,9 @@ func defaultProber(ctx context.Context, name string) (string, bool) {
 	return "", false
 }
 
-func locateBinary() string {
+func locateBinary() (string, string) {
 	if override := strings.TrimSpace(os.Getenv("ANTAKARSA_BIN")); override != "" {
-		return override
+		return override, "override"
 	}
 	exe, err := os.Executable()
 	if err == nil {
@@ -156,19 +159,20 @@ func locateBinary() string {
 		}
 		bundled := filepath.Join(filepath.Dir(exe), "bin", runtime.GOOS+"-"+runtime.GOARCH, name)
 		if _, statErr := os.Stat(bundled); statErr == nil {
-			return bundled
+			return bundled, "bundled"
 		}
 	}
 	if path, err := exec.LookPath("antakarsa"); err == nil {
-		return path
+		return path, "path"
 	}
-	return "antakarsa"
+	return "antakarsa", "fallback"
 }
 
 // Text renders every field in a stable, readable form.
 func (r Report) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "binary=%s\n", r.Binary)
+	fmt.Fprintf(&b, "binary_source=%s\n", r.BinarySource)
 	fmt.Fprintf(&b, "binary_version=%s\n", r.BinaryVersion)
 	fmt.Fprintf(&b, "contract_version=%s\n", r.ContractVersion)
 	fmt.Fprintf(&b, "go_version=%s\n", r.GoVersion)

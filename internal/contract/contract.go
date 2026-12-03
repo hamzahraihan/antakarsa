@@ -10,7 +10,7 @@ const BinaryVersion = "0.1.0"
 
 // ContractVersion is the version of the tool arguments and --json output.
 // Shims check it at startup and refuse a mismatch.
-const ContractVersion = "1.4.0"
+const ContractVersion = "1.5.0"
 
 // Mode is the workspace mode of a task: launch or attach.
 type Mode string

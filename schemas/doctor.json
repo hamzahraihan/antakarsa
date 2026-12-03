@@ -12,6 +12,7 @@
       "additionalProperties": false,
       "required": [
         "binary",
+        "binary_source",
         "binary_version",
         "contract_version",
         "go_version",
@@ -23,6 +24,11 @@
       ],
       "properties": {
         "binary": { "type": "string" },
+        "binary_source": {
+          "type": "string",
+          "enum": ["override", "bundled", "path", "fallback"],
+          "description": "How the binary was chosen: ANTAKARSA_BIN override, the bundled platform package, PATH, or the last-resort literal name."
+        },
         "binary_version": { "type": "string" },
         "contract_version": { "type": "string" },
         "go_version": { "type": "string" },
