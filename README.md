@@ -41,6 +41,13 @@ package, then `PATH`; `antakarsa doctor` reports which path won and why. See
 [docs/security.md](docs/security.md) for what the current runner does and does
 not confine.
 
+## Demo
+
+[docs/demo.md](docs/demo.md) is a recorded run of the whole workflow against the
+scripted `fake` agent: three tasks in parallel, two merges, one detected
+conflict, and the guarded removal of the conflicted worktree. No tokens, no
+network.
+
 ## Quickstart
 
 Run these in a git repository with at least one commit:
@@ -128,6 +135,7 @@ go test -race ./...
 The contract is documented in `docs/mcp-tools.md` and `docs/json-schema.md`;
 `schemas/` is the source of truth for tool arguments and results. See
 [docs/install.md](docs/install.md) for release artifacts and installation,
-[docs/security.md](docs/security.md) for what is and is not confined, and
+[docs/security.md](docs/security.md) for what is and is not confined,
+[docs/demo.md](docs/demo.md) for a recorded run of the workflow, and
 `ROADMAP.md` for the phase plan. Host support is in
 [docs/host-matrix.md](docs/host-matrix.md) and is still unverified.

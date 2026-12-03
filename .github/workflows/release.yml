@@ -59,9 +59,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          CONTRACT=$(node -p "require('./schemas/contract.json').contract_version")
           gh release create "v$VERSION" \
             dist/"$VERSION"/*.tar.gz \
             dist/"$VERSION"/*.tgz \
             dist/"$VERSION"/SHA256SUMS \
             --title "v$VERSION" \
-            --notes "Every artifact is listed in SHA256SUMS. Verify a downloaded set with node scripts/release.mjs --version $VERSION --verify <dir>."
+            --notes "The binary and both plugin packages in this release are version $VERSION and belong together; the tool contract is $CONTRACT, which shims and hosts check at startup. Every artifact is listed in SHA256SUMS. Verify a downloaded set with node scripts/release.mjs --version $VERSION --verify <dir>."
