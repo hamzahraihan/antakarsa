@@ -1,0 +1,47 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without the leading v"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Strip the leading v from the tag
+        run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+
+      - name: Build every target and write SHA256SUMS
+        run: node scripts/release.mjs --version "$VERSION"
+
+      - name: Verify the release checksums
+        run: node scripts/release.mjs --version "$VERSION" --verify "dist/$VERSION"
+
+      - name: Upload the release directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: antakarsa-${{ env.VERSION }}
+          path: dist/${{ env.VERSION }}
+          if-no-files-found: error

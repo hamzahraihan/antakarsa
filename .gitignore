@@ -1,4 +1,5 @@
 .ak/
 .omo/
 /antakarsa.exe
+dist/
 node_modules/

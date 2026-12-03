@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "gen-types": "node scripts/gen-types.mjs",
+    "release": "node scripts/release.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit --strict --noUnusedLocals --noUnusedParameters",
     "test": "node --test"
