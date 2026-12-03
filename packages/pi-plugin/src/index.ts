@@ -27,10 +27,20 @@ export interface PluginOptions {
 
 export type Plugin = (host: HostApi) => void;
 
+// bundledBinaryPath maps a Node platform/arch pair onto the Go layout that
+// release.mjs writes and doctor.locateBinary reads: bin/<goos>-<goarch>/.
+// process.platform says win32 where Go says windows, and x64 where it says
+// amd64, so the names are translated rather than passed through.
+export function bundledBinaryPath(packageRoot: string, platform: string, arch: string): string {
+  const goos = platform === "win32" ? "windows" : platform;
+  const goarch = arch === "x64" ? "amd64" : arch;
+  const executable = goos === "windows" ? "antakarsa.exe" : "antakarsa";
+  return join(packageRoot, "bin", `${goos}-${goarch}`, executable);
+}
+
 function bundledBinary(): string {
   const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  const executable = process.platform === "win32" ? "antakarsa.exe" : "antakarsa";
-  return join(packageRoot, "bin", `${process.platform}-${process.arch}`, executable);
+  return bundledBinaryPath(packageRoot, process.platform, process.arch);
 }
 
 function isOnPath(): boolean {

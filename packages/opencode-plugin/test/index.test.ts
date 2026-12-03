@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mapWorktreePath } from "../src/binding.ts";
-import { createPlugin } from "../src/index.ts";
+import { bundledBinaryPath, createPlugin } from "../src/index.ts";
 import type { HostApi, McpServerConfig } from "../src/index.ts";
 import { checkContractVersion, checkHostVersion } from "../src/version.ts";
 
@@ -133,6 +133,21 @@ test("plugin checks the host version at startup", () => {
     );
     assert.equal(captured.registrations.length, 0);
   });
+});
+
+test("bundled binary path uses the Go platform names a release ships", () => {
+  assert.equal(
+    bundledBinaryPath("/pkg", "linux", "x64"),
+    join("/pkg", "bin", "linux-amd64", "antakarsa"),
+  );
+  assert.equal(
+    bundledBinaryPath("/pkg", "win32", "x64"),
+    join("/pkg", "bin", "windows-amd64", "antakarsa.exe"),
+  );
+  assert.equal(
+    bundledBinaryPath("/pkg", "darwin", "arm64"),
+    join("/pkg", "bin", "darwin-arm64", "antakarsa"),
+  );
 });
 
 test("binding maps an exact prefix and rejects escapes", () => {
