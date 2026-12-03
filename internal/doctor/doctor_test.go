@@ -153,9 +153,40 @@ func TestBinaryLookupHonoursOverride(t *testing.T) {
 func TestTextContainsEveryField(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	text := report.Text()
-	for _, field := range []string{"binary=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agent=claude", "plugins_none="} {
+	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agent=claude", "plugins_none="} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %s: %s", field, text)
+		}
+	}
+}
+
+func TestBinarySourceIsOneOfTheKnownValues(t *testing.T) {
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	known := map[string]bool{"override": true, "bundled": true, "path": true, "fallback": true}
+	if !known[report.BinarySource] {
+		t.Fatalf("binary source = %q, want one of override, bundled, path, fallback", report.BinarySource)
+	}
+}
+
+func TestIsWSLPathRecognisesCrossBoundaryRoots(t *testing.T) {
+	crossBoundary := []string{
+		`//wsl$/Ubuntu/home/dev/repo`,
+		`//WSL.LOCALHOST/Ubuntu/home/dev/repo`,
+		`/mnt/c/go-projects/antakarsa`,
+	}
+	for _, path := range crossBoundary {
+		if !isWSLPath(path) {
+			t.Fatalf("%s should be treated as a WSL path", path)
+		}
+	}
+	native := []string{
+		`C:\go-projects\antakarsa`,
+		`/home/dev/repo`,
+		`/mntx/repo`,
+	}
+	for _, path := range native {
+		if isWSLPath(path) {
+			t.Fatalf("%s should not be treated as a WSL path", path)
 		}
 	}
 }
