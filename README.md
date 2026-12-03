@@ -21,6 +21,26 @@ go build -o antakarsa ./cmd/antakarsa
 Every command supports `--json` and writes exactly one JSON document to stdout;
 logs go to stderr.
 
+## Install
+
+A release is a directory with static binaries for linux, macOS and windows on
+amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
+manifest covering every artifact:
+
+```bash
+node scripts/release.mjs --version 1.5.0
+node scripts/release.mjs --version 1.5.0 --verify dist/1.5.0
+node scripts/install.mjs --from dist/1.5.0 --to ~/.local/antakarsa
+```
+
+The installer verifies checksums before writing, refuses a mismatch without
+leaving a partial package, and places a launcher next to the bundled platform
+binary. The binary is chosen from `ANTAKARSA_BIN`, then the bundled platform
+package, then `PATH`; `antakarsa doctor` reports which path won and why. See
+[docs/install.md](docs/install.md) for the layout and the version rules, and
+[docs/security.md](docs/security.md) for what the current runner does and does
+not confine.
+
 ## Quickstart
 
 Run these in a git repository with at least one commit:
@@ -106,6 +126,8 @@ go test -race ./...
 ```
 
 The contract is documented in `docs/mcp-tools.md` and `docs/json-schema.md`;
-`schemas/` is the source of truth for tool arguments and results. See `ROADMAP.md`
-for the phase plan and `docs/host-matrix.md` for host support, which is still
-unverified.
+`schemas/` is the source of truth for tool arguments and results. See
+[docs/install.md](docs/install.md) for release artifacts and installation,
+[docs/security.md](docs/security.md) for what is and is not confined, and
+`ROADMAP.md` for the phase plan. Host support is in
+[docs/host-matrix.md](docs/host-matrix.md) and is still unverified.

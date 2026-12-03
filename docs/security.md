@@ -1,0 +1,61 @@
+# Security boundary
+
+This page states what Antakarsa confines today and what it does not. It is
+deliberately narrow: do not read more into the current boundary than this page
+claims.
+
+## Today: the Direct runner is not a sandbox
+
+Every launched agent currently runs through the `Direct` runner, in the task's
+worktree, with the user's normal environment. Nothing confines the process:
+it can read and write anything the user can, reach the network and read
+credentials. The `Agentbox` runner and per-agent sandbox profiles are Phase 4
+and are not implemented, so no release ships them.
+
+Because of that, the **merge gate is the safety boundary**:
+
+- `merge_task` requires explicit confirmation, a clean conflict check and a
+  non-empty diff against the base branch;
+- every commit on a task branch is treated as untrusted;
+- a merge never runs a working tree command as a side effect, and only
+  `refresh_base: true` may fast-forward a clean, checked-out base branch.
+
+`attach` mode never confines anything either. It records a task while the host
+session works in the worktree, and there is no process for Antakarsa to
+supervise. Never present `attach` as sandboxed; when a user asks for a sandbox,
+use `launch`, and say that Phase 4 is not available yet.
+
+## What is enforced now
+
+- **Paths.** Worktree paths are built with `path/filepath`, resolved with
+  symlinks evaluated and checked to be inside the chosen root before any
+  create, delete or merge. Names are slugged; separators, `..` and leading
+  dashes are rejected rather than passed into a path.
+- **No shell strings.** Child processes start with `os/exec` and an argv slice;
+  input is never interpolated into a shell command.
+- **Legacy artifact cleanup.** `merge_task`, `kill_task` and worktree removal
+  are destructive and gate on an explicit confirmation; a dirty or unmerged
+  worktree needs `--force`.
+- **Recursion and cost.** `ANTAKARSA_DEPTH` stops a launched agent from creating
+  further tasks, and the core enforces a global concurrency cap and a
+  per-session task limit.
+- **Agent selection.** A per-task `agent` is resolved against the registry
+  before any worktree exists; an unknown name fails and leaves nothing behind.
+- **Releases.** Published artifacts carry SHA-256 checksums and the installer
+  verifies them before writing anything; see [install.md](install.md).
+
+## Not enforced now
+
+- **Filesystem, credentials and network.** A launched agent inherits the user's
+  access. There is no profile that limits writable paths, mounts credentials
+  read-only, or restricts network hosts.
+- **Git metadata.** A launched agent can write the repository's git directory,
+  so it can commit, change branches or edit hooks. Antakarsa commits after the
+  run, but it cannot stop the child from committing too.
+- **Hosts.** No host binding is verified, so a host session is not moved into
+  the worktree and no host write guard is installed. See
+  [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
+
+When Phase 4 lands, this page will state exactly which paths, credentials and
+hosts the Agentbox runner confines, and the claims above will be revised rather
+than extended by assumption.
