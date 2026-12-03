@@ -11,7 +11,7 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   release:
@@ -39,9 +39,29 @@ jobs:
       - name: Verify the release checksums
         run: node scripts/release.mjs --version "$VERSION" --verify "dist/$VERSION"
 
+      - name: Install and smoke-test the linux-amd64 package
+        run: |
+          node scripts/install.mjs --from "dist/$VERSION" --to "$RUNNER_TEMP/antakarsa"
+          "$RUNNER_TEMP/antakarsa/antakarsa" --version --json | tee "$RUNNER_TEMP/version.json"
+          grep -q "\"binary_version\": \"$VERSION\"" "$RUNNER_TEMP/version.json"
+          "$RUNNER_TEMP/antakarsa/antakarsa" doctor --json | tee "$RUNNER_TEMP/doctor.json"
+          grep -q '"binary_source": "bundled"' "$RUNNER_TEMP/doctor.json"
+
       - name: Upload the release directory
         uses: actions/upload-artifact@v4
         with:
           name: antakarsa-${{ env.VERSION }}
           path: dist/${{ env.VERSION }}
           if-no-files-found: error
+
+      - name: Publish the release with its checksums
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v$VERSION" \
+            dist/"$VERSION"/*.tar.gz \
+            dist/"$VERSION"/*.tgz \
+            dist/"$VERSION"/SHA256SUMS \
+            --title "v$VERSION" \
+            --notes "Every artifact is listed in SHA256SUMS. Verify a downloaded set with node scripts/release.mjs --version $VERSION --verify <dir>."
