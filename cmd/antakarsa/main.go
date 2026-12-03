@@ -180,13 +180,10 @@ func wire(repoRoot string, sessionID string, agentName string) (*wired, error) {
 	return &wired{repoRoot: abs, store: st, git: git.New(abs), service: svc, dbPath: dbPath}, nil
 }
 
-// selectAgent resolves the adapter for one task: the explicit name, then
-// ANTAKARSA_AGENT, then the fake agent. Built-in and definition-file adapters
-// share one registry, so a data file never shadows a built-in.
-func selectAgent(repoRoot, name string) (agent.Agent, error) {
-	if strings.TrimSpace(name) == "" {
-		name = strings.TrimSpace(os.Getenv("ANTAKARSA_AGENT"))
-	}
+// lookupAgent resolves a named adapter through the registry. It never falls
+// back: an empty or fake name means the scripted fake agent, and an unknown
+// name is an error naming the available adapters.
+func lookupAgent(repoRoot, name string) (agent.Agent, error) {
 	if name == "" || name == agent.FakeName {
 		return &agent.Fake{Script: defaultFakeScript()}, nil
 	}
@@ -201,6 +198,16 @@ func selectAgent(repoRoot, name string) (agent.Agent, error) {
 			"unknown agent %q; available: %s", name, strings.Join(available, ", "))
 	}
 	return a, nil
+}
+
+// selectAgent resolves the adapter for one command: the explicit name, then
+// ANTAKARSA_AGENT, then the fake agent. Built-in and definition-file adapters
+// share one registry, so a data file never shadows a built-in.
+func selectAgent(repoRoot, name string) (agent.Agent, error) {
+	if strings.TrimSpace(name) == "" {
+		name = strings.TrimSpace(os.Getenv("ANTAKARSA_AGENT"))
+	}
+	return lookupAgent(repoRoot, name)
 }
 
 // buildService resolves the agent and wires the core around one database.
@@ -225,6 +232,9 @@ func buildService(repoRoot, dbPath, sessionID, agentName string) (*task.Service,
 	svc := task.New(repoRoot, st, g, a, runner.Direct{}, task.Config{
 		SessionID:     sessionID,
 		MaxConcurrent: maxConc,
+		ResolveAgent: func(name string) (agent.Agent, error) {
+			return lookupAgent(repoRoot, name)
+		},
 		LaunchSupervisor: func(taskID string) error {
 			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name())
 		},
@@ -283,6 +293,7 @@ func handleCreateTask(args []string) {
 		HostRoot:     *hostRoot,
 		Timeout:      *timeout,
 		AgentPlugins: *agentPlugins,
+		Agent:        *agentName,
 	})
 	if err != nil {
 		fail(err)

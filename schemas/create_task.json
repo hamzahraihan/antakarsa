@@ -41,6 +41,11 @@
       "enum": ["inherit", "none"],
       "default": "inherit",
       "description": "Plugin inheritance for the launched child; 'inherit' uses host plugins, 'none' runs without them. Adapters that cannot disable plugins must reject 'none' with a clear unsupported error."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Optional agent adapter name for this task, validated against the registry before any worktree is created. A named value wins over the adapter the server or command started with; empty uses that default.",
+      "minLength": 1
     }
   },
   "$defs": {

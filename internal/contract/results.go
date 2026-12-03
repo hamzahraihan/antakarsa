@@ -23,6 +23,10 @@ type CreateTaskArgs struct {
 	HostRoot     string  `json:"host_root,omitempty"`
 	Timeout      float64 `json:"timeout,omitempty"`
 	AgentPlugins string  `json:"agent_plugins,omitempty"`
+	// Agent names the adapter for this task. Empty means the adapter the server
+	// or command started with; a named value wins over that default and is
+	// validated against the agent registry before any worktree is created.
+	Agent string `json:"agent,omitempty"`
 }
 
 // CreateTaskResult is the immediate result of create_task. It never blocks on

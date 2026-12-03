@@ -24,6 +24,14 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	if t.Status != string(contract.StatusRunning) {
 		return nil
 	}
+	// Supervise resolves the adapter recorded with the task, not the service
+	// default, so an out-of-process supervisor picks the right one without
+	// trusting its own --agent flag.
+	a, err := s.agentFor(t.Agent)
+	if err != nil {
+		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
+		return err
+	}
 	if err := s.store.SetStarted(ctx, taskID); err != nil {
 		return err
 	}
@@ -44,7 +52,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	defer close(stopWatch)
 	go s.watchKill(runCtx, taskID, cancel, stopWatch)
 
-	cmd, err := s.agent.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath, AgentPlugins: plugins})
+	cmd, err := a.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath, AgentPlugins: plugins})
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
@@ -59,7 +67,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	// An adapter whose completion rule reads the event stream settles the run
 	// as soon as its terminal event arrives; the process is then stopped.
 	var tracker agent.Tracker
-	if factory, ok := s.agent.(agent.TrackerFactory); ok {
+	if factory, ok := a.(agent.TrackerFactory); ok {
 		tracker = factory.NewTracker()
 	}
 	var trackMu sync.Mutex
@@ -76,7 +84,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 				fmt.Fprintf(logFile, "%s: %s\n", stream, line)
 			}
 			_ = s.store.AppendEvent(bg, taskID, string(stream), string(line))
-			event, ok := s.agent.ParseEvent(line)
+			event, ok := a.ParseEvent(line)
 			if !ok {
 				return
 			}

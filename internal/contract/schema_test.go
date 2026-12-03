@@ -146,7 +146,7 @@ func TestValidArgsAndResults(t *testing.T) {
 	}{
 		{
 			tool:   "create_task",
-			args:   `{"name":"issue-42","prompt":"ulw add auth","mode":"launch","timeout":30}`,
+			args:   `{"name":"issue-42","prompt":"ulw add auth","mode":"launch","timeout":30,"agent":"testagent"}`,
 			result: `{"task_id":"t_1","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","repo_root":"/repo","mode":"launch","status":"running","pid":4242,"timeout":30,"gitignore_warning":null}`,
 		},
 		{
@@ -230,6 +230,8 @@ func TestInvalidArgs(t *testing.T) {
 		{"negative fractional timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":-0.5}`},
 		{"zero timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":0}`},
 		{"string timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":"30"}`},
+		{"empty agent", "create_task", `{"name":"x","prompt":"x","mode":"launch","agent":""}`},
+		{"non-string agent", "create_task", `{"name":"x","prompt":"x","mode":"launch","agent":7}`},
 		{"empty task_ids", "wait", `{"task_ids":[],"timeout":30}`},
 		{"empty id in task_ids", "wait", `{"task_ids":[""],"timeout":30}`},
 		{"wrong item type", "wait", `{"task_ids":[1],"timeout":30}`},

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,11 @@ type Config struct {
 	// LaunchSupervisor starts an out-of-process supervisor for a launched task.
 	// When nil the service supervises the agent in its own process.
 	LaunchSupervisor func(taskID string) error
+	// ResolveAgent returns the adapter registered under name. The service calls
+	// it for a per-task agent that differs from the default adapter, so the
+	// core stays independent of the agent registry. A nil resolver means only
+	// the default adapter can be used.
+	ResolveAgent func(name string) (agent.Agent, error)
 }
 
 func (c Config) withDefaults() Config {
@@ -73,6 +79,21 @@ func (s *Service) Drain() { s.wg.Wait() }
 
 // Config returns the effective configuration.
 func (s *Service) Config() Config { return s.config }
+
+// agentFor returns the adapter for a task: the named one when it differs from
+// the default, otherwise the default adapter. An empty name always means the
+// default, so a task recorded before per-task selection still supervises.
+func (s *Service) agentFor(name string) (agent.Agent, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == s.agent.Name() {
+		return s.agent, nil
+	}
+	if s.config.ResolveAgent == nil {
+		return nil, contract.Wrap(contract.ErrInvalidInput,
+			"unknown agent %q; only the default adapter is available", name)
+	}
+	return s.config.ResolveAgent(name)
+}
 
 func (s *Service) getTask(ctx context.Context, id string) (store.Task, error) {
 	t, err := s.store.Get(ctx, id)

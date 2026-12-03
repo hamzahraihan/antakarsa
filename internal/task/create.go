@@ -31,7 +31,11 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	}
 	// A configuration the adapter cannot run is rejected before a worktree or
 	// process exists, so a rejected request leaves nothing behind.
-	if err := agent.ValidateRequest(s.agent, agent.Request{Prompt: args.Prompt, AgentPlugins: plugins}); err != nil {
+	a, err := s.agentFor(args.Agent)
+	if err != nil {
+		return contract.CreateTaskResult{}, err
+	}
+	if err := agent.ValidateRequest(a, agent.Request{Prompt: args.Prompt, AgentPlugins: plugins}); err != nil {
 		return contract.CreateTaskResult{}, contract.WrapErr(contract.ErrUnsupported, err, "agent configuration rejected")
 	}
 	if err := recursionGuard(); err != nil {
@@ -79,7 +83,7 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		Mode:         string(mode),
 		Status:       string(contract.StatusRunning),
 		Outcome:      string(contract.OutcomeUnknown),
-		Agent:        s.agent.Name(),
+		Agent:        a.Name(),
 		AgentPlugins: plugins,
 		RepoRoot:     s.repoRoot,
 		WorktreePath: path,

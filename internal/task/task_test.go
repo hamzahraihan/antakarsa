@@ -372,6 +372,62 @@ func TestSuperviseTimesOutARetryingChild(t *testing.T) {
 	}
 }
 
+func TestCreateResolvesPerTaskAgent(t *testing.T) {
+	dir, st := newTestRepo(t)
+	other := &eventShapeAgent{Fake: &agent.Fake{}, name: "other"}
+	var resolved string
+	svc := testService(dir, st, Config{
+		ResolveAgent: func(name string) (agent.Agent, error) {
+			resolved = name
+			if name == "other" {
+				return other, nil
+			}
+			return nil, contract.Wrap(contract.ErrInvalidInput, "unknown agent %q", name)
+		},
+		LaunchSupervisor: noSupervisor,
+	})
+
+	res, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "per-task-agent", Prompt: "p", Mode: contract.ModeLaunch, Agent: "other",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if resolved != "other" {
+		t.Fatalf("resolved %q, want other", resolved)
+	}
+	task, err := st.Get(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Agent != "other" {
+		t.Fatalf("stored agent = %q, want other", task.Agent)
+	}
+}
+
+func TestCreateRejectsUnknownPerTaskAgentBeforeWorktree(t *testing.T) {
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{
+		ResolveAgent: func(name string) (agent.Agent, error) {
+			return nil, contract.Wrap(contract.ErrInvalidInput, "unknown agent %q", name)
+		},
+	})
+
+	_, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "unknown-agent", Prompt: "p", Mode: contract.ModeLaunch, Agent: "no-such-agent",
+	})
+	if !errors.Is(err, contract.ErrInvalidInput) {
+		t.Fatalf("Create error = %v, want ErrInvalidInput", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".ak", "worktree-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("worktree created for an unknown agent: %v", matches)
+	}
+}
+
 // settlingAgent is the fake agent with an event-based completion rule.
 type settlingAgent struct {
 	*agent.Fake

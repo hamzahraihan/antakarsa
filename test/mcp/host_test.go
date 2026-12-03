@@ -327,6 +327,94 @@ func TestEightToolsLifecycle(t *testing.T) {
 	}
 }
 
+// writeTestAgent installs a definition-file adapter that writes generic.txt,
+// so a test can tell it apart from the default fake agent (result.txt).
+func writeTestAgent(t *testing.T, repo string) {
+	t.Helper()
+	scriptPath := filepath.Join(t.TempDir(), "testagent-script.json")
+	script := `{"files":[{"path":"generic.txt","content":"generic\n"}],"events":[{"type":"log","message":"scripted"}]}`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	def, err := json.Marshal(map[string]any{
+		"name":            "testagent",
+		"binary":          testBinary,
+		"args":            []string{"__fake-agent", "--script", scriptPath},
+		"prompt_delivery": "stdin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "agents", "testagent.json"), def, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateTaskSelectsAgentPerTask(t *testing.T) {
+	repo := newRepo(t)
+	writeTestAgent(t, repo)
+	c := start(t, repo)
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	created := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task",
+		"arguments": map[string]any{
+			"name": "per-task-agent", "prompt": "p", "mode": "launch", "timeout": 30,
+			"agent": "testagent",
+		},
+	}))
+	id, _ := created["task_id"].(string)
+	if id == "" {
+		t.Fatalf("create_task result incomplete: %v", created)
+	}
+	waited := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "wait", "arguments": map[string]any{"task_ids": []string{id}, "timeout": 30},
+	}))
+	if waited["outcome"] != "finished" {
+		t.Fatalf("wait outcome: %v", waited["outcome"])
+	}
+	status := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "get_status", "arguments": map[string]any{"task_id": id},
+	}))
+	if status["status"] != "completed" || status["outcome"] != "clean_exit" {
+		t.Fatalf("status = %v/%v, want completed/clean_exit", status["status"], status["outcome"])
+	}
+	wt, _ := status["worktree_path"].(string)
+	data, err := os.ReadFile(filepath.Join(wt, "generic.txt"))
+	if err != nil {
+		t.Fatalf("per-task agent did not run: %v", err)
+	}
+	if string(data) != "generic\n" {
+		t.Fatalf("generic.txt = %q", data)
+	}
+}
+
+func TestCreateTaskRejectsUnknownAgent(t *testing.T) {
+	repo := newRepo(t)
+	c := start(t, repo)
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	result := toolMap(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task",
+		"arguments": map[string]any{
+			"name": "unknown-agent", "prompt": "p", "mode": "launch", "agent": "no-such-agent",
+		},
+	}), true)
+	if !strings.Contains(fmt.Sprint(result["content"]), "unknown agent") {
+		t.Fatalf("error does not name the unknown agent: %v", result)
+	}
+	matches, err := filepath.Glob(filepath.Join(repo, ".ak", "worktree-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("worktree created for an unknown agent: %v", matches)
+	}
+}
+
 func TestHostileArgumentsAreToolErrors(t *testing.T) {
 	c := start(t, newRepo(t))
 	resultMap(t, c.call(t, "initialize", map[string]any{}))
