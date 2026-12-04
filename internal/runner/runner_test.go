@@ -27,6 +27,11 @@ func TestHelperProcess(t *testing.T) {
 	case "fail":
 		fmt.Fprintln(os.Stderr, "boom")
 		os.Exit(3)
+	case "violation":
+		fmt.Println(`{"type":"log","message":"before"}`)
+		fmt.Println(`{"op":"write","path":"/outside/file","reason":"blocked by stand-in sandbox"}`)
+		fmt.Println(`{"type":"log","message":"after"}`)
+		os.Exit(0)
 	case "hang":
 		time.Sleep(30 * time.Second)
 		os.Exit(0)

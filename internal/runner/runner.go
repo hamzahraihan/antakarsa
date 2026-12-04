@@ -44,6 +44,9 @@ type Result struct {
 	Canceled bool
 	WaitErr  error
 	Duration time.Duration
+	// Violations holds machine-readable actions the sandbox blocked. It is
+	// empty for runners without a sandbox.
+	Violations []Violation
 }
 
 // Success reports a clean exit that was neither timed out nor canceled.
