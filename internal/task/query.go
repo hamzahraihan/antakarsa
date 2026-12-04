@@ -70,6 +70,7 @@ func (s *Service) Status(ctx context.Context, id string) (contract.GetStatusResu
 		WorktreePath: t.WorktreePath,
 		RepoRoot:     t.RepoRoot,
 		ExitCode:     t.ExitCode,
+		Reason:       t.Error,
 		Violations:   violations,
 		CreatedAt:    t.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:    t.UpdatedAt.Format(time.RFC3339Nano),

@@ -75,21 +75,25 @@ type Violation struct {
 // GetStatusResult is the payload of get_status. Outcome tells a crash, a hang
 // that hit the timeout and a clean exit apart.
 type GetStatusResult struct {
-	TaskID       string      `json:"task_id"`
-	Name         string      `json:"name"`
-	Mode         Mode        `json:"mode"`
-	Status       TaskStatus  `json:"status"`
-	Outcome      Outcome     `json:"outcome"`
-	PID          *int        `json:"pid"`
-	SessionID    string      `json:"session_id"`
-	Branch       string      `json:"branch"`
-	BaseBranch   string      `json:"base_branch"`
-	WorktreePath string      `json:"worktree_path"`
-	RepoRoot     string      `json:"repo_root"`
-	ExitCode     *int        `json:"exit_code"`
-	Violations   []Violation `json:"violations"`
-	CreatedAt    string      `json:"created_at"`
-	UpdatedAt    string      `json:"updated_at"`
+	TaskID       string     `json:"task_id"`
+	Name         string     `json:"name"`
+	Mode         Mode       `json:"mode"`
+	Status       TaskStatus `json:"status"`
+	Outcome      Outcome    `json:"outcome"`
+	PID          *int       `json:"pid"`
+	SessionID    string     `json:"session_id"`
+	Branch       string     `json:"branch"`
+	BaseBranch   string     `json:"base_branch"`
+	WorktreePath string     `json:"worktree_path"`
+	RepoRoot     string     `json:"repo_root"`
+	ExitCode     *int       `json:"exit_code"`
+	// Reason is Antakarsa's explanation of how the task ended, when one was
+	// recorded: a refused launch, an adapter failure, a failed commit. It is
+	// null for a clean exit and whenever no explanation exists.
+	Reason     *string     `json:"reason"`
+	Violations []Violation `json:"violations"`
+	CreatedAt  string      `json:"created_at"`
+	UpdatedAt  string      `json:"updated_at"`
 }
 
 // WaitArgs are the arguments accepted by wait.

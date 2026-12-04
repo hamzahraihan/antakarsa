@@ -28,8 +28,8 @@ directly. Add `--out <dir>` to write somewhere other than `dist/`.
 ## Verify an artifact set
 
 ```console
-$ node scripts/release.mjs --version 1.6.0 --verify dist/1.6.0
-checksums verified in dist/1.6.0
+$ node scripts/release.mjs --version 1.7.0 --verify dist/1.7.0
+checksums verified in dist/1.7.0
 ```
 
 Verification re-hashes every listed file and reports:
@@ -46,7 +46,7 @@ Any problem exits non-zero.
 ## Install
 
 ```console
-$ node scripts/install.mjs --from dist/1.6.0 --to ~/.local/antakarsa
+$ node scripts/install.mjs --from dist/1.7.0 --to ~/.local/antakarsa
 installed ~/.local/antakarsa/bin/linux-amd64/antakarsa
 ```
 

@@ -487,6 +487,10 @@ func TestSandboxRefusesWhenAgentboxIsMissing(t *testing.T) {
 	if st["status"] != "failed" || st["outcome"] != "crashed" {
 		t.Fatalf("status = %v/%v, want failed/crashed", st["status"], st["outcome"])
 	}
+	reason, _ := st["reason"].(string)
+	if !strings.Contains(reason, "agentbox is unavailable") {
+		t.Fatalf("reason = %q, want the refused-launch explanation", reason)
+	}
 	wt, _ := st["worktree_path"].(string)
 	if wt == "" {
 		t.Fatalf("no worktree_path in %v", st)
@@ -516,6 +520,9 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 	st := runJSONEnv(t, dir, env, "get-status", "--repo", dir, "--task-id", id, "--json")
 	if st["status"] != "completed" || st["outcome"] != "clean_exit" {
 		t.Fatalf("status = %v/%v, want completed/clean_exit", st["status"], st["outcome"])
+	}
+	if st["reason"] != nil {
+		t.Fatalf("reason = %v, want null after a clean exit", st["reason"])
 	}
 
 	violations, _ := st["violations"].([]any)

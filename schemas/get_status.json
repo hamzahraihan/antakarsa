@@ -18,7 +18,7 @@
       "type": "object",
       "description": "Task status. An attached task has status attached, no pid and outcome unknown.",
       "additionalProperties": false,
-      "required": ["task_id", "name", "mode", "status", "outcome", "session_id", "branch", "base_branch", "worktree_path", "repo_root", "violations", "created_at", "updated_at"],
+      "required": ["task_id", "name", "mode", "status", "outcome", "session_id", "branch", "base_branch", "worktree_path", "repo_root", "reason", "violations", "created_at", "updated_at"],
       "properties": {
         "task_id": { "type": "string" },
         "name": { "type": "string" },
@@ -32,6 +32,7 @@
         "worktree_path": { "type": "string" },
         "repo_root": { "type": "string" },
         "exit_code": { "type": ["integer", "null"], "description": "Process exit code, when it exited." },
+        "reason": { "type": ["string", "null"], "description": "Antakarsa's explanation of how the task ended, such as a refused sandbox launch or an adapter failure. Null for a clean exit and whenever no explanation was recorded." },
         "violations": {
           "type": "array",
           "description": "Blocked actions a sandbox refused while the task ran. Empty for Direct runs and any run without a sandbox.",

@@ -619,6 +619,47 @@ func TestStatusReportsNoViolationsWithoutASandbox(t *testing.T) {
 	}
 }
 
+func TestStatusReportsTheRecordedFailureReason(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Events:  []agent.Event{{Type: "error", Message: "model refused"}},
+		SleepMS: 15000,
+	}}
+	svc := New(dir, st, git.New(dir), &settlingAgent{Fake: fake, failure: "error"}, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "reason-failed", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	status, err := svc.Status(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Reason == nil || *status.Reason != "model refused" {
+		t.Fatalf("reason = %v, want the stored failure message", status.Reason)
+	}
+}
+
+func TestStatusReportsNoReasonAfterACleanExit(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "reason-clean", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	status, err := svc.Status(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Reason != nil {
+		t.Fatalf("reason = %q, want nil after a clean exit", *status.Reason)
+	}
+}
+
 // TestSuperviseCommitsNestedFilesWrittenByChild simulates the files a child's
 // own subagents leave behind: they are inside the worktree and Antakarsa commits
 // them from outside.

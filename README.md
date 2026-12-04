@@ -28,9 +28,9 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.6.0
-node scripts/release.mjs --version 1.6.0 --verify dist/1.6.0
-node scripts/install.mjs --from dist/1.6.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.7.0
+node scripts/release.mjs --version 1.7.0 --verify dist/1.7.0
+node scripts/install.mjs --from dist/1.7.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without

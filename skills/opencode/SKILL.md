@@ -77,7 +77,7 @@ for isolated worktree implementation.
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. |
 | `list_tasks` | optional `status` | `tasks[]` | Tasks newest first; filter by any status. |
-| `get_status` | `task_id` | task fields including `status`, `outcome`, `pid`, `violations` | `outcome` separates clean exit, crash, timeout and kill. A sandboxed launch reports blocked actions in `violations`. |
+| `get_status` | `task_id` | task fields including `status`, `outcome`, `reason`, `violations` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |
 | `get_diff` | `task_id`, optional `stat` | `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
 | `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
