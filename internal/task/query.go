@@ -2,7 +2,9 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
@@ -54,6 +56,7 @@ func (s *Service) Status(ctx context.Context, id string) (contract.GetStatusResu
 	if t.SessionID != nil {
 		session = *t.SessionID
 	}
+	violations := parseViolations(t.Violations)
 	return contract.GetStatusResult{
 		TaskID:       t.ID,
 		Name:         t.Name,
@@ -67,9 +70,24 @@ func (s *Service) Status(ctx context.Context, id string) (contract.GetStatusResu
 		WorktreePath: t.WorktreePath,
 		RepoRoot:     t.RepoRoot,
 		ExitCode:     t.ExitCode,
+		Violations:   violations,
 		CreatedAt:    t.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:    t.UpdatedAt.Format(time.RFC3339Nano),
 	}, nil
+}
+
+// parseViolations decodes the JSON array the runner persisted. It never returns
+// nil, so the result always carries a JSON array, and an empty or malformed
+// stored value degrades to an empty list rather than an error.
+func parseViolations(raw string) []contract.Violation {
+	violations := []contract.Violation{}
+	if strings.TrimSpace(raw) == "" {
+		return violations
+	}
+	if err := json.Unmarshal([]byte(raw), &violations); err != nil {
+		return []contract.Violation{}
+	}
+	return violations
 }
 
 // Wait blocks until any listed task reaches a state with no further work, or

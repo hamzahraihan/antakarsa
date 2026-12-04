@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,6 +111,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
 	}
+	s.recordViolations(taskID, result.Violations)
 
 	trackMu.Lock()
 	settled, success, settleMessage := trackSettled, trackSuccess, trackMessage
@@ -150,6 +152,19 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 	s.finish(taskID, status, outcome, &exit, errMsg)
 	return nil
+}
+
+// recordViolations persists the blocked actions a sandbox reported, so
+// get_status can surface them after the task has finished.
+func (s *Service) recordViolations(taskID string, violations []runner.Violation) {
+	if len(violations) == 0 {
+		return
+	}
+	data, err := json.Marshal(violations)
+	if err != nil {
+		return
+	}
+	_ = s.store.SetViolations(context.Background(), taskID, string(data))
 }
 
 func (s *Service) commitTaskChanges(taskID, worktreePath string) error {

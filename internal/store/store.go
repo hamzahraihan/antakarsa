@@ -17,7 +17,7 @@ import (
 )
 
 // SchemaVersion is the version of the on-disk schema this package expects.
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 // ErrNotFound means the requested task does not exist.
 var ErrNotFound = errors.New("task not found")
@@ -120,7 +120,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			created_at      TEXT NOT NULL,
 			updated_at      TEXT NOT NULL,
 			started_at      TEXT,
-			finished_at     TEXT
+			finished_at     TEXT,
+			violations      TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)`,
@@ -142,6 +143,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	// agent_plugins was added after the first release. CREATE TABLE covers new
 	// databases; an existing one needs the column added once.
 	if err := s.ensureAgentPluginsColumn(ctx); err != nil {
+		return err
+	}
+	// violations was added with the Agentbox runner, which can report blocked
+	// actions. Older databases gain the column with an empty default.
+	if err := s.ensureViolationsColumn(ctx); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -167,6 +173,25 @@ func (s *Store) ensureAgentPluginsColumn(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx,
 		`ALTER TABLE tasks ADD COLUMN agent_plugins TEXT NOT NULL DEFAULT 'inherit'`); err != nil {
 		return fmt.Errorf("add agent_plugins column: %w", err)
+	}
+	return nil
+}
+
+// ensureViolationsColumn adds the violations column to a database created
+// before the Agentbox runner existed. Identifiers are compile-time constants,
+// never input.
+func (s *Store) ensureViolationsColumn(ctx context.Context) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'violations'`).Scan(&n); err != nil {
+		return fmt.Errorf("inspect tasks columns: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE tasks ADD COLUMN violations TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add violations column: %w", err)
 	}
 	return nil
 }

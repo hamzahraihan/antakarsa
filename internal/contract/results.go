@@ -60,23 +60,36 @@ type ListTasksResult struct {
 	Tasks []TaskSummary `json:"tasks"`
 }
 
+// Violation is one action a sandbox refused. The runner collects them from the
+// sandbox's machine-readable output so a host can read them without parsing
+// human prose. An empty list means no sandbox ran or nothing was blocked.
+type Violation struct {
+	// Operation is what the child tried to do, for example write or connect.
+	Operation string `json:"op"`
+	// Path is the target that was refused.
+	Path string `json:"path"`
+	// Reason is the sandbox's short explanation of the refusal.
+	Reason string `json:"reason,omitempty"`
+}
+
 // GetStatusResult is the payload of get_status. Outcome tells a crash, a hang
 // that hit the timeout and a clean exit apart.
 type GetStatusResult struct {
-	TaskID       string     `json:"task_id"`
-	Name         string     `json:"name"`
-	Mode         Mode       `json:"mode"`
-	Status       TaskStatus `json:"status"`
-	Outcome      Outcome    `json:"outcome"`
-	PID          *int       `json:"pid"`
-	SessionID    string     `json:"session_id"`
-	Branch       string     `json:"branch"`
-	BaseBranch   string     `json:"base_branch"`
-	WorktreePath string     `json:"worktree_path"`
-	RepoRoot     string     `json:"repo_root"`
-	ExitCode     *int       `json:"exit_code"`
-	CreatedAt    string     `json:"created_at"`
-	UpdatedAt    string     `json:"updated_at"`
+	TaskID       string      `json:"task_id"`
+	Name         string      `json:"name"`
+	Mode         Mode        `json:"mode"`
+	Status       TaskStatus  `json:"status"`
+	Outcome      Outcome     `json:"outcome"`
+	PID          *int        `json:"pid"`
+	SessionID    string      `json:"session_id"`
+	Branch       string      `json:"branch"`
+	BaseBranch   string      `json:"base_branch"`
+	WorktreePath string      `json:"worktree_path"`
+	RepoRoot     string      `json:"repo_root"`
+	ExitCode     *int        `json:"exit_code"`
+	Violations   []Violation `json:"violations"`
+	CreatedAt    string      `json:"created_at"`
+	UpdatedAt    string      `json:"updated_at"`
 }
 
 // WaitArgs are the arguments accepted by wait.

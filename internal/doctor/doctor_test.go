@@ -22,7 +22,7 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.5.0" {
+	if report.ContractVersion != "1.6.0" {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {

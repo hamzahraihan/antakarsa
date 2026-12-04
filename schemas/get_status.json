@@ -18,7 +18,7 @@
       "type": "object",
       "description": "Task status. An attached task has status attached, no pid and outcome unknown.",
       "additionalProperties": false,
-      "required": ["task_id", "name", "mode", "status", "outcome", "session_id", "branch", "base_branch", "worktree_path", "repo_root", "created_at", "updated_at"],
+      "required": ["task_id", "name", "mode", "status", "outcome", "session_id", "branch", "base_branch", "worktree_path", "repo_root", "violations", "created_at", "updated_at"],
       "properties": {
         "task_id": { "type": "string" },
         "name": { "type": "string" },
@@ -32,6 +32,20 @@
         "worktree_path": { "type": "string" },
         "repo_root": { "type": "string" },
         "exit_code": { "type": ["integer", "null"], "description": "Process exit code, when it exited." },
+        "violations": {
+          "type": "array",
+          "description": "Blocked actions a sandbox refused while the task ran. Empty for Direct runs and any run without a sandbox.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "path"],
+            "properties": {
+              "op": { "type": "string", "description": "Action the child tried, such as write or connect." },
+              "path": { "type": "string", "description": "Target that was refused." },
+              "reason": { "type": "string", "description": "Sandbox's short explanation of the refusal." }
+            }
+          }
+        },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       }

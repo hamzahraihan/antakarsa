@@ -3,7 +3,7 @@
 `antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the eight task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.5.0`; the binary version is `0.1.0`.
+The contract version is `1.6.0`; the binary version is `0.1.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -25,7 +25,7 @@ Without it, the server's `--agent` value, `ANTAKARSA_AGENT`, then the scripted
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
 | `list_tasks` | none | `tasks[]` | Returns tasks newest first. |
-| `get_status` | `task_id` | task fields including `status` and `outcome` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. |
+| `get_status` | `task_id` | task fields including `status`, `outcome` and `violations` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. A sandboxed launch reports the blocked actions it hit in `violations`; a launch without a sandbox reports none. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
 | `get_diff` | `task_id`, optional `stat` | `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |
 | `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Runs `git merge-tree --write-tree` without touching any working tree. |

@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.5.0" as const;
+export const CONTRACT_VERSION = "1.6.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -80,6 +80,7 @@ export interface GetStatusResult {
   status: "attached" | "running" | "completed" | "failed" | "timed_out" | "killed" | "conflicted" | "merged";
   task_id: string;
   updated_at: string;
+  violations: ({ op: string; path: string; reason?: string })[];
   worktree_path: string;
 }
 

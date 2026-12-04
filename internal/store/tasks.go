@@ -36,6 +36,9 @@ type Task struct {
 	UpdatedAt      time.Time
 	StartedAt      *time.Time
 	FinishedAt     *time.Time
+	// Violations is the JSON array of blocked actions a sandbox reported, as
+	// written by the runner. Empty means no sandbox ran or nothing was blocked.
+	Violations string
 }
 
 // NewID returns a random task identifier with a stable prefix.
@@ -51,7 +54,8 @@ func NewID() string {
 
 const taskColumns = `id, name, title, prompt, mode, status, outcome, agent, agent_plugins,
 	repo_root, worktree_path, branch, base_branch, pid, session_id,
-	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at`
+	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at,
+	violations`
 
 // Create inserts a task. It sets CreatedAt and UpdatedAt when they are zero and
 // fails if the ID already exists.
@@ -65,13 +69,14 @@ func (s *Store) Create(ctx context.Context, t Task) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent, t.AgentPlugins,
 		t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.CreatedAt), formatTime(t.UpdatedAt),
 		nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
+		t.Violations,
 	)
 	if err != nil {
 		if isConstraintError(err) {
@@ -141,13 +146,14 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 			name = ?, title = ?, prompt = ?, mode = ?, status = ?, outcome = ?,
 			agent = ?, agent_plugins = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
 			pid = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
-			updated_at = ?, started_at = ?, finished_at = ?
+			updated_at = ?, started_at = ?, finished_at = ?, violations = ?
 		WHERE id = ?`,
 		t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome,
 		t.Agent, t.AgentPlugins, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.UpdatedAt), nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
+		t.Violations,
 		t.ID,
 	)
 	if err != nil {
@@ -240,6 +246,17 @@ func (s *Store) SetPID(ctx context.Context, id string, pid int) error {
 	return nil
 }
 
+// SetViolations records the JSON array of blocked actions a sandbox reported.
+func (s *Store) SetViolations(ctx context.Context, id, violations string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE tasks SET violations = ?, updated_at = ? WHERE id = ?`,
+		violations, formatTime(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("set violations of %s: %w", id, err)
+	}
+	return nil
+}
+
 // SetStarted marks the task as started and running.
 func (s *Store) SetStarted(ctx context.Context, id string) error {
 	now := time.Now().UTC()
@@ -314,7 +331,7 @@ func scanTask(sc rowScanner) (Task, error) {
 		&t.ID, &t.Name, &t.Title, &t.Prompt, &t.Mode, &t.Status, &t.Outcome, &t.Agent, &t.AgentPlugins,
 		&t.RepoRoot, &t.WorktreePath, &t.Branch, &t.BaseBranch,
 		&pid, &session, &timeout, &exitCode, &errMsg,
-		&created, &updated, &started, &finished,
+		&created, &updated, &started, &finished, &t.Violations,
 	)
 	if err != nil {
 		return Task{}, err

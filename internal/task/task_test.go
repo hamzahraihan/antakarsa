@@ -556,6 +556,69 @@ func TestSuperviseSettlesThroughADataFileAgent(t *testing.T) {
 	}
 }
 
+// violationsRunner is a runner that reports machine-readable sandbox
+// violations for every launched child, so tests can pin how get_status surfaces
+// a blocked write without needing a real sandbox.
+type violationsRunner struct {
+	violations []runner.Violation
+}
+
+func (r violationsRunner) Name() string { return "stand-in-sandbox" }
+
+func (r violationsRunner) Run(ctx context.Context, cmd agent.Command, hooks runner.Hooks) (runner.Result, error) {
+	result, err := runner.Direct{}.Run(ctx, cmd, hooks)
+	if len(r.violations) > 0 {
+		result.Violations = r.violations
+	}
+	return result, err
+}
+
+func TestStatusReportsSandboxViolations(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	runner := violationsRunner{violations: []runner.Violation{
+		{Operation: "write", Path: "/home/user/outside.txt", Reason: "outside worktree"},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "sandboxed", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	status, err := svc.Status(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(status.Violations) != 1 {
+		t.Fatalf("violations = %+v, want one recorded", status.Violations)
+	}
+	if status.Violations[0].Operation != "write" || status.Violations[0].Path != "/home/user/outside.txt" {
+		t.Fatalf("violation = %+v, want the recorded op and path", status.Violations[0])
+	}
+}
+
+func TestStatusReportsNoViolationsWithoutASandbox(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "unsandboxed", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	status, err := svc.Status(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(status.Violations) != 0 {
+		t.Fatalf("violations = %+v, want none without a sandbox", status.Violations)
+	}
+}
+
 // TestSuperviseCommitsNestedFilesWrittenByChild simulates the files a child's
 // own subagents leave behind: they are inside the worktree and Antakarsa commits
 // them from outside.

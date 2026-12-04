@@ -9,8 +9,10 @@ claims.
 Every launched agent currently runs through the `Direct` runner, in the task's
 worktree, with the user's normal environment. Nothing confines the process:
 it can read and write anything the user can, reach the network and read
-credentials. The `Agentbox` runner and per-agent sandbox profiles are Phase 4
-and are not implemented, so no release ships them.
+credentials. The core ships an `Agentbox` runner seam (per-agent sandbox
+profiles, blocked-action events in `get_status.violations`), but the agentbox
+binary itself is not shipped, so no release enables a real sandbox yet; all
+tests run against a stand-in sandbox.
 
 Because of that, the **merge gate is the safety boundary**:
 
@@ -43,6 +45,11 @@ use `launch`, and say that Phase 4 is not available yet.
   before any worktree exists; an unknown name fails and leaves nothing behind.
 - **Releases.** Published artifacts carry SHA-256 checksums and the installer
   verifies them before writing anything; see [install.md](install.md).
+- **Sandbox seams.** The `Agentbox` runner refuses to start an agent with no
+  sandbox profile, confines the command directory to the task worktree, and
+  surfaces machine-readable blocked actions in `get_status.violations` when a
+  sandbox reports them. The runner and its tests use a stand-in sandbox; the
+  `agentbox` binary is not shipped, so no release enforces a real sandbox.
 
 ## Not enforced now
 
