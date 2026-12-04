@@ -48,8 +48,11 @@ use `launch`, and say that Phase 4 is not available yet.
 - **Sandbox seams.** The `Agentbox` runner refuses to start an agent with no
   sandbox profile, confines the command directory to the task worktree, and
   surfaces machine-readable blocked actions in `get_status.violations` when a
-  sandbox reports them. The runner and its tests use a stand-in sandbox; the
-  `agentbox` binary is not shipped, so no release enforces a real sandbox.
+  sandbox reports them. The runner is wired into `cmd/antakarsa` behind
+  `--sandbox` or `ANTAKARSA_SANDBOX=1`; it shells out to the `agentbox`
+  binary found on `ANTAKARSA_AGENTBOX_BIN` or `PATH`. The `agentbox` binary
+  is not shipped, so no release enforces a real sandbox today; all tests
+  run against a stand-in sandbox.
 
 ## Not enforced now
 

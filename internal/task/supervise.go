@@ -33,6 +33,15 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
 	}
+	// The runner is picked per task so a sandboxed launch can confine an
+	// adapter that ships a profile while an unconfined task keeps the
+	// default runner. A nil RunnerFor falls back to the default. The
+	// callback receives the task's worktree so a sandbox runner can fill
+	// its SandboxSpec without reading the row again.
+	run := s.runner
+	if s.config.RunnerFor != nil {
+		run = s.config.RunnerFor(a, t.WorktreePath)
+	}
 	if err := s.store.SetStarted(ctx, taskID); err != nil {
 		return err
 	}
@@ -73,7 +82,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 	var trackMu sync.Mutex
 	trackSettled, trackSuccess, trackMessage := false, false, ""
-	result, err := s.runner.Run(runCtx, cmd, runner.Hooks{
+	result, err := run.Run(runCtx, cmd, runner.Hooks{
 		OnStart: func(pid int) {
 			bg := context.Background()
 			_ = s.store.SetPID(bg, taskID, pid)

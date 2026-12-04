@@ -64,6 +64,24 @@ type Runner interface {
 // the whole group on cancel or timeout.
 type Direct struct{}
 
+// RefusingRunner is a runner that fails every launch with a fixed reason.
+// A host that asked for a sandbox and cannot satisfy it (a missing binary,
+// an unresolvable spec) refuses the task instead of silently running an
+// unconfined child. The failure is a clean error, not a crash, and the
+// task row records it so get_status can explain why.
+type RefusingRunner struct {
+	// Reason is the message Run returns. It should name the missing piece.
+	Reason string
+}
+
+// Name implements Runner.
+func (r RefusingRunner) Name() string { return "refusing" }
+
+// Run implements Runner. It never starts a process.
+func (r RefusingRunner) Run(_ context.Context, _ agent.Command, _ Hooks) (Result, error) {
+	return Result{}, errors.New(r.Reason)
+}
+
 // Name implements Runner.
 func (Direct) Name() string { return "direct" }
 

@@ -115,13 +115,14 @@ type lazyMCPHandler struct {
 	repo    string
 	session string
 	agent   string
+	sandbox bool
 	inner   mcp.MethodHandler
 	wired   *wired
 }
 
 func (l *lazyMCPHandler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *mcp.Error) {
 	if l.inner == nil {
-		w, err := wire(l.repo, l.session, l.agent)
+		w, err := wire(l.repo, l.session, l.agent, l.sandbox)
 		if err != nil {
 			return nil, &mcp.Error{Code: -32603, Message: err.Error()}
 		}
@@ -142,9 +143,10 @@ func handleMCP(args []string) {
 	repo := fs.String("repo", ".", "repository root")
 	session := fs.String("session", "", "session id")
 	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
+	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox (ANTAKARSA_AGENTBOX_BIN or agentbox on PATH)")
 	_ = fs.Parse(args)
 
-	h := &lazyMCPHandler{repo: *repo, session: *session, agent: *agentName}
+	h := &lazyMCPHandler{repo: *repo, session: *session, agent: *agentName, sandbox: *sandbox}
 	defer h.Close()
 	srv := mcp.New(h, os.Stderr)
 	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
@@ -160,7 +162,7 @@ type wired struct {
 	dbPath   string
 }
 
-func wire(repoRoot string, sessionID string, agentName string) (*wired, error) {
+func wire(repoRoot string, sessionID string, agentName string, sandbox bool) (*wired, error) {
 	abs, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return nil, err
@@ -173,7 +175,7 @@ func wire(repoRoot string, sessionID string, agentName string) (*wired, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dbDir, defaultDBName)
-	svc, st, err := buildService(abs, dbPath, sessionID, agentName)
+	svc, st, err := buildService(abs, dbPath, sessionID, agentName, sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +213,7 @@ func selectAgent(repoRoot, name string) (agent.Agent, error) {
 }
 
 // buildService resolves the agent and wires the core around one database.
-func buildService(repoRoot, dbPath, sessionID, agentName string) (*task.Service, *store.Store, error) {
+func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag bool) (*task.Service, *store.Store, error) {
 	st, err := store.Open(context.Background(), dbPath)
 	if err != nil {
 		return nil, nil, err
@@ -229,17 +231,90 @@ func buildService(repoRoot, dbPath, sessionID, agentName string) (*task.Service,
 			maxConc = n
 		}
 	}
-	svc := task.New(repoRoot, st, g, a, runner.Direct{}, task.Config{
+
+	// Sandbox request: ANTAKARSA_SANDBOX=1 (or true) switches the runner
+	// from the default Direct to a per-task Agentbox that confines each
+	// child to its worktree, mounts the adapter's read-only paths,
+	// allows only the adapter's writable paths and network hosts, and
+	// reports blocked actions in get_status.violations. The Agentbox
+	// binary is looked up from ANTAKARSA_AGENTBOX_BIN or on PATH; when
+	// it is missing a sandboxed launch fails before it starts the child,
+	// which is the honest outcome — the runner never falls back to
+	// Direct when the user asked for a sandbox.
+	sandbox := sandboxEnabled() || sandboxFlag
+	agentboxBin := os.Getenv("ANTAKARSA_AGENTBOX_BIN")
+
+	cfg := task.Config{
 		SessionID:     sessionID,
 		MaxConcurrent: maxConc,
 		ResolveAgent: func(name string) (agent.Agent, error) {
 			return lookupAgent(repoRoot, name)
 		},
 		LaunchSupervisor: func(taskID string) error {
-			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name())
+			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name(), sandbox)
 		},
-	})
+	}
+	if sandbox {
+		cfg.RunnerFor = agentboxRunnerFor(agentboxBin, repoRoot)
+	}
+
+	svc := task.New(repoRoot, st, g, a, runner.Direct{}, cfg)
 	return svc, st, nil
+}
+
+// agentboxRunnerFor builds the RunnerFor callback for a sandboxed launch.
+// It constructs a fresh Agentbox runner per task so the SandboxSpec's
+// Worktree field is filled with that task's path, not a stale one.
+func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string) runner.Runner {
+	return func(a agent.Agent, worktree string) runner.Runner {
+		sb, err := runner.NewAgentboxCLI(agentboxBin)
+		if err != nil {
+			// Refuse the launch rather than silently run unsandboxed:
+			// the user asked for a sandbox and the binary is missing.
+			// The Agentbox runner's own nil-sandbox refusal would give
+			// the same error, but surfacing it here names the cause.
+			return runner.RefusingRunner{Reason: "sandbox requested but agentbox is unavailable: " + err.Error()}
+		}
+		return runner.Agentbox{
+			Sandbox: sb,
+			Profile: a.SandboxProfile(),
+			Spec: runner.SandboxSpec{
+				Worktree:     worktree,
+				CommonGitDir: commonGitDir(repoRoot),
+				MainTree:     repoRoot,
+				Home:         homeDir(),
+			},
+		}
+	}
+}
+
+func sandboxEnabled() bool {
+	v := os.Getenv("ANTAKARSA_SANDBOX")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func homeDir() string {
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+// commonGitDir returns the path of the repository's common git directory.
+// A linked worktree has its own .git file pointing back to the main
+// repository; the runner hands the directory to the sandbox as a
+// read-only mount so the child can read history but not rewrite refs.
+func commonGitDir(repoRoot string) string {
+	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--git-common-dir").Output()
+	if err != nil {
+		return filepath.Join(repoRoot, ".git")
+	}
+	rel := strings.TrimSpace(string(out))
+	if rel == "" {
+		return filepath.Join(repoRoot, ".git")
+	}
+	if !filepath.IsAbs(rel) {
+		rel = filepath.Join(repoRoot, rel)
+	}
+	return rel
 }
 
 func defaultFakeScript() agent.Script {
@@ -249,12 +324,17 @@ func defaultFakeScript() agent.Script {
 	}
 }
 
-func spawnSupervisor(repoRoot, dbPath, taskID, agentName string) error {
+func spawnSupervisor(repoRoot, dbPath, taskID, agentName string, sandbox bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "__supervise", "--repo", repoRoot, "--db", dbPath, "--agent", agentName, taskID)
+	args := []string{"__supervise", "--repo", repoRoot, "--db", dbPath, "--agent", agentName}
+	if sandbox {
+		args = append(args, "--sandbox")
+	}
+	args = append(args, taskID)
+	cmd := exec.Command(exe, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
@@ -276,10 +356,11 @@ func handleCreateTask(args []string) {
 	session := fs.String("session", "", "session id")
 	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
 	agentPlugins := fs.String("agent-plugins", "inherit", "host plugins: inherit or none")
+	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
 
-	w, err := wire(*repo, *session, *agentName)
+	w, err := wire(*repo, *session, *agentName, *sandbox)
 	if err != nil {
 		fail(err)
 	}
@@ -311,7 +392,7 @@ func handleListTasks(args []string) {
 	status := fs.String("status", "", "filter by status")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -335,7 +416,7 @@ func handleGetStatus(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -358,7 +439,7 @@ func handleWait(args []string) {
 	timeout := fs.Float64("timeout", 60, "timeout in seconds")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -388,7 +469,7 @@ func handleGetDiff(args []string) {
 	stat := fs.Bool("stat", false, "include stat")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -410,7 +491,7 @@ func handleCheckConflicts(args []string) {
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -434,7 +515,7 @@ func handleMergeTask(args []string) {
 	refreshBase := fs.Bool("refresh-base", false, "fast-forward a checked-out base branch")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -458,7 +539,7 @@ func handleKillTask(args []string) {
 	force := fs.Bool("force", false, "force removal")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
-	w, err := wire(*repo, "", agent.FakeName)
+	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
 	}
@@ -492,6 +573,7 @@ func handleSupervise(args []string) {
 	repo := fs.String("repo", ".", "repository root")
 	db := fs.String("db", "", "db path")
 	agentName := fs.String("agent", agent.FakeName, "agent adapter name")
+	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
 		fmt.Fprintln(os.Stderr, "supervise requires task id")
@@ -503,7 +585,7 @@ func handleSupervise(args []string) {
 	if r, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = r
 	}
-	svc, st, err := buildService(abs, *db, "", *agentName)
+	svc, st, err := buildService(abs, *db, "", *agentName, *sandbox)
 	if err != nil {
 		fail(err)
 	}

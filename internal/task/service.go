@@ -36,6 +36,12 @@ type Config struct {
 	// core stays independent of the agent registry. A nil resolver means only
 	// the default adapter can be used.
 	ResolveAgent func(name string) (agent.Agent, error)
+	// RunnerFor returns the runner to supervise a task with. The service calls
+	// it with the resolved adapter and the task's worktree, so a sandboxed
+	// launch can pick a runner per task (Agentbox when the adapter ships a
+	// profile, Direct otherwise) and fill the SandboxSpec's worktree. When
+	// nil the default runner passed to New is used for every task.
+	RunnerFor func(a agent.Agent, worktree string) runner.Runner
 }
 
 func (c Config) withDefaults() Config {
