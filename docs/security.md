@@ -55,7 +55,12 @@ use `launch`, and say that Phase 4 is not available yet.
   run against a stand-in sandbox. An e2e test drives `--sandbox` through a
   compiled stand-in: it proves the missing-binary refusal, and that a
   stand-in's blocked write reaches `get_status.violations` while the agent's
-  own change still lands. That is wiring evidence, not enforcement.
+  own change still lands. That is wiring evidence, not enforcement. Each task's
+  limits are rendered into the profile document too: wall-clock is the task
+  timeout, and CPU and memory come from `ANTAKARSA_SANDBOX_CPUS` and
+  `ANTAKARSA_SANDBOX_MEMORY_MB` when set, with zero meaning the sandbox
+  chooses. Rendering them is not applying them; only a real sandbox enforces
+  the ceilings.
 
 ## Not enforced now
 

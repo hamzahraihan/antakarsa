@@ -83,14 +83,23 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // mirrors SandboxSpec plus the agent's Profile so the CLI owns the
 // validation; Antakarsa only hands over the paths and arrays it knows.
 type agentboxProfileDocument struct {
-	Worktree      string   `json:"worktree"`
-	CommonGitDir  string   `json:"common_git_dir"`
-	MainTree      string   `json:"main_tree"`
-	Home          string   `json:"home"`
-	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
-	WritablePaths []string `json:"writable_paths,omitempty"`
-	Env           []string `json:"env,omitempty"`
-	NetworkHosts  []string `json:"network_hosts,omitempty"`
+	Worktree      string          `json:"worktree"`
+	CommonGitDir  string          `json:"common_git_dir"`
+	MainTree      string          `json:"main_tree"`
+	Home          string          `json:"home"`
+	ReadOnlyPaths []string        `json:"read_only_paths,omitempty"`
+	WritablePaths []string        `json:"writable_paths,omitempty"`
+	Env           []string        `json:"env,omitempty"`
+	NetworkHosts  []string        `json:"network_hosts,omitempty"`
+	Limits        *limitsDocument `json:"limits,omitempty"`
+}
+
+// limitsDocument is the resource block. Bytes and seconds are unquoted so the
+// sandbox does not have to parse duration or size strings.
+type limitsDocument struct {
+	CPUSeconds       int   `json:"cpu_seconds,omitempty"`
+	MemoryBytes      int64 `json:"memory_bytes,omitempty"`
+	WallClockSeconds int   `json:"wall_clock_seconds,omitempty"`
 }
 
 func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
@@ -103,6 +112,13 @@ func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
 		WritablePaths: p.WritablePaths,
 		Env:           p.Env,
 		NetworkHosts:  p.NetworkHosts,
+	}
+	if !spec.Limits.Empty() {
+		doc.Limits = &limitsDocument{
+			CPUSeconds:       spec.Limits.CPUSeconds,
+			MemoryBytes:      spec.Limits.MemoryBytes,
+			WallClockSeconds: spec.Limits.WallClockSeconds,
+		}
 	}
 	data, err := json.Marshal(&doc)
 	if err != nil {

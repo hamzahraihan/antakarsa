@@ -241,6 +241,31 @@ func TestCreatePersistsPluginsNoneForAdapterThatSupportsIt(t *testing.T) {
 func noSupervisor(string) error { return nil }
 
 // launch runs one task to completion synchronously.
+func TestSupervisePassesTheTaskLimitsToTheRunner(t *testing.T) {
+	dir, st := newTestRepo(t)
+	var got runner.Limits
+	var gotWorktree string
+	svc := testService(dir, st, Config{
+		SandboxCPUSeconds:  2,
+		SandboxMemoryBytes: 256 << 20,
+		RunnerFor: func(a agent.Agent, worktree string, limits runner.Limits) runner.Runner {
+			got, gotWorktree = limits, worktree
+			return runner.Direct{}
+		},
+	})
+	res, err := launch(t, svc, "limits", contract.CreateTaskArgs{Prompt: "p", Timeout: 7})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	want := runner.Limits{CPUSeconds: 2, MemoryBytes: 256 << 20, WallClockSeconds: 7}
+	if got != want {
+		t.Fatalf("limits = %+v, want %+v", got, want)
+	}
+	if gotWorktree != res.WorktreePath {
+		t.Fatalf("worktree = %q, want %q", gotWorktree, res.WorktreePath)
+	}
+}
+
 func launch(t *testing.T, svc *Service, name string, args contract.CreateTaskArgs) (contract.CreateTaskResult, error) {
 	t.Helper()
 	args.Name = name

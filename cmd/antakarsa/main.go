@@ -253,6 +253,8 @@ func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag boo
 		LaunchSupervisor: func(taskID string) error {
 			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name(), sandbox)
 		},
+		SandboxCPUSeconds:  envInt("ANTAKARSA_SANDBOX_CPUS"),
+		SandboxMemoryBytes: int64(envInt("ANTAKARSA_SANDBOX_MEMORY_MB")) << 20,
 	}
 	if sandbox {
 		cfg.RunnerFor = agentboxRunnerFor(agentboxBin, repoRoot)
@@ -265,8 +267,8 @@ func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag boo
 // agentboxRunnerFor builds the RunnerFor callback for a sandboxed launch.
 // It constructs a fresh Agentbox runner per task so the SandboxSpec's
 // Worktree field is filled with that task's path, not a stale one.
-func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string) runner.Runner {
-	return func(a agent.Agent, worktree string) runner.Runner {
+func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, runner.Limits) runner.Runner {
+	return func(a agent.Agent, worktree string, limits runner.Limits) runner.Runner {
 		sb, err := runner.NewAgentboxCLI(agentboxBin)
 		if err != nil {
 			// Refuse the launch rather than silently run unsandboxed:
@@ -283,6 +285,7 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string) r
 				CommonGitDir: commonGitDir(repoRoot),
 				MainTree:     repoRoot,
 				Home:         homeDir(),
+				Limits:       limits,
 			},
 		}
 	}
@@ -291,6 +294,16 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string) r
 func sandboxEnabled() bool {
 	v := os.Getenv("ANTAKARSA_SANDBOX")
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// envInt reads a non-negative integer from the environment. An unset,
+// unparsable or negative value means "not set" and returns zero.
+func envInt(name string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func homeDir() string {

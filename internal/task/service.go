@@ -37,11 +37,16 @@ type Config struct {
 	// the default adapter can be used.
 	ResolveAgent func(name string) (agent.Agent, error)
 	// RunnerFor returns the runner to supervise a task with. The service calls
-	// it with the resolved adapter and the task's worktree, so a sandboxed
-	// launch can pick a runner per task (Agentbox when the adapter ships a
-	// profile, Direct otherwise) and fill the SandboxSpec's worktree. When
-	// nil the default runner passed to New is used for every task.
-	RunnerFor func(a agent.Agent, worktree string) runner.Runner
+	// it with the resolved adapter, the task's worktree and the task's resource
+	// limits, so a sandboxed launch can pick a runner per task (Agentbox when
+	// the adapter ships a profile, Direct otherwise) and fill the SandboxSpec.
+	// When nil the default runner passed to New is used for every task.
+	RunnerFor func(a agent.Agent, worktree string, limits runner.Limits) runner.Runner
+	// SandboxCPUSeconds and SandboxMemoryBytes are the default resource
+	// ceilings for a sandboxed task. Zero means the sandbox decides. The
+	// wall-clock ceiling always comes from the task timeout.
+	SandboxCPUSeconds  int
+	SandboxMemoryBytes int64
 }
 
 func (c Config) withDefaults() Config {

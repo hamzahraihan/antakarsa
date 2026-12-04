@@ -110,7 +110,10 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 		Env:           []string{"ANTHROPIC_API_KEY=sk-x"},
 		NetworkHosts:  []string{"api.anthropic.com"},
 	}
-	spec := SandboxSpec{Worktree: "/wt", CommonGitDir: "/repo/.git", MainTree: "/repo", Home: "/home/u"}
+	spec := SandboxSpec{
+		Worktree: "/wt", CommonGitDir: "/repo/.git", MainTree: "/repo", Home: "/home/u",
+		Limits: Limits{CPUSeconds: 2, MemoryBytes: 256 << 20, WallClockSeconds: 90},
+	}
 
 	cmd := agent.Command{Path: "true", Args: nil, Dir: dir, Env: []string{"PATH=/usr/bin"}}
 	wrapped, err := sbx.Build(cmd, profile, spec)
@@ -130,7 +133,7 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile file: %v", err)
 	}
-	for _, want := range []string{`"worktree": "/wt"`, `"common_git_dir": "/repo/.git"`, `"main_tree": "/repo"`, `"home": "/home/u"`, `"read_only_paths"`, `"network_hosts"`} {
+	for _, want := range []string{`"worktree": "/wt"`, `"common_git_dir": "/repo/.git"`, `"main_tree": "/repo"`, `"home": "/home/u"`, `"read_only_paths"`, `"network_hosts"`, `"limits"`, `"cpu_seconds": 2`, `"memory_bytes": 268435456`, `"wall_clock_seconds": 90`} {
 		if !bytes.Contains(data, []byte(want)) {
 			t.Errorf("profile document missing %s:\n%s", want, data)
 		}
@@ -142,6 +145,16 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 	}
 	if wrapped.Cleanup == nil {
 		t.Fatal("Cleanup is nil")
+	}
+}
+
+func TestAgentboxProfileOmitsUnsetLimits(t *testing.T) {
+	data, err := marshalAgentboxProfile(agent.Profile{WritablePaths: []string{"/x"}}, SandboxSpec{Worktree: "/wt"})
+	if err != nil {
+		t.Fatalf("marshalAgentboxProfile: %v", err)
+	}
+	if bytes.Contains(data, []byte(`"limits"`)) {
+		t.Fatalf("profile document has an empty limits block:\n%s", data)
 	}
 }
 

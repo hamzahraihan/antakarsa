@@ -174,6 +174,23 @@ func TestAgentboxPassesProfileFilesThroughStandIn(t *testing.T) {
 	}
 }
 
+func TestAgentboxHandsLimitsToTheSandbox(t *testing.T) {
+	// Limits are per task, so the runner must pass them through untouched;
+	// the sandbox owns applying them.
+	worktree := t.TempDir()
+	limits := Limits{CPUSeconds: 2, MemoryBytes: 256 << 20, WallClockSeconds: 90}
+	sandbox := &standInSandbox{}
+	box := Agentbox{Sandbox: sandbox, Profile: testProfile(), Spec: SandboxSpec{Worktree: worktree, Limits: limits}}
+	cmd := helperCommand("echo")
+	cmd.Dir = worktree
+	if _, err := box.Run(context.Background(), cmd, Hooks{}); err != nil {
+		t.Fatal(err)
+	}
+	if sandbox.spec.Limits != limits {
+		t.Fatalf("limits = %+v, want %+v", sandbox.spec.Limits, limits)
+	}
+}
+
 func TestAgentboxCancelsTheChildAndItsGroup(t *testing.T) {
 	worktree := t.TempDir()
 	cmd := helperCommand("hang")

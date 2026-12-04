@@ -34,6 +34,23 @@ func ParseViolation(line []byte) (Violation, bool) {
 	return v, true
 }
 
+// Limits are the per-task resource ceilings the sandbox applies. Zero means
+// "not set"; the sandbox then decides. WallClock is always set from the task
+// timeout, so a runaway child cannot outlive the task.
+type Limits struct {
+	// CPUSeconds is the total CPU time the child and its group may burn.
+	CPUSeconds int
+	// MemoryBytes is the peak memory the child and its group may use.
+	MemoryBytes int64
+	// WallClockSeconds is the wall-clock ceiling, taken from the task timeout.
+	WallClockSeconds int
+}
+
+// Empty reports whether every ceiling is unset.
+func (l Limits) Empty() bool {
+	return l.CPUSeconds == 0 && l.MemoryBytes == 0 && l.WallClockSeconds == 0
+}
+
 // SandboxSpec names the paths a sandbox must confine for one task. The runner
 // does not interpret them: it hands them to the sandbox implementation.
 type SandboxSpec struct {
@@ -45,6 +62,8 @@ type SandboxSpec struct {
 	MainTree string
 	// Home is never writable; credentials are mounted read-only by the sandbox.
 	Home string
+	// Limits are the resource ceilings the sandbox applies to this task.
+	Limits Limits
 }
 
 // Sandbox wraps an agent command so it starts inside a confinement boundary.

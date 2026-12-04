@@ -33,23 +33,30 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
 	}
+	// The task's wall-clock ceiling is the timeout the supervisor enforces, so
+	// the sandbox and the supervisor agree on when the run ends.
+	timeout := s.config.DefaultTimeout
+	if t.TimeoutSeconds != nil {
+		timeout = time.Duration(*t.TimeoutSeconds) * time.Second
+	}
+	limits := runner.Limits{
+		CPUSeconds:       s.config.SandboxCPUSeconds,
+		MemoryBytes:      s.config.SandboxMemoryBytes,
+		WallClockSeconds: int((timeout + time.Second - 1) / time.Second),
+	}
 	// The runner is picked per task so a sandboxed launch can confine an
 	// adapter that ships a profile while an unconfined task keeps the
 	// default runner. A nil RunnerFor falls back to the default. The
-	// callback receives the task's worktree so a sandbox runner can fill
-	// its SandboxSpec without reading the row again.
+	// callback receives the task's worktree and limits so a sandbox runner
+	// can fill its SandboxSpec without reading the row again.
 	run := s.runner
 	if s.config.RunnerFor != nil {
-		run = s.config.RunnerFor(a, t.WorktreePath)
+		run = s.config.RunnerFor(a, t.WorktreePath, limits)
 	}
 	if err := s.store.SetStarted(ctx, taskID); err != nil {
 		return err
 	}
 
-	timeout := s.config.DefaultTimeout
-	if t.TimeoutSeconds != nil {
-		timeout = time.Duration(*t.TimeoutSeconds) * time.Second
-	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
