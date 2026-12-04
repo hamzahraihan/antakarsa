@@ -1,0 +1,10 @@
+{
+  "name": "omo-data",
+  "binary": "omo",
+  "version_args": ["--version"],
+  "args": ["-p", "--mode", "json"],
+  "prompt_delivery": "stdin",
+  "sandbox": {
+    "writable_paths": ["~/.omo", "~/.cache/omo"]
+  }
+}

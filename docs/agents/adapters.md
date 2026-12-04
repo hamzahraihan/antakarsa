@@ -74,10 +74,14 @@ omo -p --mode json        # prompt on stdin, unchanged
 ## The generic adapter (no Go change)
 
 A third agent is added by dropping a JSON file into `agents/` at the repo root
-(or into `ANTAKARSA_AGENTS_DIR`). No definition ships with the repository:
-`doctor` lists only what exists, so an unverified agent is never advertised as
-supported. Definitions are strict: an unknown field is an error. The example
-below is a Codex-shaped definition to copy; Codex is not verified (see
+(or into `ANTAKARSA_AGENTS_DIR`). Two definitions ship with the repository:
+`agents/claude-data.json` and `agents/omo-data.json`. They are data-file
+equivalents of the built-in `claude` and `omo` adapters, with the `-data`
+suffix so they do not shadow the built-ins (a data file that uses a built-in
+name fails at load time with "registered twice"). Their `sandbox` fields carry
+the same profiles the built-in adapters report; the Direct runner ignores them
+until the `agentbox` binary is available. The example below is a Codex-shaped
+definition to copy for a new agent; Codex is not verified (see
 `docs/host-matrix.md`).
 
 ```json

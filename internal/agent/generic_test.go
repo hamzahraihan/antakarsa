@@ -307,6 +307,54 @@ func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 	}
 }
 
+func TestShippedAgentDefinitionsLoadAndCarryProfiles(t *testing.T) {
+	// The repo's agents/ directory ships claude-data.json and omo-data.json,
+	// which are data-file equivalents of the built-in adapters. Their sandbox
+	// profiles are inert until the agentbox binary is available.
+	repo := t.TempDir()
+	// Copy the repo's agents/ into a temp dir so the test is hermetic.
+	src := filepath.Join("..", "..", "agents")
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Skipf("agents/ directory not found: %v", err)
+	}
+	dst := filepath.Join(repo, "agents")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg, err := LoadRegistry(repo)
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	want := "claude,claude-data,omo,omo-data"
+	if got := strings.Join(reg.Available(), ","); got != want {
+		t.Fatalf("Available = %q, want %q", got, want)
+	}
+	for _, name := range []string{"claude-data", "omo-data"} {
+		a, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		p := a.SandboxProfile()
+		if len(p.WritablePaths) == 0 && len(p.ReadOnlyPaths) == 0 && len(p.Env) == 0 && len(p.NetworkHosts) == 0 {
+			t.Fatalf("%s has an empty sandbox profile; the data file ships one", name)
+		}
+	}
+}
+
 func FuzzGenericDefinition(f *testing.F) {
 	for _, seed := range []string{
 		`{"name":"a","binary":"b","args":["{prompt}"]}`,

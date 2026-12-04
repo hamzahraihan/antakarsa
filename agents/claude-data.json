@@ -1,0 +1,13 @@
+{
+  "name": "claude-data",
+  "binary": "claude",
+  "version_args": ["--version"],
+  "args": ["-p", "{prompt}", "--output-format", "stream-json", "--verbose"],
+  "prompt_delivery": "argument",
+  "sandbox": {
+    "read_only_paths": ["~/.claude.json"],
+    "writable_paths": ["~/.claude", "~/.cache/claude"],
+    "env": ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"],
+    "network_hosts": ["api.anthropic.com"]
+  }
+}
