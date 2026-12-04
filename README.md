@@ -28,16 +28,17 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.8.0
-node scripts/release.mjs --version 1.8.0 --verify dist/1.8.0
-node scripts/install.mjs --from dist/1.8.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.9.0
+node scripts/release.mjs --version 1.9.0 --verify dist/1.9.0
+node scripts/install.mjs --from dist/1.9.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without
 leaving a partial package, and places a launcher next to the bundled platform
 binary. The binary is chosen from `ANTAKARSA_BIN`, then the bundled platform
-package, then `PATH`; `antakarsa doctor` reports which path won and why, and
-whether an `agentbox` sandbox binary is available. See
+package, then `PATH`; `antakarsa doctor` reports which path won and why, whether
+an `agentbox` sandbox binary is available, and whether its `run --help` still
+advertises the flags Antakarsa passes. See
 [docs/install.md](docs/install.md) for the layout and the version rules, and
 [docs/security.md](docs/security.md) for what the current runner does and does
 not confine.
@@ -116,7 +117,7 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
-| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and every registered adapter with its version and supported modes. |
+| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
 
 All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2

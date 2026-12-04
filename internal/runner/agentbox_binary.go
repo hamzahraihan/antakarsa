@@ -2,12 +2,14 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 )
@@ -130,6 +132,39 @@ func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
 		return nil, fmt.Errorf("runner: agentbox: indent profile: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// requiredFlags are the agentbox flags the frozen argv layout depends on. The
+// list is deliberately small: these are the flags a launch cannot work
+// without, and doctor checks them against the installed binary's help text so
+// an upstream rename is visible before a task runs.
+var requiredFlags = []string{"--profile", "--violations-json"}
+
+// MissingFlags reports which required flags do not appear in a `run --help`
+// text. An empty result means the text advertises all of them. The check is a
+// substring test on purpose: help formatting is the external tool's to change,
+// and only the flag names are ours.
+func MissingFlags(help string) []string {
+	var missing []string
+	for _, flag := range requiredFlags {
+		if !strings.Contains(help, flag) {
+			missing = append(missing, flag)
+		}
+	}
+	return missing
+}
+
+// ProbeFlags asks the binary what its run command accepts and reports the
+// required flags its help text omits. A binary that cannot answer the probe
+// fails the check rather than passing it.
+func ProbeFlags(ctx context.Context, binary string) ([]string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, binary, "run", "--help").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("runner: agentbox run --help: %w", err)
+	}
+	return MissingFlags(string(out)), nil
 }
 
 // IsViolation is a convenience alias for ParseViolation so callers can

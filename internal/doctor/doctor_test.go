@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.8.0" {
+	if report.ContractVersion != "1.9.0" {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {
@@ -168,21 +169,63 @@ func TestCollectReportsAgentbox(t *testing.T) {
 				t.Fatalf("prober got binary %q, want the override", binary)
 			}
 			return binary, "0.4.2", true
+		},
+		func(_ context.Context, binary string) ([]string, error) {
+			if binary != "/opt/agentbox" {
+				t.Fatalf("flag prober got binary %q, want the probed path", binary)
+			}
+			return nil, nil
 		})
 	if !report.Agentbox.Found || report.Agentbox.Path != "/opt/agentbox" || report.Agentbox.Version != "0.4.2" {
 		t.Fatalf("agentbox = %+v, want the probed binary", report.Agentbox)
 	}
+	if !report.Agentbox.FlagsOK || len(report.Agentbox.MissingFlags) != 0 {
+		t.Fatalf("agentbox flags = %+v, want all required flags advertised", report.Agentbox)
+	}
 	text := report.Text()
-	for _, field := range []string{"agentbox_found=true", "agentbox_path=/opt/agentbox", `agentbox_version="0.4.2"`} {
+	for _, field := range []string{"agentbox_found=true", "agentbox_path=/opt/agentbox", `agentbox_version="0.4.2"`, "agentbox_flags_ok=true"} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %q: %s", field, text)
 		}
 	}
 }
 
+func TestCollectReportsMissingAgentboxFlags(t *testing.T) {
+	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/opt/agentbox")
+	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
+		func(context.Context, string) (string, string, bool) { return "/opt/agentbox", "0.4.2", true },
+		func(context.Context, string) ([]string, error) { return []string{"--violations-json"}, nil })
+	if report.Agentbox.FlagsOK {
+		t.Fatalf("agentbox flags = %+v, want the missing flag reported", report.Agentbox)
+	}
+	if len(report.Agentbox.MissingFlags) != 1 || report.Agentbox.MissingFlags[0] != "--violations-json" {
+		t.Fatalf("missing flags = %v, want [--violations-json]", report.Agentbox.MissingFlags)
+	}
+	if text := report.Text(); !strings.Contains(text, "agentbox_flags_ok=false") ||
+		!strings.Contains(text, "agentbox_missing_flags=--violations-json") {
+		t.Fatalf("text does not explain the flag mismatch: %s", text)
+	}
+}
+
+func TestCollectReportsAFlagProbeFailure(t *testing.T) {
+	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/opt/agentbox")
+	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
+		func(context.Context, string) (string, string, bool) { return "/opt/agentbox", "0.4.2", true },
+		func(context.Context, string) ([]string, error) { return nil, errors.New("boom") })
+	if report.Agentbox.FlagsOK {
+		t.Fatalf("agentbox flags = %+v, want a failed check to report false", report.Agentbox)
+	}
+	if !strings.Contains(report.Agentbox.FlagsError, "boom") {
+		t.Fatalf("flags error = %q, want the probe failure", report.Agentbox.FlagsError)
+	}
+	if text := report.Text(); !strings.Contains(text, `agentbox_flags_error="`) {
+		t.Fatalf("text does not explain the failed check: %s", text)
+	}
+}
+
 func TestCollectReportsAMissingAgentbox(t *testing.T) {
 	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
-		func(context.Context, string) (string, string, bool) { return "", "", false })
+		func(context.Context, string) (string, string, bool) { return "", "", false }, nil)
 	if report.Agentbox.Found || report.Agentbox.Path != "" || report.Agentbox.Version != "" {
 		t.Fatalf("agentbox = %+v, want not found", report.Agentbox)
 	}

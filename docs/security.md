@@ -60,7 +60,9 @@ use `launch`, and say that Phase 4 is not available yet.
   timeout, and CPU and memory come from `ANTAKARSA_SANDBOX_CPUS` and
   `ANTAKARSA_SANDBOX_MEMORY_MB` when set, with zero meaning the sandbox
   chooses. Rendering them is not applying them; only a real sandbox enforces
-  the ceilings.
+  the ceilings. `doctor` also pins the flag set the runner passes: it runs
+  `agentbox run --help` and reports `flags_ok` plus any `missing_flags`, so an
+  upstream rename is visible before a task is created.
 
 ## Not enforced now
 

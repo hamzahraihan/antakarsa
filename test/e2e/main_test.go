@@ -552,3 +552,60 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 		t.Fatalf("profile document left in the worktree: %v", err)
 	}
 }
+
+func TestDoctorReportsTheAgentboxFlagSet(t *testing.T) {
+	dir := repo(t)
+	report := doctorReport(t, dir, []string{"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin})
+	box, _ := report["agentbox"].(map[string]any)
+	if box == nil {
+		t.Fatalf("doctor reported no agentbox object: %v", report)
+	}
+	if box["found"] != true {
+		t.Fatalf("agentbox.found = %v, want true", box["found"])
+	}
+	if box["flags_ok"] != true {
+		t.Fatalf("agentbox.flags_ok = %v, want true; missing %v", box["flags_ok"], box["missing_flags"])
+	}
+	if _, ok := box["missing_flags"]; ok {
+		t.Fatalf("agentbox.missing_flags = %v, want none", box["missing_flags"])
+	}
+}
+
+func TestDoctorReportsAMissingAgentboxFlag(t *testing.T) {
+	dir := repo(t)
+	env := []string{
+		"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin,
+		"AGENTBOX_STANDIN_HELP_OMIT=--violations-json",
+	}
+	report := doctorReport(t, dir, env)
+	box, _ := report["agentbox"].(map[string]any)
+	if box == nil {
+		t.Fatalf("doctor reported no agentbox object: %v", report)
+	}
+	if box["flags_ok"] != false {
+		t.Fatalf("agentbox.flags_ok = %v, want false", box["flags_ok"])
+	}
+	missing, _ := box["missing_flags"].([]any)
+	if len(missing) != 1 || missing[0] != "--violations-json" {
+		t.Fatalf("agentbox.missing_flags = %v, want [--violations-json]", box["missing_flags"])
+	}
+}
+
+// doctorReport runs doctor --json and decodes the result after any warning
+// lines the CLI writes to stderr before it prints the report.
+func doctorReport(t *testing.T, dir string, env []string) map[string]any {
+	t.Helper()
+	out, err := runEnv(t, dir, env, "doctor", "--json")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	i := strings.Index(out, "{")
+	if i < 0 {
+		t.Fatalf("doctor printed no JSON object:\n%s", out)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(out[i:]), &report); err != nil {
+		t.Fatalf("decode doctor report: %v\n%s", err, out)
+	}
+	return report
+}

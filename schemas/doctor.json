@@ -59,11 +59,24 @@
           "type": "object",
           "additionalProperties": false,
           "description": "The sandbox binary named by ANTAKARSA_AGENTBOX_BIN or found on PATH. Only a sandboxed launch uses it, so a missing binary is not an error.",
-          "required": ["found"],
+          "required": ["found", "flags_ok"],
           "properties": {
             "found": { "type": "boolean" },
             "path": { "type": "string" },
-            "version": { "type": "string", "description": "The first line printed by --version, unparsed." }
+            "version": { "type": "string", "description": "The first line printed by --version, unparsed." },
+            "flags_ok": {
+              "type": "boolean",
+              "description": "True when `run --help` advertises every flag the frozen argv layout uses. A missing binary, or one that cannot answer --help, leaves it false."
+            },
+            "missing_flags": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The flags the help text did not mention, in the order the layout needs them."
+            },
+            "flags_error": {
+              "type": "string",
+              "description": "Why the help probe failed, when it did."
+            }
           }
         }
       }

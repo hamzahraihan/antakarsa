@@ -237,6 +237,19 @@ func TestIsViolationIsAnAliasForParseViolation(t *testing.T) {
 	}
 }
 
+func TestMissingFlagsChecksTheFrozenSet(t *testing.T) {
+	full := "usage: agentbox run --profile <file> --violations-json -- <cmd...>"
+	if missing := MissingFlags(full); len(missing) != 0 {
+		t.Fatalf("MissingFlags = %v, want none", missing)
+	}
+	if got := MissingFlags("usage: agentbox run --profile <file>"); !slicesEqual(got, []string{"--violations-json"}) {
+		t.Fatalf("MissingFlags = %v, want [--violations-json]", got)
+	}
+	if got := MissingFlags(""); !slicesEqual(got, []string{"--profile", "--violations-json"}) {
+		t.Fatalf("MissingFlags = %v, want every required flag", got)
+	}
+}
+
 // slicesEqual compares two string slices element by element.
 func slicesEqual(a, b []string) bool {
 	if len(a) != len(b) {

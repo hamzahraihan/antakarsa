@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // profile is the part of the profile document the stand-in needs. The real
@@ -50,6 +51,10 @@ func main() {
 func run(args []string) error {
 	if len(args) == 0 || args[0] != "run" {
 		return fmt.Errorf("want the run subcommand, got %q", args)
+	}
+	if len(args) == 2 && args[1] == "--help" {
+		fmt.Fprintln(os.Stdout, usage())
+		return nil
 	}
 	profilePath, agentArgs, err := parse(args[1:])
 	if err != nil {
@@ -84,6 +89,22 @@ func run(args []string) error {
 		return fmt.Errorf("run agent: %w", err)
 	}
 	return nil
+}
+
+// usage describes the frozen call shape. AGENTBOX_STANDIN_HELP_OMIT removes
+// one flag from the text so a test can simulate an upstream rename without a
+// second stand-in binary.
+func usage() string {
+	flags := []string{"--profile <json-file>", "--violations-json"}
+	omit := os.Getenv("AGENTBOX_STANDIN_HELP_OMIT")
+	kept := flags[:0]
+	for _, flag := range flags {
+		if omit != "" && strings.HasPrefix(flag, omit) {
+			continue
+		}
+		kept = append(kept, flag)
+	}
+	return "usage: agentboxstandin run " + strings.Join(kept, " ") + " -- <agent...>"
 }
 
 // parse walks the flags up to "--" and returns the profile path and the agent

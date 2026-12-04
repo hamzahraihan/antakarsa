@@ -15,6 +15,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/runner"
 )
 
 // AgentInfo is one detected agent and the workspace modes it supports. Attach
@@ -34,6 +35,15 @@ type AgentboxInfo struct {
 	Found   bool   `json:"found"`
 	Path    string `json:"path,omitempty"`
 	Version string `json:"version,omitempty"`
+	// FlagsOK is true when the binary's `run --help` advertises every flag the
+	// frozen argv layout uses. A missing binary leaves it false.
+	FlagsOK bool `json:"flags_ok"`
+	// MissingFlags names the flags the help text omits, so a refused launch is
+	// explained rather than guessed at.
+	MissingFlags []string `json:"missing_flags,omitempty"`
+	// FlagsError is set when the help probe itself failed, for example because
+	// the binary cannot run.
+	FlagsError string `json:"flags_error,omitempty"`
 }
 
 // Report is the complete doctor result, shared by text and JSON output.
@@ -62,6 +72,10 @@ type Prober func(ctx context.Context, name string) (version string, found bool)
 // the real tool in tests. binary is ANTAKARSA_AGENTBOX_BIN, or empty for PATH.
 type SandboxProber func(ctx context.Context, binary string) (path, version string, found bool)
 
+// FlagProber reports which required flags the sandbox binary's help text omits.
+// An empty slice with a nil error means the binary advertises all of them.
+type FlagProber func(ctx context.Context, binary string) (missing []string, err error)
+
 // adapterList is the set of adapters doctor reports: the fake agent, the
 // built-in adapters, then every definition file.
 func adapterList(repoRoot string) ([]agent.Agent, error) {
@@ -77,11 +91,12 @@ func adapterList(repoRoot string) ([]agent.Agent, error) {
 // Collect builds a Report. Cross-boundary setups are flagged, not silently
 // accepted; a native unsupported platform is reported but still usable.
 func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
-	return CollectWithOptions(ctx, repoRoot, prober, nil)
+	return CollectWithOptions(ctx, repoRoot, prober, nil, nil)
 }
 
-// CollectWithOptions is Collect with a seam for the sandbox binary probe.
-func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber) Report {
+// CollectWithOptions is Collect with seams for the sandbox binary and flag
+// probes.
+func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber, flags FlagProber) Report {
 	binary, binarySource := locateBinary()
 	report := Report{
 		Binary:          binary,
@@ -93,7 +108,7 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 		Platform:        runtime.GOOS,
 		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
 		Agents:          []AgentInfo{},
-		Agentbox:        probeAgentbox(ctx, sandbox),
+		Agentbox:        probeAgentbox(ctx, sandbox, flags),
 	}
 	if !report.Supported {
 		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
@@ -169,11 +184,19 @@ func defaultProber(ctx context.Context, name string) (string, bool) {
 // probeAgentbox reports the sandbox binary named by ANTAKARSA_AGENTBOX_BIN or
 // found on PATH. A missing binary is reported, not treated as an error: the
 // sandbox is opt-in and a task without it runs through the Direct runner.
-func probeAgentbox(ctx context.Context, prober SandboxProber) AgentboxInfo {
+func probeAgentbox(ctx context.Context, prober SandboxProber, flags FlagProber) AgentboxInfo {
 	binary := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_BIN"))
 	if prober != nil {
 		path, version, found := prober(ctx, binary)
-		return AgentboxInfo{Found: found, Path: path, Version: version}
+		info := AgentboxInfo{Found: found, Path: path, Version: version}
+		if found {
+			target := path
+			if target == "" {
+				target = binary
+			}
+			info.MissingFlags, info.FlagsOK, info.FlagsError = probeFlags(ctx, target, flags)
+		}
+		return info
 	}
 	info := AgentboxInfo{}
 	if binary == "" {
@@ -193,11 +216,30 @@ func probeAgentbox(ctx context.Context, prober SandboxProber) AgentboxInfo {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(probeCtx, binary, "--version").Output()
-	if err != nil {
-		return info
+	if err == nil {
+		info.Version = strings.TrimSpace(string(out))
 	}
-	info.Version = strings.TrimSpace(string(out))
+	info.MissingFlags, info.FlagsOK, info.FlagsError = probeFlags(ctx, binary, flags)
 	return info
+}
+
+// probeFlags reports the required flags the binary's help text omits. A probe
+// that cannot run reports the error and fails the check; it never passes by
+// default.
+func probeFlags(ctx context.Context, binary string, flags FlagProber) ([]string, bool, string) {
+	var (
+		missing []string
+		err     error
+	)
+	if flags != nil {
+		missing, err = flags(ctx, binary)
+	} else {
+		missing, err = runner.ProbeFlags(ctx, binary)
+	}
+	if err != nil {
+		return nil, false, err.Error()
+	}
+	return missing, len(missing) == 0, ""
 }
 
 func locateBinary() (string, string) {
@@ -239,6 +281,15 @@ func (r Report) Text() string {
 	}
 	if r.Agentbox.Version != "" {
 		fmt.Fprintf(&b, "agentbox_version=%q\n", r.Agentbox.Version)
+	}
+	if r.Agentbox.Found {
+		fmt.Fprintf(&b, "agentbox_flags_ok=%t\n", r.Agentbox.FlagsOK)
+		if len(r.Agentbox.MissingFlags) > 0 {
+			fmt.Fprintf(&b, "agentbox_missing_flags=%s\n", strings.Join(r.Agentbox.MissingFlags, ","))
+		}
+		if r.Agentbox.FlagsError != "" {
+			fmt.Fprintf(&b, "agentbox_flags_error=%q\n", r.Agentbox.FlagsError)
+		}
 	}
 	if r.Reason != "" {
 		fmt.Fprintf(&b, "reason=%s\n", r.Reason)
