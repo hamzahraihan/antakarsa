@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 )
@@ -169,5 +171,76 @@ func TestAgentboxPassesProfileFilesThroughStandIn(t *testing.T) {
 	}
 	if sandbox.spec.Home != home {
 		t.Fatalf("spec = %+v", sandbox.spec)
+	}
+}
+
+func TestAgentboxCancelsTheChildAndItsGroup(t *testing.T) {
+	worktree := t.TempDir()
+	cmd := helperCommand("hang")
+	cmd.Dir = worktree
+	box := Agentbox{Sandbox: &standInSandbox{}, Profile: testProfile(), Spec: SandboxSpec{Worktree: worktree}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	result, err := box.Run(ctx, cmd, Hooks{
+		OnStart: func(int) {
+			close(started)
+			cancel()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("OnStart was never called")
+	}
+	if !result.Canceled {
+		t.Fatalf("result = %+v, want Canceled", result)
+	}
+}
+
+func TestAgentboxKillsGrandchildrenWithTheGroup(t *testing.T) {
+	// The wrapper starts the sandbox, and the agent may start its own
+	// children. A timeout must take down the whole process group, not just
+	// the process Antakarsa started. If only the direct child were killed,
+	// the grandchild would hold the pipe open until WaitDelay (5s).
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+
+	worktree := t.TempDir()
+	cmd := helperCommand("spawn")
+	cmd.Dir = worktree
+	box := Agentbox{Sandbox: &standInSandbox{}, Profile: testProfile(), Spec: SandboxSpec{Worktree: worktree}}
+
+	var mu sync.Mutex
+	var sawGrandchild bool
+	start := time.Now()
+	result, err := box.Run(ctx, cmd, Hooks{
+		OnLine: func(_ Stream, line []byte) {
+			if strings.HasPrefix(string(line), "grandchild=") {
+				mu.Lock()
+				sawGrandchild = true
+				mu.Unlock()
+			}
+		},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.TimedOut {
+		t.Fatalf("result = %+v, want TimedOut", result)
+	}
+	mu.Lock()
+	got := sawGrandchild
+	mu.Unlock()
+	if !got {
+		t.Error("grandchild PID line was never captured")
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("Run took %s; the grandchild was not killed with the group", elapsed)
 	}
 }
