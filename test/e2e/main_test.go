@@ -14,7 +14,13 @@ import (
 	"testing"
 )
 
-var binary string
+var (
+	binary string
+	// agentboxStandin is the compiled stand-in sandbox CLI the e2e tests point
+	// ANTAKARSA_AGENTBOX_BIN at. Building it here keeps the tests hermetic and
+	// cross-platform: it is a Go binary, not a POSIX shell script.
+	agentboxStandin string
+)
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "antakarsa-e2e-bin-")
@@ -23,16 +29,23 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binary = filepath.Join(dir, "antakarsa")
+	agentboxStandin = filepath.Join(dir, "agentboxstandin")
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
+		agentboxStandin += ".exe"
 	}
-	build := exec.Command("go", "build", "-o", binary, "./cmd/antakarsa")
-	build.Dir = filepath.Join("..", "..")
-	build.Stdout = os.Stdout
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build:", err)
-		os.Exit(1)
+	for _, target := range []struct{ out, pkg string }{
+		{binary, "./cmd/antakarsa"},
+		{agentboxStandin, "./test/agentboxstandin"},
+	} {
+		build := exec.Command("go", "build", "-o", target.out, target.pkg)
+		build.Dir = filepath.Join("..", "..")
+		build.Stdout = os.Stdout
+		build.Stderr = os.Stderr
+		if err := build.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "build", target.pkg+":", err)
+			os.Exit(1)
+		}
 	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
@@ -68,16 +81,29 @@ func repo(t *testing.T) string {
 
 func run(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
+	return runEnv(t, dir, nil, args...)
+}
+
+// runEnv is run with extra environment variables. They are inherited by the
+// supervisor process the CLI spawns, so ANTAKARSA_AGENTBOX_BIN reaches it.
+func runEnv(t *testing.T, dir string, env []string, args ...string) (string, error) {
+	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "ANTAKARSA_MAX_CONCURRENT=3", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
 func runJSON(t *testing.T, dir string, args ...string) map[string]any {
 	t.Helper()
-	out, err := run(t, dir, args...)
+	return runJSONEnv(t, dir, nil, args...)
+}
+
+func runJSONEnv(t *testing.T, dir string, env []string, args ...string) map[string]any {
+	t.Helper()
+	out, err := runEnv(t, dir, env, args...)
 	if err != nil {
 		t.Fatalf("command %v: %v\n%s", args, err, out)
 	}
@@ -86,6 +112,43 @@ func runJSON(t *testing.T, dir string, args ...string) map[string]any {
 		t.Fatalf("decode %q: %v\n%s", args, err, out)
 	}
 	return result
+}
+
+// writeSandboxedAgent adds a data-file agent with a non-empty sandbox profile
+// whose binary is the fake agent. A launched sandbox task therefore needs no
+// real agent, and the profile is what makes the Agentbox runner accept it.
+func writeSandboxedAgent(t *testing.T, dir string) {
+	t.Helper()
+	scriptPath := filepath.Join(t.TempDir(), "sandboxed-script.json")
+	script := `{"files":[{"path":"result.txt","content":"sandboxed\n"}]}`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	def, err := json.Marshal(map[string]any{
+		"name":            "sandboxed",
+		"binary":          binary,
+		"args":            []string{"__fake-agent", "--script", scriptPath},
+		"prompt_delivery": "stdin",
+		"sandbox":         map[string]any{"writable_paths": []string{"~/.cache/antakarsa-e2e"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agents", "sandboxed.json"), def, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitForTask waits until the task leaves running, or fails the test.
+func waitForTask(t *testing.T, dir string, env []string, id string) {
+	t.Helper()
+	wait := runJSONEnv(t, dir, env, "wait", "--repo", dir, "--task-ids", id, "--timeout", "30", "--json")
+	if wait["outcome"] != "finished" {
+		t.Fatalf("wait = %v, want finished", wait)
+	}
 }
 
 func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
@@ -399,5 +462,86 @@ func TestAgentSelectionRejectsUnsupportedConfigurations(t *testing.T) {
 	}
 	if len(matches) != 0 {
 		t.Fatalf("rejected configurations created worktrees: %v", matches)
+	}
+}
+
+// TestSandboxRefusesWhenAgentboxIsMissing proves the honest failure path: a
+// host that asked for a sandbox gets a failed task, not an unconfined agent,
+// when the agentbox binary cannot be found.
+func TestSandboxRefusesWhenAgentboxIsMissing(t *testing.T) {
+	dir := repo(t)
+	writeSandboxedAgent(t, dir)
+
+	missing := filepath.Join(t.TempDir(), "no-such-agentbox")
+	env := []string{"ANTAKARSA_AGENTBOX_BIN=" + missing}
+
+	created := runJSONEnv(t, dir, env, "create-task", "--repo", dir, "--name", "sandbox-missing",
+		"--prompt", "p", "--agent", "sandboxed", "--sandbox", "--json")
+	id, ok := created["task_id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("create-task returned no task_id: %v", created)
+	}
+	waitForTask(t, dir, env, id)
+
+	st := runJSONEnv(t, dir, env, "get-status", "--repo", dir, "--task-id", id, "--json")
+	if st["status"] != "failed" || st["outcome"] != "crashed" {
+		t.Fatalf("status = %v/%v, want failed/crashed", st["status"], st["outcome"])
+	}
+	wt, _ := st["worktree_path"].(string)
+	if wt == "" {
+		t.Fatalf("no worktree_path in %v", st)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "result.txt")); err == nil {
+		t.Fatal("the agent ran even though the sandbox was unavailable")
+	}
+}
+
+// TestSandboxedTaskRunsUnderStandInAgentbox drives the whole sandbox seam: a
+// --sandbox task launches through the stand-in agentbox CLI, the stand-in emits
+// a blocked write, and get_status reports it while the agent's own change still
+// lands. The stand-in confines nothing; it proves the wiring, not enforcement.
+func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
+	dir := repo(t)
+	writeSandboxedAgent(t, dir)
+
+	env := []string{"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin}
+	created := runJSONEnv(t, dir, env, "create-task", "--repo", dir, "--name", "sandboxed",
+		"--prompt", "use antakarsa, ulw add auth", "--agent", "sandboxed", "--sandbox", "--json")
+	id, ok := created["task_id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("create-task returned no task_id: %v", created)
+	}
+	waitForTask(t, dir, env, id)
+
+	st := runJSONEnv(t, dir, env, "get-status", "--repo", dir, "--task-id", id, "--json")
+	if st["status"] != "completed" || st["outcome"] != "clean_exit" {
+		t.Fatalf("status = %v/%v, want completed/clean_exit", st["status"], st["outcome"])
+	}
+
+	violations, _ := st["violations"].([]any)
+	if len(violations) != 1 {
+		t.Fatalf("violations = %v, want exactly one from the stand-in", st["violations"])
+	}
+	v, _ := violations[0].(map[string]any)
+	if v["op"] != "write" {
+		t.Errorf("violation op = %v, want write", v["op"])
+	}
+	wantPath := filepath.Join(dir, "blocked-by-sandbox.txt")
+	if v["path"] != wantPath {
+		t.Errorf("violation path = %v, want %v", v["path"], wantPath)
+	}
+
+	wt, _ := st["worktree_path"].(string)
+	data, err := os.ReadFile(filepath.Join(wt, "result.txt"))
+	if err != nil {
+		t.Fatalf("read agent output: %v", err)
+	}
+	if string(data) != "sandboxed\n" {
+		t.Fatalf("result.txt = %q", data)
+	}
+	// The profile document is written into the worktree and removed after the
+	// run; it must never be committed as part of the task.
+	if _, err := os.Stat(filepath.Join(wt, ".antakarsa-agentbox.json")); !os.IsNotExist(err) {
+		t.Fatalf("profile document left in the worktree: %v", err)
 	}
 }

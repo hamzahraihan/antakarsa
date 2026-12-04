@@ -52,7 +52,10 @@ use `launch`, and say that Phase 4 is not available yet.
   `--sandbox` or `ANTAKARSA_SANDBOX=1`; it shells out to the `agentbox`
   binary found on `ANTAKARSA_AGENTBOX_BIN` or `PATH`. The `agentbox` binary
   is not shipped, so no release enforces a real sandbox today; all tests
-  run against a stand-in sandbox.
+  run against a stand-in sandbox. An e2e test drives `--sandbox` through a
+  compiled stand-in: it proves the missing-binary refusal, and that a
+  stand-in's blocked write reaches `get_status.violations` while the agent's
+  own change still lands. That is wiring evidence, not enforcement.
 
 ## Not enforced now
 
