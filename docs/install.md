@@ -28,8 +28,8 @@ directly. Add `--out <dir>` to write somewhere other than `dist/`.
 ## Verify an artifact set
 
 ```console
-$ node scripts/release.mjs --version 1.7.0 --verify dist/1.7.0
-checksums verified in dist/1.7.0
+$ node scripts/release.mjs --version 1.8.0 --verify dist/1.8.0
+checksums verified in dist/1.8.0
 ```
 
 Verification re-hashes every listed file and reports:
@@ -46,7 +46,7 @@ Any problem exits non-zero.
 ## Install
 
 ```console
-$ node scripts/install.mjs --from dist/1.7.0 --to ~/.local/antakarsa
+$ node scripts/install.mjs --from dist/1.8.0 --to ~/.local/antakarsa
 installed ~/.local/antakarsa/bin/linux-amd64/antakarsa
 ```
 
@@ -77,7 +77,10 @@ directory by itself.
 
 `antakarsa doctor` and `antakarsa doctor --json` report the chosen path and why
 as `binary` and `binary_source` (`override`, `bundled`, `path` or `fallback`),
-alongside the binary and contract versions, git version and detected agents.
+alongside the binary and contract versions, git version, detected agents and
+the `agentbox` sandbox binary (`agentbox` object: `found`, `path`, `version`).
+The version is whatever the binary prints for `--version`, unparsed; a missing
+binary is reported, not treated as an error, because the sandbox is opt-in.
 
 ## Versions
 

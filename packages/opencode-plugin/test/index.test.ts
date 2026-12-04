@@ -66,7 +66,7 @@ test("registers the MCP server with the exact command and args", () => {
     createPlugin({
       repoRoot: "/repo",
       worktreePath: "/repo/.ak/worktree-a",
-      contractVersion: "1.7.0",
+      contractVersion: "1.8.0",
     })(captured.host);
     assert.equal(captured.registrations.length, 1);
     const registration = captured.registrations[0];
@@ -83,7 +83,7 @@ test("contract mismatch names the detected and supported versions", () => {
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /9\.9\.9/);
-      assert.match(error.message, /1\.7\.0/);
+      assert.match(error.message, /1\.8\.0/);
       return true;
     },
   );
@@ -126,7 +126,7 @@ test("plugin checks the host version at startup", () => {
         createPlugin({
           repoRoot: "/repo",
           worktreePath: "/repo/.ak/worktree-a",
-          contractVersion: "1.7.0",
+          contractVersion: "1.8.0",
           hostVersion: "2.0.0",
         })(captured.host),
       /2\.0\.0/,
@@ -169,7 +169,7 @@ test("plugin registers a path mapper into the worktree", () => {
     const captured = fakeHost();
     const repoRoot = resolve("/repo");
     const worktreePath = resolve("/repo/.ak/worktree-a");
-    createPlugin({ repoRoot, worktreePath, contractVersion: "1.7.0" })(captured.host);
+    createPlugin({ repoRoot, worktreePath, contractVersion: "1.8.0" })(captured.host);
     assert.equal(captured.mappers.length, 1);
     const mapper = captured.mappers[0];
     assert.ok(mapper !== undefined);

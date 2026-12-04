@@ -1,4 +1,4 @@
-export const SUPPORTED_CONTRACT_VERSIONS = ["1.7.0"] as const;
+export const SUPPORTED_CONTRACT_VERSIONS = ["1.8.0"] as const;
 
 export function checkContractVersion(detected: string): void {
   const supported: readonly string[] = SUPPORTED_CONTRACT_VERSIONS;

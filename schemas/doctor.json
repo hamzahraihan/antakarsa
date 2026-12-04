@@ -20,7 +20,8 @@
         "platform",
         "supported",
         "cross_boundary",
-        "agents"
+        "agents",
+        "agentbox"
       ],
       "properties": {
         "binary": { "type": "string" },
@@ -53,7 +54,18 @@
             }
           }
         },
-        "agents_error": { "type": "string" }
+        "agents_error": { "type": "string" },
+        "agentbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The sandbox binary named by ANTAKARSA_AGENTBOX_BIN or found on PATH. Only a sandboxed launch uses it, so a missing binary is not an error.",
+          "required": ["found"],
+          "properties": {
+            "found": { "type": "boolean" },
+            "path": { "type": "string" },
+            "version": { "type": "string", "description": "The first line printed by --version, unparsed." }
+          }
+        }
       }
     }
   }

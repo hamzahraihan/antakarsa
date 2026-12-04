@@ -28,19 +28,28 @@ type AgentInfo struct {
 	PluginsNone bool   `json:"plugins_none"`
 }
 
+// AgentboxInfo reports the sandbox binary doctor found, if any. The version is
+// whatever the binary prints for --version; doctor does not interpret it.
+type AgentboxInfo struct {
+	Found   bool   `json:"found"`
+	Path    string `json:"path,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
 // Report is the complete doctor result, shared by text and JSON output.
 type Report struct {
-	Binary          string      `json:"binary"`
-	BinarySource    string      `json:"binary_source"`
-	BinaryVersion   string      `json:"binary_version"`
-	ContractVersion string      `json:"contract_version"`
-	GoVersion       string      `json:"go_version"`
-	GitVersion      string      `json:"git_version"`
-	Platform        string      `json:"platform"`
-	Supported       bool        `json:"supported"`
-	Reason          string      `json:"reason,omitempty"`
-	CrossBoundary   bool        `json:"cross_boundary"`
-	Agents          []AgentInfo `json:"agents"`
+	Binary          string       `json:"binary"`
+	BinarySource    string       `json:"binary_source"`
+	BinaryVersion   string       `json:"binary_version"`
+	ContractVersion string       `json:"contract_version"`
+	GoVersion       string       `json:"go_version"`
+	GitVersion      string       `json:"git_version"`
+	Platform        string       `json:"platform"`
+	Supported       bool         `json:"supported"`
+	Reason          string       `json:"reason,omitempty"`
+	CrossBoundary   bool         `json:"cross_boundary"`
+	Agents          []AgentInfo  `json:"agents"`
+	Agentbox        AgentboxInfo `json:"agentbox"`
 	// AgentsError reports a malformed definition file; the remaining agents
 	// are still reported.
 	AgentsError string `json:"agents_error,omitempty"`
@@ -48,6 +57,10 @@ type Report struct {
 
 // Prober reports an agent's version without executing a real agent in tests.
 type Prober func(ctx context.Context, name string) (version string, found bool)
+
+// SandboxProber reports the sandbox binary's path and version without running
+// the real tool in tests. binary is ANTAKARSA_AGENTBOX_BIN, or empty for PATH.
+type SandboxProber func(ctx context.Context, binary string) (path, version string, found bool)
 
 // adapterList is the set of adapters doctor reports: the fake agent, the
 // built-in adapters, then every definition file.
@@ -64,6 +77,11 @@ func adapterList(repoRoot string) ([]agent.Agent, error) {
 // Collect builds a Report. Cross-boundary setups are flagged, not silently
 // accepted; a native unsupported platform is reported but still usable.
 func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
+	return CollectWithOptions(ctx, repoRoot, prober, nil)
+}
+
+// CollectWithOptions is Collect with a seam for the sandbox binary probe.
+func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber) Report {
 	binary, binarySource := locateBinary()
 	report := Report{
 		Binary:          binary,
@@ -75,6 +93,7 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 		Platform:        runtime.GOOS,
 		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
 		Agents:          []AgentInfo{},
+		Agentbox:        probeAgentbox(ctx, sandbox),
 	}
 	if !report.Supported {
 		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
@@ -147,6 +166,40 @@ func defaultProber(ctx context.Context, name string) (string, bool) {
 	return "", false
 }
 
+// probeAgentbox reports the sandbox binary named by ANTAKARSA_AGENTBOX_BIN or
+// found on PATH. A missing binary is reported, not treated as an error: the
+// sandbox is opt-in and a task without it runs through the Direct runner.
+func probeAgentbox(ctx context.Context, prober SandboxProber) AgentboxInfo {
+	binary := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_BIN"))
+	if prober != nil {
+		path, version, found := prober(ctx, binary)
+		return AgentboxInfo{Found: found, Path: path, Version: version}
+	}
+	info := AgentboxInfo{}
+	if binary == "" {
+		path, err := exec.LookPath("agentbox")
+		if err != nil {
+			return info
+		}
+		binary = path
+	} else if _, err := os.Stat(binary); err != nil {
+		// An explicit path that does not exist is reported with the path so the
+		// user can see what the launch would have used.
+		info.Path = binary
+		return info
+	}
+	info.Found = true
+	info.Path = binary
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, binary, "--version").Output()
+	if err != nil {
+		return info
+	}
+	info.Version = strings.TrimSpace(string(out))
+	return info
+}
+
 func locateBinary() (string, string) {
 	if override := strings.TrimSpace(os.Getenv("ANTAKARSA_BIN")); override != "" {
 		return override, "override"
@@ -180,6 +233,13 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "platform=%s\n", r.Platform)
 	fmt.Fprintf(&b, "supported=%t\n", r.Supported)
 	fmt.Fprintf(&b, "cross_boundary=%t\n", r.CrossBoundary)
+	fmt.Fprintf(&b, "agentbox_found=%t\n", r.Agentbox.Found)
+	if r.Agentbox.Path != "" {
+		fmt.Fprintf(&b, "agentbox_path=%s\n", r.Agentbox.Path)
+	}
+	if r.Agentbox.Version != "" {
+		fmt.Fprintf(&b, "agentbox_version=%q\n", r.Agentbox.Version)
+	}
 	if r.Reason != "" {
 		fmt.Fprintf(&b, "reason=%s\n", r.Reason)
 	}

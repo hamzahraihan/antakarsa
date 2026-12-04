@@ -22,7 +22,7 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.7.0" {
+	if report.ContractVersion != "1.8.0" {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {
@@ -153,10 +153,41 @@ func TestBinaryLookupHonoursOverride(t *testing.T) {
 func TestTextContainsEveryField(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	text := report.Text()
-	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agent=claude", "plugins_none="} {
+	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agentbox_found=", "agent=claude", "plugins_none="} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %s: %s", field, text)
 		}
+	}
+}
+
+func TestCollectReportsAgentbox(t *testing.T) {
+	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/opt/agentbox")
+	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
+		func(_ context.Context, binary string) (string, string, bool) {
+			if binary != "/opt/agentbox" {
+				t.Fatalf("prober got binary %q, want the override", binary)
+			}
+			return binary, "0.4.2", true
+		})
+	if !report.Agentbox.Found || report.Agentbox.Path != "/opt/agentbox" || report.Agentbox.Version != "0.4.2" {
+		t.Fatalf("agentbox = %+v, want the probed binary", report.Agentbox)
+	}
+	text := report.Text()
+	for _, field := range []string{"agentbox_found=true", "agentbox_path=/opt/agentbox", `agentbox_version="0.4.2"`} {
+		if !strings.Contains(text, field) {
+			t.Fatalf("text missing %q: %s", field, text)
+		}
+	}
+}
+
+func TestCollectReportsAMissingAgentbox(t *testing.T) {
+	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
+		func(context.Context, string) (string, string, bool) { return "", "", false })
+	if report.Agentbox.Found || report.Agentbox.Path != "" || report.Agentbox.Version != "" {
+		t.Fatalf("agentbox = %+v, want not found", report.Agentbox)
+	}
+	if text := report.Text(); !strings.Contains(text, "agentbox_found=false") {
+		t.Fatalf("text missing the agentbox line: %s", text)
 	}
 }
 
