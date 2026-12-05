@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 
 	"strconv"
@@ -57,6 +58,8 @@ func main() {
 		handleMergeTask(os.Args[2:])
 	case "kill-task":
 		handleKillTask(os.Args[2:])
+	case "events":
+		handleEvents(os.Args[2:])
 	case "__fake-agent":
 		handleFakeAgent(os.Args[2:])
 	case "__supervise":
@@ -70,7 +73,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: antakarsa <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task doctor mcp version")
+	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task events doctor mcp version")
 }
 
 func handleVersion(args []string) {
@@ -163,12 +166,9 @@ type wired struct {
 }
 
 func wire(repoRoot string, sessionID string, agentName string, sandbox bool) (*wired, error) {
-	abs, err := filepath.Abs(repoRoot)
+	abs, err := resolveRepoRoot(repoRoot)
 	if err != nil {
 		return nil, err
-	}
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = r
 	}
 	dbDir := filepath.Join(abs, worktree.DefaultRoot)
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
@@ -180,6 +180,19 @@ func wire(repoRoot string, sessionID string, agentName string, sandbox bool) (*w
 		return nil, err
 	}
 	return &wired{repoRoot: abs, store: st, git: git.New(abs), service: svc, dbPath: dbPath}, nil
+}
+
+// resolveRepoRoot makes the repository path absolute and resolves symlinks, so
+// every command and every recorded task path agree on one spelling.
+func resolveRepoRoot(repoRoot string) (string, error) {
+	abs, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", err
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = r
+	}
+	return abs, nil
 }
 
 // lookupAgent resolves a named adapter through the registry. It never falls
@@ -566,6 +579,83 @@ func handleKillTask(args []string) {
 	} else {
 		fmt.Printf("removed=%v status=%s\n", res.Removed, res.Status)
 	}
+}
+
+func handleEvents(args []string) {
+	fs := flag.NewFlagSet("events", flag.ExitOnError)
+	repo := fs.String("repo", ".", "repository root")
+	taskID := fs.String("task-id", "", "only events for this task")
+	since := fs.Int64("since", 0, "only events with an id greater than this")
+	follow := fs.Bool("follow", false, "keep streaming new events until interrupted")
+	jsonOut := fs.Bool("json", false, "emit one JSON object per line")
+	_ = fs.Parse(args)
+
+	root, err := resolveRepoRoot(*repo)
+	if err != nil {
+		fail(err)
+	}
+	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		// No task has ever run here, so the stream is empty rather than an error.
+		return
+	}
+
+	ctx := context.Background()
+	if *follow {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+	}
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		fail(err)
+	}
+	defer st.Close()
+
+	cursor := *since
+	for {
+		events, err := st.EventsAfter(ctx, cursor, *taskID, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			fail(err)
+		}
+		for _, e := range events {
+			printEvent(e, *jsonOut)
+			cursor = e.ID
+		}
+		if !*follow {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// printEvent writes one stream record. JSON mode is NDJSON: a host reads
+// objects as they arrive instead of waiting for an array to close.
+func printEvent(e store.Event, jsonOut bool) {
+	if !jsonOut {
+		fmt.Printf("%d %s %s %s\n", e.ID, e.At.Format(time.RFC3339), e.Kind, e.Message)
+		return
+	}
+	record := contract.EventRecord{
+		ID:      e.ID,
+		TaskID:  e.TaskID,
+		Seq:     e.Seq,
+		At:      e.At.UTC().Format(time.RFC3339Nano),
+		Kind:    e.Kind,
+		Message: e.Message,
+	}
+	line, err := json.Marshal(record)
+	if err != nil {
+		fail(err)
+	}
+	fmt.Println(string(line))
 }
 
 func handleFakeAgent(args []string) {

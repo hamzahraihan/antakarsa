@@ -34,15 +34,17 @@ $ antakarsa create-task --repo . --name issue-42 --prompt "..." --json
 
 `antakarsa --version --json` writes the version result. `antakarsa doctor --json`
 writes its report, defined by `schemas/doctor.json` (`doctor` is not an MCP tool,
-so it has no tool argument schema). `wait --json` writes `outcome`, `finished`,
-`pending` and a `tasks` array of `task_id`, `status` and `outcome`.
+so it has no tool argument schema). `antakarsa events --json` writes one
+`schemas/event.json` result per line, in ascending `id`, rather than a single
+document. `wait --json` writes `outcome`, `finished`, `pending` and a `tasks`
+array of `task_id`, `status` and `outcome`.
 
 Errors are written to stderr and mapped to exit codes by
 `contract.ExitCodeFor`: 0 success, 1 general error, 2 invalid input, 3 merge
 conflict, 4 failed merge checks. A conflict or failed check still returns a
 result payload to the caller through the MCP layer in Phase 2.
 
-The contract version is `1.9.0` and the binary version is `0.1.0`.
+The contract version is `1.10.0` and the binary version is `0.1.0`.
 `schemas/contract.json` holds the version shared with generated TypeScript
 types. Shims check the contract version at startup and refuse a mismatch, naming
 both the detected and supported versions. A change to any tool, argument or

@@ -18,6 +18,8 @@ var schemaFiles = []string{
 	"check_conflicts.json",
 	"common.json",
 	"create_task.json",
+	"doctor.json",
+	"event.json",
 	"get_diff.json",
 	"get_status.json",
 	"kill_task.json",
@@ -329,6 +331,26 @@ func TestInvalidResults(t *testing.T) {
 				t.Errorf("errors.Is(%v, ErrInvalidInput) = false, want true", err)
 			}
 		})
+	}
+}
+
+func TestEventRecordMatchesSchema(t *testing.T) {
+	record := EventRecord{
+		ID:      7,
+		TaskID:  "t_1",
+		Seq:     3,
+		At:      "2026-12-05T10:00:00.123456789Z",
+		Kind:    "lifecycle",
+		Message: "task created",
+	}
+	if err := ValidateResult("event", record); err != nil {
+		t.Fatalf("ValidateResult: %v", err)
+	}
+
+	bad := record
+	bad.Seq = 0
+	if err := ValidateResult("event", bad); err == nil {
+		t.Fatal("ValidateResult accepted seq 0")
 	}
 }
 

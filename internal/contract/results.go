@@ -72,6 +72,17 @@ type Violation struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// EventRecord is one line of `antakarsa events --json`. ID is the stream-wide
+// cursor a reader passes back as --since; Seq is the position within one task.
+type EventRecord struct {
+	ID      int64  `json:"id"`
+	TaskID  string `json:"task_id"`
+	Seq     int    `json:"seq"`
+	At      string `json:"at"`
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+
 // GetStatusResult is the payload of get_status. Outcome tells a crash, a hang
 // that hit the timeout and a clean exit apart.
 type GetStatusResult struct {

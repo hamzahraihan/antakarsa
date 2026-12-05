@@ -553,6 +553,75 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 	}
 }
 
+func TestEventsStreamsTaskLifecycle(t *testing.T) {
+	dir := repo(t)
+	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "evented", "--prompt", "work", "--json")
+	id, ok := created["task_id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("create-task returned no task_id: %v", created)
+	}
+	waitForTask(t, dir, nil, id)
+
+	out, err := runEnv(t, dir, nil, "events", "--repo", dir, "--json")
+	if err != nil {
+		t.Fatalf("events: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("events printed %d lines, want the task's history:\n%s", len(lines), out)
+	}
+	var previous int64
+	var last map[string]any
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode event %q: %v", line, err)
+		}
+		eventID, _ := record["id"].(float64)
+		if int64(eventID) <= previous {
+			t.Fatalf("event ids are not ascending: %v after %d", record["id"], previous)
+		}
+		previous = int64(eventID)
+		last = record
+	}
+	if last["task_id"] != id {
+		t.Errorf("last event task_id = %v, want %v", last["task_id"], id)
+	}
+	if last["kind"] != "lifecycle" {
+		t.Errorf("last event kind = %v, want lifecycle", last["kind"])
+	}
+	if last["message"] != "finished status=completed outcome=clean_exit" {
+		t.Errorf("last event message = %v", last["message"])
+	}
+
+	filtered, err := runEnv(t, dir, nil, "events", "--repo", dir, "--task-id", id, "--json")
+	if err != nil {
+		t.Fatalf("events --task-id: %v\n%s", err, filtered)
+	}
+	if strings.TrimSpace(filtered) == "" {
+		t.Fatal("events --task-id printed nothing")
+	}
+
+	resumed, err := runEnv(t, dir, nil, "events", "--repo", dir, "--since", fmt.Sprint(int64(last["id"].(float64))), "--json")
+	if err != nil {
+		t.Fatalf("events --since: %v\n%s", err, resumed)
+	}
+	if strings.TrimSpace(resumed) != "" {
+		t.Fatalf("events --since the last id printed more:\n%s", resumed)
+	}
+}
+
+func TestEventsOnAnEmptyRepoPrintNothing(t *testing.T) {
+	dir := repo(t)
+	out, err := runEnv(t, dir, nil, "events", "--repo", dir, "--json")
+	if err != nil {
+		t.Fatalf("events: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("events printed %q on a repo with no tasks", out)
+	}
+}
+
 func TestDoctorReportsTheAgentboxFlagSet(t *testing.T) {
 	dir := repo(t)
 	report := doctorReport(t, dir, []string{"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin})

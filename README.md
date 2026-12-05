@@ -28,9 +28,9 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.9.0
-node scripts/release.mjs --version 1.9.0 --verify dist/1.9.0
-node scripts/install.mjs --from dist/1.9.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.10.0
+node scripts/release.mjs --version 1.10.0 --verify dist/1.10.0
+node scripts/install.mjs --from dist/1.10.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without
@@ -117,11 +117,27 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
+| `events` | Stream task events as NDJSON with `--json`, resuming from `--since`; `--follow` keeps streaming. |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
 
 All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2
 invalid input, 3 merge conflict, 4 failed merge checks.
+
+## Task events
+
+`antakarsa events --json` prints one object per line, in ascending `id`:
+
+```json
+{"id":7,"task_id":"t_abc","seq":3,"at":"2026-12-05T10:00:00.123456789Z","kind":"lifecycle","message":"finished status=completed outcome=clean_exit"}
+```
+
+It reads the same `.ak/` database as the other commands, so no server is
+involved. `--task-id` narrows the stream, `--since <id>` resumes after the last
+record a reader saw, and `--follow` keeps streaming until interrupted. A repo
+with no database yet prints nothing. The `lifecycle` kind marks creation, agent
+start, merge, kill and the terminal `finished status=… outcome=…`, so a host can
+wait on that event instead of polling `get_status`.
 
 ## Checks
 

@@ -114,7 +114,7 @@ function generate() {
     throw new Error('schemas/contract.json must contain a string contract_version');
   }
 
-  const nonToolSchemas = new Set(['common.json', 'contract.json', 'doctor.json', 'version.json']);
+  const nonToolSchemas = new Set(['common.json', 'contract.json', 'doctor.json', 'event.json', 'version.json']);
   const tools = readdirSync(schemasDir)
     .filter((file) => file.endsWith('.json') && !nonToolSchemas.has(file))
     .sort()

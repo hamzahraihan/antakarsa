@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/event.json",
+  "title": "event",
+  "description": "One task event as printed by `antakarsa events --json`: a single JSON object per line, in ascending id order. Not an MCP tool.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "$defs": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "task_id", "seq", "at", "kind", "message"],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "The stream-wide cursor. Pass it as --since to resume after this event."
+        },
+        "task_id": { "type": "string" },
+        "seq": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "The event's position within its own task."
+        },
+        "at": {
+          "type": "string",
+          "description": "When the event was recorded, in RFC 3339 with a nanosecond fraction, UTC."
+        },
+        "kind": {
+          "type": "string",
+          "description": "The event category, such as lifecycle, stdout or stderr."
+        },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}
