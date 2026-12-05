@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import {
   parseEventLine,
   startEventStream,
 } from "../src/events.ts";
-import type { TaskEvent } from "../src/events.ts";
+import type { EventStream, TaskEvent } from "../src/events.ts";
 
 function event(overrides: Partial<TaskEvent> = {}): TaskEvent {
   return {
@@ -122,6 +123,87 @@ test("startEventStream reads records from the child and resolves done", async ()
     assert.equal(malformed.length, 1);
     assert.match(malformed[0] ?? "", /did not write/);
     assert.equal(indicatorFor(events[1] as TaskEvent)?.level, "info");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// runBinary runs a command and fails the test with its output on a non-zero
+// exit. It is used for git and for the real antakarsa binary in CI.
+function runBinary(command: string, args: string[], cwd: string): string {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ANTAKARSA_MAX_CONCURRENT: "2", GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  assert.equal(result.status, 0, `${command} ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout;
+}
+
+// startEventStream must parse what the Go command actually prints, not only
+// the fake emitter above. This runs against the real binary when ANTAKARSA_BIN
+// points at one, which CI does; otherwise it skips.
+test("startEventStream parses records from the real binary", async (t) => {
+  const binary = process.env["ANTAKARSA_BIN"];
+  if (binary === undefined || binary === "") {
+    t.skip("ANTAKARSA_BIN is not set");
+    return;
+  }
+  if (spawnSync("git", ["--version"]).status !== 0) {
+    t.skip("git is not available");
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-events-real-"));
+  try {
+    writeFileSync(join(dir, "README.md"), "# repo\n");
+    runBinary("git", ["init", "-q", "-b", "main"], dir);
+    runBinary("git", ["add", "README.md"], dir);
+    runBinary(
+      "git",
+      ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"],
+      dir,
+    );
+
+    const created = JSON.parse(
+      runBinary(binary, ["create-task", "--repo", dir, "--name", "streamed", "--prompt", "work", "--json"], dir),
+    ) as { task_id?: string };
+    const taskId = created.task_id;
+    assert.ok(taskId !== undefined && taskId !== "", "create-task returned no task_id");
+    runBinary(binary, ["wait", "--repo", dir, "--task-ids", taskId, "--timeout", "60", "--json"], dir);
+
+    const seen: TaskEvent[] = [];
+    let stream: EventStream | undefined;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        stream?.stop();
+        reject(new Error("no terminal event within 30s"));
+      }, 30_000);
+      stream = startEventStream({
+        binary,
+        repoRoot: dir,
+        onEvent: (record) => {
+          seen.push(record);
+          if (record.message.startsWith("finished status=")) {
+            clearTimeout(timer);
+            stream?.stop();
+            resolve();
+          }
+        },
+      });
+    });
+    await stream?.done;
+
+    assert.ok(seen.length >= 2, `only ${seen.length} events`);
+    const ids = seen.map((record) => record.id);
+    assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+    for (const record of seen) {
+      assert.equal(record.task_id, taskId);
+    }
+    const last = seen[seen.length - 1] as TaskEvent;
+    assert.equal(last.kind, "lifecycle");
+    assert.equal(last.message, "finished status=completed outcome=clean_exit");
+    assert.equal(indicatorFor(last)?.level, "info");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
