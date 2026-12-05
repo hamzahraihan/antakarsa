@@ -27,3 +27,17 @@ including completion rules and how to add an agent with a data file, are in
 Until a row is proven, skills must use `launch`. `attach` is never sandboxed:
 Antakarsa starts no process and cannot confine the host session. If a user asks
 for a sandbox, use `launch`.
+
+## Indicators from the event stream
+
+`packages/opencode-plugin` exports `startEventStream`, `parseEventLine` and
+`indicatorFor` from `src/events.ts`. They follow `antakarsa events --json
+--follow` and turn lifecycle records into host-neutral `Indicator` values: a
+finished task, a merge, a kill. A binding decides how to render one; the shim
+picks no toast, status line or sidebar entry.
+
+Nothing renders an indicator yet, because no host binding is verified. A host
+binding calls `startEventStream` from its own lifecycle hook and calls `stop()`
+when the session ends; the shim deliberately does not start a child without a
+cleanup path. Until then the stream is a library with tests, not a feature of
+any host.
