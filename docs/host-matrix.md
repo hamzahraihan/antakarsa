@@ -30,8 +30,9 @@ for a sandbox, use `launch`.
 
 ## Indicators from the event stream
 
-`packages/opencode-plugin` exports `startEventStream`, `parseEventLine` and
-`indicatorFor` from `src/events.ts`. They follow `antakarsa events --json
+`packages/opencode-plugin` and `packages/pi-plugin` each export
+`startEventStream`, `parseEventLine` and `indicatorFor` from their own
+`src/events.ts`. They follow `antakarsa events --json
 --follow` and turn lifecycle records into host-neutral `Indicator` values: a
 finished task, a merge, a kill. A binding decides how to render one; the shim
 picks no toast, status line or sidebar entry.

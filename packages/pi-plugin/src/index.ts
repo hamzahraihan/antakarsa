@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { mapWorktreePath } from "./binding.ts";
 import { checkContractVersion } from "./version.ts";
 
+export * from "./events.ts";
+
 export interface McpServerConfig {
   readonly command: string;
   readonly args: readonly string[];
