@@ -323,6 +323,96 @@ func TestSuperviseRunsFakeAgentAndCommitsOutside(t *testing.T) {
 	}
 }
 
+func TestSuperviseRecordsTheTerminalLifecycleEvent(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "terminal-event", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	assertTerminalEvent(t, st, res.TaskID, "finished status=completed outcome=clean_exit")
+}
+
+func TestSuperviseRecordsATerminalEventForAFailedRun(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Events:  []agent.Event{{Type: "error", Message: "model refused"}},
+		SleepMS: 15000,
+	}}
+	svc := New(dir, st, git.New(dir), &settlingAgent{Fake: fake, failure: "error"}, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "terminal-event-failed", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	assertTerminalEvent(t, st, res.TaskID, "finished status=failed outcome=nonzero_exit")
+}
+
+// assertTerminalEvent checks a task's stream ends with exactly one lifecycle
+// event carrying want, and that the event has a cursor id.
+func assertTerminalEvent(t *testing.T, st *store.Store, taskID, want string) {
+	t.Helper()
+	events, err := st.Events(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 {
+		t.Fatal("no events recorded")
+	}
+	last := events[len(events)-1]
+	if last.Kind != "lifecycle" || last.Message != want {
+		t.Fatalf("last event = %q %q, want lifecycle %q", last.Kind, last.Message, want)
+	}
+	if last.ID == 0 {
+		t.Fatal("terminal event has no cursor id")
+	}
+	terminals := 0
+	for _, e := range events {
+		if strings.HasPrefix(e.Message, "finished status=") {
+			terminals++
+		}
+	}
+	if terminals != 1 {
+		t.Fatalf("%d terminal events, want exactly one", terminals)
+	}
+}
+
+func TestKillRecordsExactlyOneKilledEvent(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "killed-task", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if _, err := svc.Kill(context.Background(), contract.KillTaskArgs{TaskID: res.TaskID, Confirm: true, Force: true}); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	events, err := st.Events(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	killed := 0
+	for _, e := range events {
+		if e.Kind == "lifecycle" && e.Message == "killed" {
+			killed++
+		}
+	}
+	if killed != 1 {
+		t.Fatalf("%d killed events, want exactly one", killed)
+	}
+	if last := events[len(events)-1]; last.Message != "killed" {
+		t.Fatalf("last event = %q, want killed", last.Message)
+	}
+}
+
 func TestSuperviseSettlesOnTerminalEventBeforeExit(t *testing.T) {
 	dir, st := newTestRepo(t)
 	fake := &agent.Fake{Script: agent.Script{

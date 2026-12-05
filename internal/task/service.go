@@ -193,12 +193,16 @@ func (s *Service) allocate(ctx context.Context, root, slug string) (path, branch
 	return "", "", contract.Wrap(contract.ErrInvalidInput, "no free worktree name for %q", slug)
 }
 
+// finish records the terminal state and the lifecycle event a stream reader
+// waits for, in one transaction, so the event exists whenever the status does.
 func (s *Service) finish(id string, status contract.TaskStatus, outcome contract.Outcome, exit *int, msg string) {
 	var errMsg *string
 	if msg != "" {
 		errMsg = &msg
 	}
-	_ = s.store.FinishIfRunning(context.Background(), id, string(status), string(outcome), exit, errMsg)
+	_, _ = s.store.FinishIfRunningWithEvent(context.Background(), id,
+		string(status), string(outcome), exit, errMsg,
+		"lifecycle", fmt.Sprintf("finished status=%s outcome=%s", status, outcome))
 }
 
 func validStatus(status string) bool {

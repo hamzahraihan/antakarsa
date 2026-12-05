@@ -198,18 +198,53 @@ func (s *Store) SetStatus(ctx context.Context, id, status, outcome string, exitC
 
 // FinishIfRunning records a final status only while the task is still running,
 // so a kill that already happened is never overwritten by the supervisor's exit
-// handler.
-func (s *Store) FinishIfRunning(ctx context.Context, id, status, outcome string, exitCode *int, errMsg *string) error {
+// handler. It reports whether the row moved.
+func (s *Store) FinishIfRunning(ctx context.Context, id, status, outcome string, exitCode *int, errMsg *string) (bool, error) {
+	return s.FinishIfRunningWithEvent(ctx, id, status, outcome, exitCode, errMsg, "", "")
+}
+
+// FinishIfRunningWithEvent does what FinishIfRunning does and appends the
+// terminal lifecycle event in the same transaction. A reader that sees the
+// terminal status is therefore guaranteed to see the event, with no window
+// where a wait returns and a caller can remove the database before the event
+// is written. An empty kind skips the event.
+func (s *Store) FinishIfRunningWithEvent(ctx context.Context, id, status, outcome string, exitCode *int, errMsg *string, kind, message string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("finish task %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE tasks
 		SET status = ?, outcome = ?, exit_code = ?, error = ?, updated_at = ?, finished_at = ?
 		WHERE id = ? AND status = 'running'`,
 		status, outcome, nullableInt(exitCode), nullableString(errMsg), formatTime(now), formatTime(now), id)
 	if err != nil {
-		return fmt.Errorf("finish task %s: %w", id, err)
+		return false, fmt.Errorf("finish task %s: %w", id, err)
 	}
-	return nil
+	changed, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("finish task %s: %w", id, err)
+	}
+	if changed == 0 {
+		return false, tx.Commit()
+	}
+
+	if kind != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO task_events (task_id, seq, at, kind, message)
+			SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
+			FROM task_events WHERE task_id = ?`,
+			id, formatTime(now), kind, message, id); err != nil {
+			return false, fmt.Errorf("append terminal event for %s: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("finish task %s: %w", id, err)
+	}
+	return true, nil
 }
 
 // MarkStatus changes only the status column, leaving outcome and exit code for

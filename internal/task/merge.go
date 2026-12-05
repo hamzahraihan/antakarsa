@@ -71,6 +71,7 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		return contract.MergeTaskResult{}, err
 	}
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusMerged), t.Outcome, t.ExitCode, t.Error)
+	_ = s.store.AppendEvent(ctx, t.ID, "lifecycle", fmt.Sprintf("merged into %s", t.BaseBranch))
 	var warning *string
 	if result.Warning != nil {
 		msg := mergeWarning(t.BaseBranch, result.Warning)
@@ -115,11 +116,14 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 		Removed:      false,
 	}
 
+	recorded := false
 	if t.Status == string(contract.StatusRunning) && t.PID != nil {
 		if err := terminatePID(*t.PID); err != nil {
 			return contract.KillTaskResult{}, err
 		}
 		_ = s.store.MarkStatus(ctx, t.ID, string(contract.StatusKilled))
+		_ = s.store.AppendEvent(ctx, t.ID, "lifecycle", "killed")
+		recorded = true
 	}
 
 	clean := true
@@ -161,6 +165,9 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 	result.Removed = true
 	result.Status = contract.StatusKilled
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusKilled), string(contract.OutcomeKilled), nil, nil)
+	if !recorded {
+		_ = s.store.AppendEvent(ctx, t.ID, "lifecycle", "killed")
+	}
 	return result, nil
 }
 

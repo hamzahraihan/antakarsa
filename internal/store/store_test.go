@@ -297,6 +297,66 @@ func TestEventsAreOrdered(t *testing.T) {
 	}
 }
 
+func TestEventsAfterResumesFromACursor(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	for _, id := range []string{"t_a", "t_b"} {
+		if err := s.Create(ctx, sampleTask(id)); err != nil {
+			t.Fatalf("Create %s: %v", id, err)
+		}
+	}
+	for _, e := range []struct{ task, kind, msg string }{
+		{"t_a", "lifecycle", "created a"},
+		{"t_b", "lifecycle", "created b"},
+		{"t_a", "stdout", "one"},
+		{"t_b", "stdout", "two"},
+	} {
+		if err := s.AppendEvent(ctx, e.task, e.kind, e.msg); err != nil {
+			t.Fatalf("AppendEvent %q: %v", e.msg, err)
+		}
+	}
+
+	all, err := s.EventsAfter(ctx, 0, "", 0)
+	if err != nil {
+		t.Fatalf("EventsAfter: %v", err)
+	}
+	if len(all) != 4 {
+		t.Fatalf("EventsAfter = %d events, want 4", len(all))
+	}
+	for i, e := range all {
+		if e.ID <= 0 {
+			t.Errorf("event %d ID = %d, want positive", i, e.ID)
+		}
+		if i > 0 && e.ID <= all[i-1].ID {
+			t.Errorf("event %d ID = %d, want greater than %d", i, e.ID, all[i-1].ID)
+		}
+	}
+
+	onlyA, err := s.EventsAfter(ctx, 0, "t_a", 0)
+	if err != nil {
+		t.Fatalf("EventsAfter task: %v", err)
+	}
+	if len(onlyA) != 2 || onlyA[0].Message != "created a" || onlyA[1].Message != "one" {
+		t.Fatalf("task filter = %+v, want only t_a's two events in order", onlyA)
+	}
+
+	rest, err := s.EventsAfter(ctx, all[1].ID, "", 0)
+	if err != nil {
+		t.Fatalf("EventsAfter cursor: %v", err)
+	}
+	if len(rest) != 2 || rest[0].ID <= all[1].ID {
+		t.Fatalf("cursor = %+v, want the two events after id %d", rest, all[1].ID)
+	}
+
+	page, err := s.EventsAfter(ctx, 0, "", 1)
+	if err != nil {
+		t.Fatalf("EventsAfter limit: %v", err)
+	}
+	if len(page) != 1 || page[0].ID != all[0].ID {
+		t.Fatalf("limit = %+v, want the first event only", page)
+	}
+}
+
 func TestConcurrentEventAppendsGetUniqueSeq(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
