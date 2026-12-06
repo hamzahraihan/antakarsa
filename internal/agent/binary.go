@@ -45,7 +45,7 @@ func LookupBinary(name string) (string, error) {
 		path = found
 		source = "PATH"
 	}
-	if err := checkLaunchable(runtime.GOOS, path); err != nil {
+	if err := checkLaunchable(runtime.GOOS, name, path); err != nil {
 		return "", fmt.Errorf("agent %s (%s): %w", name, source, err)
 	}
 	return path, nil
@@ -58,7 +58,7 @@ func resolveAgentBinary(name, explicit string) (string, error) {
 	if explicit == "" {
 		return LookupBinary(name)
 	}
-	if err := checkLaunchable(runtime.GOOS, explicit); err != nil {
+	if err := checkLaunchable(runtime.GOOS, name, explicit); err != nil {
 		return "", fmt.Errorf("agent %s: %w", name, err)
 	}
 	return explicit, nil
@@ -78,7 +78,7 @@ func resolveAgentBinary(name, explicit string) (string, error) {
 // doing so would put the prompt through a shell. It refuses instead and names
 // the ways out. The check runs whenever a path is resolved, so the failure
 // arrives before a worktree is created rather than as an opaque exit code.
-func checkLaunchable(goos, path string) error {
+func checkLaunchable(goos, name, path string) error {
 	if goos != "windows" {
 		return nil
 	}
@@ -92,8 +92,8 @@ func checkLaunchable(goos, path string) error {
 	}
 	return fmt.Errorf(
 		"resolved to the batch shim %q, which Windows cannot start with arguments because its path contains a space; "+
-			"point the agent at the native executable, install it under a path without spaces, or run inside WSL2",
-		path,
+			"set %s to the native executable, install it under a path without spaces, or run inside WSL2",
+		path, EnvBinaryOverride(name),
 	)
 }
 

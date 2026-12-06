@@ -16,7 +16,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. Nothing has been run against a real v2 host yet. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task has run against real `opencode v2.4.3` and worked end to end, but `attach` and headless plugin loading are still untested. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Worked example in the roadmap; needs Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |

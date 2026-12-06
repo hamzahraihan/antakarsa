@@ -26,13 +26,13 @@ func TestCheckLaunchable(t *testing.T) {
 		{"linux", "/usr/local/bin/opencode", false},
 	}
 	for _, tc := range tests {
-		err := checkLaunchable(tc.goos, tc.path)
+		err := checkLaunchable(tc.goos, "opencode", tc.path)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("checkLaunchable(%q, %q) = nil, want a refusal", tc.goos, tc.path)
 				continue
 			}
-			for _, want := range []string{"batch shim", "WSL2"} {
+			for _, want := range []string{"batch shim", "WSL2", "ANTAKARSA_AGENT_BIN_OPENCODE"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("checkLaunchable(%q, %q) = %q, want it to mention %q", tc.goos, tc.path, err, want)
 				}

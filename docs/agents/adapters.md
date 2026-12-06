@@ -106,8 +106,8 @@ every real task failed with exit 1.
 
 Antakarsa refuses such a path when it resolves it, before a worktree is created.
 The error reaches the task as its `reason` with `outcome=crashed`, naming the
-ways out: point the agent at the native executable, install it under a path
-without spaces, or run inside WSL2. It never builds a shell command line to work
+variable that points the adapter at the native executable (below), an install
+path without spaces, and WSL2. It never builds a shell command line to work
 around the shim, because that would put the prompt through a shell. `doctor`
 resolves each agent the same way a task does, so a refused shim is reported as
 not found instead of as an agent that would fail every task.
@@ -219,7 +219,19 @@ special cases.
 Automated tests never call a real agent. The adapter flags, output parsers,
 generic definitions and the supervision path are covered by tests using the
 fake agent, whose scripted events are fed through each adapter's parser and
-through a definition that completes on an event. The three-child demo in
+through a definition that completes on an event.
+
+One run against a real agent has been recorded: `opencode v2.4.3` on native
+Windows, launched through the built-in adapter with
+`ANTAKARSA_AGENT_BIN_OPENCODE` naming the native executable. It created a file
+inside the worktree with a `write` tool call, exited 0, was committed from
+outside, and merged after a clean conflict check. The `--format json` record
+shape the adapter parses (`type`, `sessionID`, `part.text`, `part.tool`,
+`part.state`) was confirmed against that run. See the issue #5 comment for the
+transcript.
+
+What that run does not cover: no sandbox or write confinement (the Direct
+runner only), no `attach`, and no host plugin loaded headlessly — so
+`docs/host-matrix.md` keeps OpenCode v2 unverified. The three-child demo in
 `ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent) is the
-phase exit step, not an automated test; it has not been recorded yet, so
-`docs/host-matrix.md` stays unverified until it is run on a real host.
+phase exit step and has not been recorded.
