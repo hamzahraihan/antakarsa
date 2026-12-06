@@ -1,9 +1,9 @@
 ---
 name: antakarsa-opencode
-description: Use for Antakarsa worktrees and tasks from OpenCode v1. Call the Antakarsa MCP tools instead of creating branches or worktrees by hand.
+description: Use for Antakarsa worktrees and tasks from OpenCode v2. Call the Antakarsa MCP tools instead of creating branches or worktrees by hand.
 ---
 
-# Antakarsa (OpenCode v1)
+# Antakarsa (OpenCode v2)
 
 Antakarsa owns the workspace, not the work. It creates one git worktree and branch
 per task, supervises the agent working there, and merges the result back with
@@ -12,10 +12,10 @@ themselves.
 
 ## Version support
 
-Only OpenCode v1 is supported. The shim checks the host's major version at
-startup. On v2 it refuses with a message naming the detected version and asking
-for v1. There is no v2 code path, feature flag or compatibility branch; core code
-never branches on the OpenCode version.
+Only OpenCode v2 is supported. The shim checks the host's major version at
+startup. On any other major it refuses with a message naming the detected
+version and saying v2 is required. There is no v1 code path, feature flag or
+compatibility branch; core code never branches on the OpenCode version.
 
 ## Setup
 

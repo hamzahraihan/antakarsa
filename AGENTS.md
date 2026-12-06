@@ -15,7 +15,7 @@ A user tells their agent something like "use antakarsa, ulw add auth". The agent
 ```
 cmd/antakarsa/        entry point only: the CLI and the `antakarsa mcp` stdio MCP server
 internal/             all logic, as Go packages: git, worktree, task, store, agent, runner, mcp, contract
-packages/             TypeScript shims and host bindings: opencode-plugin (OpenCode v1 only), pi-plugin
+packages/             TypeScript shims and host bindings: opencode-v2-plugin (OpenCode v2 only), pi-plugin
 claude-plugin/        markdown + JSON config (skills, MCP registration, hooks), no code
 skills/               SKILL.md files that teach host agents when and how to call our tools
 agents/               data files: generic agent definitions and sandbox profiles (see "Agents as data and sandbox profiles")
@@ -81,23 +81,22 @@ Candidate mechanisms. **Everything below is unverified until a test or a documen
 | Host | `attach` candidate | `launch` | Open questions |
 |---|---|---|---|
 | Claude Code | Native `EnterWorktree` tool moves cwd, write access and project config; possibly limited to worktrees under `.claude/worktrees/`. Worktree-creation hooks may let Antakarsa create the tree. | `claude -p` (headless) | Can it enter a worktree Antakarsa created? Do subagents inherit it? |
-| OpenCode v1 | No native cwd switch known. A plugin maps tool paths into the worktree and blocks main-tree writes. | `opencode run` | Internal directory context (for example session diffs) may keep showing the original directory. Do OmO background agents inherit the mapping? |
+| OpenCode v2 | The server-plugin API has no path-mapping hook; confinement must come from `session.update` permission rules, config `permissions`, or a worktree backend. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can a plugin confine writes to the worktree, and do child sessions inherit it? Does the TUI plugin load under headless `run`? |
 | Codex | Interactive `/cd` exists as a user command in recent versions, so the agent cannot call it. Default to `launch`. | `codex exec` with `--cd` | Does workspace-write keep `.git` read-only inside a linked worktree, and what does that do to Antakarsa's own commit step? |
 | omo (native) | None known. Default to `launch`. | `omo -p --mode json`, prompt on stdin (reported by third-party tooling, unverified) | Does it wait for its background agents and todos before exiting? Does it load our MCP server from `.omo/mcp.json` or `~/.omo/agent/mcp.json`, and can its subagents call it? Does `ulw` in the user's message to a host session also trigger ultrawork in the host? |
 | oh-my-pi (omp) | `/move` and `/wt` slash commands exist; unknown whether the agent can invoke them. Default to `launch`. | `omp -p` | Does omp load our MCP server natively, or only through `pi-plugin`? |
 | Pi | None known. | headless mode | |
 | Others | None. | their headless mode, if any, or the `generic` adapter | |
 
-## OpenCode v1 and v2
+## OpenCode v2
 
-OpenCode v1 and v2 have distinct plugin setups. Only v1 is supported now; v2 is an upcoming task.
+OpenCode v2 is the only supported version. The v1 plugin and adapter were removed with the plan change, so there is exactly one plugin package (`packages/opencode-v2-plugin`) and one adapter file (`internal/agent/opencode.go`).
 
-- **Only OpenCode v1 is in scope.** Write and test the plugin and the adapter against the v1 plugin API and v1 headless CLI only.
-- **Do not build v2 support as a side effect.** No v2 code paths, feature flags or compatibility branches inside `opencode-plugin` or the OpenCode adapter.
-- **When v2 support is taken on, it is its own task** with its own package (for example `packages/opencode-v2-plugin`) and its own adapter file, so v1 keeps working unchanged.
-- **Detect the version and fail clearly.** The OpenCode adapter's `detect` reports the installed OpenCode version. The plugin checks the host's major version at startup. If it is not v1, refuse with a message that says OpenCode v2 is not supported yet, names the detected version and says to use v1. `antakarsa doctor` shows the same information.
-- Core code must not branch on the OpenCode version. Cover the check with a test for v1 (accepted) and v2 (refused).
-- Docs and skills must say "OpenCode v1" wherever they mention OpenCode support.
+- **Only OpenCode v2 is in scope.** Write and test the plugin and the adapter against the v2 plugin API and the v2 headless CLI only.
+- **Do not build v1 support as a side effect.** No v1 code paths, feature flags or compatibility branches inside `opencode-v2-plugin` or the OpenCode adapter.
+- **Detect the version and fail clearly.** The adapter's `detect` reports the installed OpenCode version. The plugin checks the host's major version at startup. If it is not v2, refuse with a message that names the detected version and says v2 is required. `antakarsa doctor` shows the same information.
+- Core code must not branch on the OpenCode version. Cover the check with a test for v2 (accepted) and any other major (refused).
+- Docs and skills must say "OpenCode v2" wherever they mention OpenCode support.
 
 ## Orchestrator plugins and built-in orchestration
 
@@ -130,7 +129,7 @@ As a child (`launch` mode):
 - There is no TUI and no natural-language parsing. The host agent interprets the user's request and calls our tools with structured arguments.
 - MCP tools: `create_task`, `list_tasks`, `get_status`, `wait`, `get_diff`, `check_conflicts`, `merge_task`, `kill_task`. Task logs are MCP resources.
 - **Tool calls never block on agent work.** `create_task` returns a task ID immediately, in both modes. `wait` takes a timeout and returns when any listed task finishes or the timeout is reached.
-- Agents are integrated through the abstract `Agent` interface (`detect`, `build_command`, `parse_event`, `resume`, `sandbox_profile`). Core code only sees our own `AgentEvent` type, never agent-specific output. Each built-in agent (Claude Code, Codex, OpenCode v1, native omo, oh-my-pi/Pi, Gemini CLI, Copilot CLI) is one file, driven in its headless mode, and any other agent uses the `generic` adapter. Agent flags change between releases, so keep all flag knowledge inside the adapter or its data file and cover it with a test.
+- Agents are integrated through the abstract `Agent` interface (`detect`, `build_command`, `parse_event`, `resume`, `sandbox_profile`). Core code only sees our own `AgentEvent` type, never agent-specific output. Each built-in agent (Claude Code, Codex, OpenCode v2, native omo, oh-my-pi/Pi, Gemini CLI, Copilot CLI) is one file, driven in its headless mode, and any other agent uses the `generic` adapter. Agent flags change between releases, so keep all flag knowledge inside the adapter or its data file and cover it with a test.
 - A `Runner` interface decides how the agent process starts: `Direct`, or `Agentbox` (wraps the command in an agentbox sandbox confined to the task's worktree and the agent's sandbox profile). Core code must not assume which runner is in use. `attach` mode has no runner.
 - State is persisted in SQLite. The database is the source of truth for tasks, mode, PIDs, session IDs and status (`attached` is a status). Do not keep task state only in memory.
 - Git operations go through the `git` module, which shells out to the `git` binary with argv arrays. Nowhere else may run git.
@@ -142,7 +141,7 @@ As a child (`launch` mode):
 - `schemas/` is the single source of truth for MCP tool arguments and `--json` output. The Go side validates against it; TypeScript types are generated from it (`npm run gen-types`). Never hand-write a type that duplicates a schema.
 - **A change to a tool, argument or output must update, in the same change:** `schemas/`, `docs/mcp-tools.md`, the tables at the bottom of each `skills/*/SKILL.md`, and the contract version. This includes `mode`, the `attached` status and the `agent_plugins` value.
 - The binary and every package share one release version. `antakarsa --version --json` also reports the contract version. Shims declare the contract versions they support, check at startup, and fail with a clear message on a mismatch.
-- A shim may only: locate the binary, register the MCP server (command `antakarsa`, argument `mcp`), check versions (the contract version and, for host plugins, the host agent's supported version, such as OpenCode v1), apply a host binding, and pass data through. If you are about to add decision-making or result interpretation to a shim, put it in the core instead.
+- A shim may only: locate the binary, register the MCP server (command `antakarsa`, argument `mcp`), check versions (the contract version and, for host plugins, the host agent's supported version, such as OpenCode v2), apply a host binding, and pass data through. If you are about to add decision-making or result interpretation to a shim, put it in the core instead.
 - Binary lookup order: `ANTAKARSA_BIN`, then the bundled platform package, then `PATH`. `antakarsa doctor` prints the chosen binary, versions, git version, and detected agents with their versions and which modes each supports.
 - Supported setups for now: Linux, macOS, or everything inside WSL2 (agent, plugin, binary and repo in the same environment). Detect cross-boundary setups, such as Windows Node with a WSL repo, and refuse with a clear message.
 
@@ -197,7 +196,7 @@ As a child (`launch` mode):
 ## Working style
 
 - Make small, focused changes. One task, one branch, one concern.
-- If a task conflicts with these rules, stop and say so instead of working around them. Examples: OpenCode v2 support inside the v1 plugin, orchestrator-specific or agent-specific logic in the core, or claiming a host supports `attach` before it is verified.
+- If a task conflicts with these rules, stop and say so instead of working around them. Examples: OpenCode v1 support inside the v2 plugin, orchestrator-specific or agent-specific logic in the core, or claiming a host supports `attach` before it is verified.
 - Do not refactor unrelated code, rename public items, or add dependencies without stating the reason in the commit message.
 - Do not edit this file unless the task is to edit it.
 

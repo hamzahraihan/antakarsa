@@ -13,7 +13,7 @@ library dependency.
 dist/<version>/
   SHA256SUMS
   antakarsa-<version>-<goos>-<goarch>.tar.gz      one per target
-  antakarsa-opencode-plugin-<version>.tgz
+  antakarsa-opencode-v2-plugin-<version>.tgz
   antakarsa-pi-plugin-<version>.tgz
   bin/<goos>-<goarch>/antakarsa[.exe]             the cross-compiled binaries
 ```

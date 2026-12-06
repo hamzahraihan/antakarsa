@@ -16,7 +16,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v1 | unverified | unverified | Only v1 is in scope; v2 is not supported. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. Nothing has been run against a real v2 host yet. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Worked example in the roadmap; needs Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
@@ -30,7 +30,7 @@ for a sandbox, use `launch`.
 
 ## Indicators from the event stream
 
-`packages/opencode-plugin` and `packages/pi-plugin` each export
+`packages/opencode-v2-plugin` and `packages/pi-plugin` each export
 `startEventStream`, `parseEventLine` and `indicatorFor` from their own
 `src/events.ts`. They follow `antakarsa events --json
 --follow` and turn lifecycle records into host-neutral `Indicator` values: a

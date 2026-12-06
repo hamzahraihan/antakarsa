@@ -71,6 +71,29 @@ omo -p --mode json        # prompt on stdin, unchanged
   is not available.
 - **Sandbox profile:** draft (`~/.omo`, `~/.cache/omo`).
 
+### `opencode` (OpenCode v2)
+
+```
+opencode run --format json -- <prompt>
+```
+
+- **Completion rule:** process exit. `opencode run` executes the prompt against a
+  session and exits when the run is over; exit 0 is success and any other exit is
+  a failure. Completion never depends on parsing output.
+- **Events:** tolerant JSON parsing. v2 documents no record shape for
+  `--format json`, so the adapter reads the session id from `sessionID` or
+  `session_id`, the text from `part.text`, `text` or `message`, and keeps every
+  other line as `raw`. A format change therefore degrades the output, not the
+  task.
+- **Resume:** `--session <id>`.
+- **`agent_plugins=none`:** rejected; there is no verified way to start v2 without
+  its plugins.
+- **Sandbox profile:** draft (`~/.config/opencode/opencode.json` read-only;
+  `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode` and
+  `~/.cache/opencode` writable).
+- Only v2 is supported. The adapter's `detect` reports whatever version is
+  installed; the host plugin refuses any major other than 2.
+
 ## The generic adapter (no Go change)
 
 A third agent is added by dropping a JSON file into `agents/` at the repo root

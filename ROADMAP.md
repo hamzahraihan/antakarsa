@@ -120,7 +120,7 @@ Manual spikes, no Antakarsa code. Record the results in `docs/host-matrix.md`.
 ### Phase 5: Host bindings and indicators (M, optional)
 
 - `antakarsa events --json` event stream. TypeScript shims that turn it into host indicators (OpenCode toasts and sidebar, Pi-style status lines).
-- OpenCode v1 adapter and plugin. `attach` for hosts proven in Phase 0 only, documented as unsandboxed.
+- OpenCode v2 adapter and plugin. `attach` for hosts proven in Phase 0 only, documented as unsandboxed.
 
 ### Phase 6: Distribution and polish (M)
 
