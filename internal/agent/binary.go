@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -10,22 +11,57 @@ import (
 	"time"
 )
 
-// resolveAgentBinary returns the path to run for a built-in adapter. An
-// explicit path wins, otherwise the binary is looked up in PATH. Either way
-// the path must be launchable with arguments.
-func resolveAgentBinary(name, explicit string) (string, error) {
-	path := explicit
+// EnvBinaryOverride names the environment variable that points a built-in
+// adapter at a specific binary: ANTAKARSA_AGENT_BIN_OPENCODE for opencode,
+// ANTAKARSA_AGENT_BIN_CLAUDE for claude, and so on. It exists because a
+// binary found on PATH is not always the one to run, most often on Windows
+// where an npm install puts a batch shim there instead of the executable.
+func EnvBinaryOverride(name string) string {
+	sanitized := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		default:
+			return '_'
+		}
+	}, name)
+	return "ANTAKARSA_AGENT_BIN_" + sanitized
+}
+
+// LookupBinary finds the binary for an adapter by name: the environment
+// override first, then PATH. The result is checked to be launchable with
+// arguments, so a caller hears about an unusable shim now rather than as an
+// opaque exit code later.
+func LookupBinary(name string) (string, error) {
+	path := strings.TrimSpace(os.Getenv(EnvBinaryOverride(name)))
+	source := "the override"
 	if path == "" {
 		found, err := exec.LookPath(name)
 		if err != nil {
 			return "", fmt.Errorf("agent %s: %w", name, err)
 		}
 		path = found
+		source = "PATH"
 	}
 	if err := checkLaunchable(runtime.GOOS, path); err != nil {
-		return "", fmt.Errorf("agent %s: %w", name, err)
+		return "", fmt.Errorf("agent %s (%s): %w", name, source, err)
 	}
 	return path, nil
+}
+
+// resolveAgentBinary returns the path to run for a built-in adapter. An
+// explicit path wins, otherwise the binary is looked up. Either way the path
+// must be launchable with arguments.
+func resolveAgentBinary(name, explicit string) (string, error) {
+	if explicit == "" {
+		return LookupBinary(name)
+	}
+	if err := checkLaunchable(runtime.GOOS, explicit); err != nil {
+		return "", fmt.Errorf("agent %s: %w", name, err)
+	}
+	return explicit, nil
 }
 
 // checkLaunchable refuses a Windows batch shim that os/exec cannot start.

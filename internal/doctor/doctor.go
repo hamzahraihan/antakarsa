@@ -161,24 +161,22 @@ func isWSLPath(path string) bool {
 		strings.HasPrefix(lower, "/mnt/")
 }
 
+// defaultProber resolves an adapter's binary exactly the way a launch does, so
+// doctor and a task agree about what will run. A path Antakarsa refuses, such as
+// a Windows batch shim it cannot start with arguments, is reported as not found
+// instead of as a present agent that would fail every task.
 func defaultProber(ctx context.Context, name string) (string, bool) {
-	candidates := []string{name}
-	if runtime.GOOS == "windows" {
-		candidates = append(candidates, name+".cmd")
+	path, err := agent.LookupBinary(name)
+	if err != nil {
+		return "", false
 	}
-	for _, candidate := range candidates {
-		if _, err := exec.LookPath(candidate); err != nil {
-			continue
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		out, err := exec.CommandContext(probeCtx, candidate, "--version").Output()
-		cancel()
-		if err != nil {
-			return "", true
-		}
-		return strings.TrimSpace(string(out)), true
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, path, "--version").Output()
+	if err != nil {
+		return "", true
 	}
-	return "", false
+	return strings.TrimSpace(string(out)), true
 }
 
 // probeAgentbox reports the sandbox binary named by ANTAKARSA_AGENTBOX_BIN or

@@ -101,14 +101,34 @@ An npm global install puts a `.cmd` shim on `PATH` and no native executable, so
 starts that shim through `cmd.exe`, which re-parses the command line: when the
 path needs quoting and the command carries more than one argument, cmd splits the
 path at the first space and the agent never starts. A single argument such as
-`--version` survives, so detection and `doctor` report the agent as found while
-every real task fails with exit 1.
+`--version` survives, which is how the trap stayed hidden: the probe passed while
+every real task failed with exit 1.
 
 Antakarsa refuses such a path when it resolves it, before a worktree is created.
 The error reaches the task as its `reason` with `outcome=crashed`, naming the
 ways out: point the agent at the native executable, install it under a path
 without spaces, or run inside WSL2. It never builds a shell command line to work
-around the shim, because that would put the prompt through a shell.
+around the shim, because that would put the prompt through a shell. `doctor`
+resolves each agent the same way a task does, so a refused shim is reported as
+not found instead of as an agent that would fail every task.
+
+### Pointing an adapter at a specific binary
+
+A binary on `PATH` is not always the one to run — most often on Windows, where an
+npm install puts a shim there and the executable lives deeper in the tree. Set
+`ANTAKARSA_AGENT_BIN_<NAME>` to choose the path for a built-in adapter, with the
+adapter name uppercased and every character other than `A-Z`, `0-9` replaced by
+`_`:
+
+```bash
+ANTAKARSA_AGENT_BIN_OPENCODE='C:\Users\me\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe'
+ANTAKARSA_AGENT_BIN_OH_MY_PI=/opt/oh-my-pi/bin/omp
+```
+
+The override wins over `PATH` and is not limited to Windows; use it for a second
+install, a wrapper build or a store path. The chosen path is still checked for
+being launchable with arguments, so an override that points at an unrunnable
+shim is refused with the same message, naming the override as the source.
 
 ## The generic adapter (no Go change)
 

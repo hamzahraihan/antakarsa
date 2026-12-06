@@ -84,7 +84,10 @@ the scripted `fake` agent runs. Built-in adapters are `claude`, `omo` and
 (or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
 adapter it finds with its version and whether it accepts `agent_plugins=none`.
 A name that does not exist fails before a worktree is created, and the
-per-task `agent` wins over the server default.
+per-task `agent` wins over the server default. When `PATH` holds the wrong file
+for a built-in adapter — an npm shim on Windows, a second install — set
+`ANTAKARSA_AGENT_BIN_<NAME>` (for example `ANTAKARSA_AGENT_BIN_OPENCODE`) to the
+executable to run; see [docs/agents/adapters.md](docs/agents/adapters.md).
 
 Launching a real agent costs real tokens. A launched child also loads the user's
 normal plugins, so an orchestrator such as OmO works inside the worktree; its

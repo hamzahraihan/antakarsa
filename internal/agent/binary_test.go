@@ -83,3 +83,62 @@ func TestResolveAgentBinaryRefusesSpacedShimOnWindows(t *testing.T) {
 		t.Fatalf("error = %q, want the batch-shim refusal", err)
 	}
 }
+
+func TestEnvBinaryOverride(t *testing.T) {
+	cases := map[string]string{
+		"opencode": "ANTAKARSA_AGENT_BIN_OPENCODE",
+		"claude":   "ANTAKARSA_AGENT_BIN_CLAUDE",
+		"oh-my-pi": "ANTAKARSA_AGENT_BIN_OH_MY_PI",
+		"a.b":      "ANTAKARSA_AGENT_BIN_A_B",
+	}
+	for name, want := range cases {
+		if got := EnvBinaryOverride(name); got != want {
+			t.Errorf("EnvBinaryOverride(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestLookupBinaryPrefersTheOverride pins that an exported variable wins over
+// PATH, which is the only way to run a built-in adapter whose PATH entry is a
+// shim Antakarsa refuses.
+func TestLookupBinaryPrefersTheOverride(t *testing.T) {
+	want := `C:\tools\opencode.exe`
+	t.Setenv(EnvBinaryOverride("opencode"), want)
+	got, err := LookupBinary("opencode")
+	if err != nil {
+		t.Fatalf("LookupBinary: %v", err)
+	}
+	if got != want {
+		t.Fatalf("LookupBinary = %q, want the override %q", got, want)
+	}
+	if _, err := resolveAgentBinary("opencode", ""); err != nil {
+		t.Fatalf("resolveAgentBinary without an explicit path ignored the override: %v", err)
+	}
+}
+
+func TestLookupBinaryRefusesASpacedShimOverride(t *testing.T) {
+	t.Setenv(EnvBinaryOverride("opencode"), `C:\Users\Me Myself\npm\opencode.cmd`)
+	_, err := LookupBinary("opencode")
+	if runtime.GOOS != "windows" {
+		if err != nil {
+			t.Fatalf("a non-windows platform refused the override: %v", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatal("a spaced batch shim override was accepted on windows")
+	}
+	if !strings.Contains(err.Error(), "the override") {
+		t.Fatalf("error = %q, want it to name the override as the source", err)
+	}
+}
+
+// TestLookupBinaryMissingName reports a name that is nowhere as an agent error
+// rather than an empty path.
+func TestLookupBinaryMissingName(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(EnvBinaryOverride("no-such-agent"), "")
+	if _, err := LookupBinary("no-such-agent"); err == nil {
+		t.Fatal("LookupBinary accepted an agent that is not on PATH")
+	}
+}
