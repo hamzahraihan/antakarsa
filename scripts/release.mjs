@@ -199,7 +199,7 @@ function buildAndPackage(version, outDir) {
   }
 
   const npm = npmInvocation();
-  for (const pkg of ['packages/opencode-plugin', 'packages/pi-plugin']) {
+  for (const pkg of ['packages/opencode-v2-plugin', 'packages/pi-plugin']) {
     // The packages in this repo are private and unversioned in source; a
     // release ships a staged copy with the release version so npm can name
     // and pack it. Nothing tracked is modified.

@@ -55,9 +55,9 @@ jobs:
         run: git diff --exit-code -- packages/types/src/generated.ts
       - name: Root typecheck and test
         run: npm run typecheck && npm run lint && npm test
-      - name: Install and check opencode-plugin
+      - name: Install and check opencode-v2-plugin
         run: npm install --no-audit --no-fund && npm run typecheck && npm run lint && npm test
-        working-directory: packages/opencode-plugin
+        working-directory: packages/opencode-v2-plugin
       - name: Install and check pi-plugin
         run: npm install --no-audit --no-fund && npm run typecheck && npm run lint && npm test
         working-directory: packages/pi-plugin
@@ -67,7 +67,7 @@ jobs:
           CGO_ENABLED: '0'
       - name: Shim checks against real binary (opencode)
         run: npm test
-        working-directory: packages/opencode-plugin
+        working-directory: packages/opencode-v2-plugin
         env:
           ANTAKARSA_BIN: ${{ runner.temp }}/antakarsa
       - name: Shim checks against real binary (pi)
