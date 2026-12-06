@@ -6,7 +6,7 @@ work. The core is Go; host-agent plugins are added in later phases.
 
 This repository implements Phases 1 to 3: the core vertical slice, the stdio MCP
 server and host-facing skills, and real agent adapters driven by the Direct
-runner. The `claude` and native `omo` adapters are built in, and any other
+runner. The `claude`, native `omo` and `opencode` adapters are built in, and any other
 headless agent is added with a data file in `agents/`. Sandbox enforcement
 (`Agentbox`) and host bindings are later phases, so every launched agent runs
 unconfined and the merge gate is the safety boundary. See
@@ -79,8 +79,8 @@ always needs `--force`. Only `launch` mode can be sandboxed.
 
 The launched agent is chosen per task with `create_task`'s `agent` argument, or
 for every task with `--agent <name>` or `ANTAKARSA_AGENT`; without any of them,
-the scripted `fake` agent runs. Built-in adapters are `claude` and `omo`. Any
-other headless agent is added by dropping a JSON definition into `agents/`
+the scripted `fake` agent runs. Built-in adapters are `claude`, `omo` and
+`opencode`; any other headless agent is added by dropping a JSON definition into `agents/`
 (or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
 adapter it finds with its version and whether it accepts `agent_plugins=none`.
 A name that does not exist fails before a worktree is created, and the

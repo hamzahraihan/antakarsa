@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -207,6 +208,141 @@ func TestOmoResumeUnsupported(t *testing.T) {
 	}
 }
 
+func TestOpenCodeBuildCommandPinsFlagsAndPrompt(t *testing.T) {
+	bin := stubBinary(t)
+	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	work := t.TempDir()
+
+	cmd, err := NewOpenCode(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	want := []string{"run", "--format", "json", "--", prompt}
+	if cmd.Path != bin {
+		t.Errorf("Path = %q, want %q", cmd.Path, bin)
+	}
+	if len(cmd.Args) != len(want) {
+		t.Fatalf("Args = %v, want %v", cmd.Args, want)
+	}
+	for i := range want {
+		if cmd.Args[i] != want[i] {
+			t.Fatalf("Args[%d] = %q, want %q", i, cmd.Args[i], want[i])
+		}
+	}
+	if cmd.Dir != work {
+		t.Errorf("Dir = %q, want %q", cmd.Dir, work)
+	}
+	if cmd.Stdin != nil {
+		t.Error("opencode takes the prompt as an argument, not on stdin")
+	}
+}
+
+func TestOpenCodeBuildCommandHonoursOptionalSettings(t *testing.T) {
+	cmd, err := NewOpenCode(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt:    "p",
+		WorkDir:   t.TempDir(),
+		Model:     "anthropic/claude#high",
+		ExtraArgs: []string{"--agent", "build"},
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"--model anthropic/claude#high", "--agent build"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Args = %v, want %q", cmd.Args, want)
+		}
+	}
+	if strings.Contains(joined, "dangerously") {
+		t.Fatalf("default command carries a permission bypass: %v", cmd.Args)
+	}
+}
+
+func TestOpenCodeRejectsPluginsNone(t *testing.T) {
+	_, err := NewOpenCode(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot disable host plugins") {
+		t.Fatalf("error = %v, want the plugins-none rejection", err)
+	}
+	if err := ValidateRequest(NewOpenCode(stubBinary(t)), Request{AgentPlugins: "none"}); err == nil {
+		t.Fatal("ValidateRequest accepted agent_plugins=none for opencode")
+	}
+}
+
+func TestOpenCodeParseEvent(t *testing.T) {
+	o := NewOpenCode(stubBinary(t))
+
+	ev, ok := o.ParseEvent([]byte(`{"type":"text","session_id":"s-1","part":{"type":"text","text":"hi"}}`))
+	if !ok || ev.Type != "text" || ev.SessionID != "s-1" || ev.Message != "hi" {
+		t.Fatalf("part event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = o.ParseEvent([]byte(`{"type":"assistant","message":"done"}`))
+	if !ok || ev.Message != "done" {
+		t.Fatalf("message event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = o.ParseEvent([]byte(`plain output`))
+	if !ok || ev.Type != "raw" || ev.Message != "plain output" {
+		t.Fatalf("raw event = %+v ok=%v", ev, ok)
+	}
+
+	if _, ok := o.ParseEvent([]byte(" \r\n")); ok {
+		t.Error("blank line should be ignored")
+	}
+	if _, ok := o.ParseEvent(nil); ok {
+		t.Error("nil line should be ignored")
+	}
+}
+
+func TestOpenCodeResume(t *testing.T) {
+	args, ok := NewOpenCode(stubBinary(t)).Resume("sess-9")
+	if !ok || len(args) != 2 || args[0] != "--session" || args[1] != "sess-9" {
+		t.Fatalf("Resume = %v, %v", args, ok)
+	}
+	if _, ok := NewOpenCode(stubBinary(t)).Resume(""); ok {
+		t.Error("Resume accepted an empty session id")
+	}
+}
+
+func TestOpenCodeDetectMissingBinary(t *testing.T) {
+	t.Setenv("PATH", "")
+	info, err := NewOpenCode("").Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if info.Found {
+		t.Fatalf("missing opencode reported as found: %+v", info)
+	}
+	if !info.Launch || info.Attach {
+		t.Fatalf("modes = launch %v attach %v, want true/false", info.Launch, info.Attach)
+	}
+}
+
+func TestOpenCodeSandboxProfile(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home directory to expand ~")
+	}
+	p := NewOpenCode(stubBinary(t)).SandboxProfile()
+	if len(p.ReadOnlyPaths) != 1 || p.ReadOnlyPaths[0] != filepath.Join(home, ".config", "opencode", "opencode.json") {
+		t.Fatalf("read_only_paths = %v, want the global config file", p.ReadOnlyPaths)
+	}
+	want := []string{
+		filepath.Join(home, ".config", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+		filepath.Join(home, ".local", "state", "opencode"),
+		filepath.Join(home, ".cache", "opencode"),
+	}
+	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
+		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
+	}
+	if len(p.Env) != 0 || len(p.NetworkHosts) != 0 {
+		t.Fatalf("profile adds env or hosts: %v %v", p.Env, p.NetworkHosts)
+	}
+}
+
 func FuzzAdapterParseEvent(f *testing.F) {
 	generic, err := NewGeneric(Definition{
 		Name:   "fuzz",
@@ -217,7 +353,7 @@ func FuzzAdapterParseEvent(f *testing.F) {
 	if err != nil {
 		f.Fatalf("NewGeneric: %v", err)
 	}
-	adapters := []Agent{NewClaude("bin"), NewOmo("bin"), generic}
+	adapters := []Agent{NewClaude("bin"), NewOmo("bin"), NewOpenCode("bin"), generic}
 	for _, seed := range []string{`{"type":"result","result":"ok"}`, `{"type":""}`, `not json`, `{"message":{"content":"text"}}`, `{"type":"done","message":"m"}`} {
 		f.Add(seed)
 	}

@@ -47,8 +47,8 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 			}
 		}
 	}
-	if names := strings.Join(got, ","); names != "fake,claude,omo" {
-		t.Fatalf("adapters = %q, want fake,claude,omo", names)
+	if names := strings.Join(got, ","); names != "fake,claude,omo,opencode" {
+		t.Fatalf("adapters = %q, want fake,claude,omo,opencode", names)
 	}
 	if found != 1 {
 		t.Fatalf("want one detected agent, got %d", found)
@@ -72,11 +72,11 @@ func TestCollectListsDataFileAgent(t *testing.T) {
 	}
 
 	report := Collect(context.Background(), dir, fakeProber)
-	if len(report.Agents) != 4 {
-		t.Fatalf("adapters = %d, want 4: %+v", len(report.Agents), report.Agents)
+	if len(report.Agents) != 5 {
+		t.Fatalf("adapters = %d, want 5: %+v", len(report.Agents), report.Agents)
 	}
-	if report.Agents[3].Name != "testagent" {
-		t.Fatalf("data-file agent = %+v", report.Agents[3])
+	if report.Agents[4].Name != "testagent" {
+		t.Fatalf("data-file agent = %+v", report.Agents[4])
 	}
 	for _, a := range report.Agents {
 		if a.Launch != a.Found {
@@ -102,7 +102,7 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	if report.AgentsError == "" || !strings.Contains(report.AgentsError, "bad.json") {
 		t.Fatalf("agents error = %q, want it to name the file", report.AgentsError)
 	}
-	if len(report.Agents) != 3 {
+	if len(report.Agents) != 4 {
 		t.Fatalf("built-in adapters were lost: %+v", report.Agents)
 	}
 	if !strings.Contains(report.Text(), "agents_error=") {
