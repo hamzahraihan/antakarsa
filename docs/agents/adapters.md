@@ -94,6 +94,22 @@ opencode run --format json -- <prompt>
 - Only v2 is supported. The adapter's `detect` reports whatever version is
   installed; the host plugin refuses any major other than 2.
 
+## Batch shims on native Windows
+
+An npm global install puts a `.cmd` shim on `PATH` and no native executable, so
+`exec.LookPath` finds `C:\Users\<name>\AppData\Roaming\npm\<agent>.cmd`. Windows
+starts that shim through `cmd.exe`, which re-parses the command line: when the
+path needs quoting and the command carries more than one argument, cmd splits the
+path at the first space and the agent never starts. A single argument such as
+`--version` survives, so detection and `doctor` report the agent as found while
+every real task fails with exit 1.
+
+Antakarsa refuses such a path when it resolves it, before a worktree is created.
+The error reaches the task as its `reason` with `outcome=crashed`, naming the
+ways out: point the agent at the native executable, install it under a path
+without spaces, or run inside WSL2. It never builds a shell command line to work
+around the shim, because that would put the prompt through a shell.
+
 ## The generic adapter (no Go change)
 
 A third agent is added by dropping a JSON file into `agents/` at the repo root
