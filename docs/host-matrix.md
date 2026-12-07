@@ -31,8 +31,9 @@ for a sandbox, use `launch`.
 ## Phase 0 check results
 
 Observed on 2026-12-07 on native Windows 11 with WSL2 Ubuntu 24.04. These are
-partial results: the checks that need `omo`, `codex` or real model runs are
-still blocked (see the end of this section).
+partial results: the opencode checks are done, while the checks that need
+`claude`, `codex`, network probing or concurrency runs are still blocked (see
+the end of this section).
 
 | Tool | Windows | WSL2 |
 |---|---|---|
@@ -59,9 +60,10 @@ not been observed yet.
 fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget. The
 omo half (whether omo drops slow MCP servers) is not tested.
 
-**Still blocked:** checks 1, 2, 3, 5, 6 (omo half), 7 and the agent halves of
-checks 4 and 8 need `omo` (and `codex` for check 5) installed, plus real model
-runs. None of those agents are installed on this machine.
+**Still blocked:** check 3's network half (which hosts a model run needs) and
+check 7 (concurrency) need free quota and a sandbox run; check 5 needs
+`claude` and `codex`; the retry-loop question of check 4 (does a real agent
+loop on the blocked `git add`) is still unobserved with a clean exit code.
 
 ### opencode as the worked example
 
@@ -84,17 +86,23 @@ runs. None of those agents are installed on this machine.
   non-zero exit is not attributable to the git failure alone. Note that
   opencode records git snapshots internally (events carry `snapshot` hashes),
   which a read-only common git dir may affect.
-- **Check 6, host half.** Partial. `opencode mcp list` reports configured MCP
-  servers and their status without a model call. The Linux build of
-  `antakarsa mcp` (`antakarsa 0.1.0`, contract 1.10.0) runs in WSL2 and
-  opencode connects to it as a local MCP server. With an 8 s startup delay the
-  server showed `pending` after about 2 s rather than blocking the list, but at
-  0 s delay the status came back `pending` once and `connected` twice, so the
-  list status is racy and does not prove whether a headless run drops a slow
-  server. That needs a real run.
-- **Check 2, subagent part.** The antakarsa MCP server registering 8 tools in a
-  headless host is already recorded above; whether opencode subagents inherit
-  the server is not verified.
+- **Check 6, host half.** Observed. `opencode mcp list` reports configured MCP
+  servers and their status without a model call, but that status is racy (an
+  0 s server came back `pending` once and `connected` twice), so it proves
+  nothing on its own. The real test: a headless `opencode run` with only one
+  MCP server configured whose startup takes 12 s (`sleep 12` before
+  `exec antakarsa mcp`). opencode still connected to it and the model called
+  `slowant.list_tasks`, so opencode does not drop a slow MCP server in headless
+  mode. Separately, a headless run with the normal `antak` MCP server called
+  `tools.antak.list_tasks({})` and got `{"tasks":[]}` back, on a free model
+  (`opencode/deepseek-v4.1-flash-free`, reported cost 0).
+- **Check 2, subagent part.** Observed in a linked worktree. An `explorer`
+  subagent launched by the parent inherited the working directory (it reported
+  `CWD: /tmp/ak-p0sub/wt`, the worktree) and its writes landed there. It did
+  **not** inherit the parent's MCP tools: it reported `MCP list_tasks
+  available: no`, with two `search` calls returning no antakarsa server or
+  `list_tasks` tool. So subagents share the worktree, but Antakarsa's MCP
+  tools are not automatically reachable from them.
 - **Checks 3 and 7 (sandbox probe, concurrency).** Static half of check 3
   observed. `agentbox 0.1.0` in WSL2 reports bubblewrap 0.9.0 and Landlock
   ABI 1 enforced. With `--net off` and only the project directory writable:
