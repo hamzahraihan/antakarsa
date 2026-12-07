@@ -2,14 +2,18 @@
 
 Antakarsa gives every AI coding task its own git worktree and branch, and brings
 the result back safely. It does not care which agent or orchestrator does the
-work. The core is Go; host-agent plugins are added in later phases.
+work. The core is Go; host bindings are TypeScript shims under `packages/` and
+`claude-plugin/`.
 
-This repository implements Phases 1 to 3: the core vertical slice, the stdio MCP
-server and host-facing skills, and real agent adapters driven by the Direct
-runner. The `claude`, native `omo` and `opencode` adapters are built in, and any other
-headless agent is added with a data file in `agents/`. Sandbox enforcement
-(`Agentbox`) and host bindings are later phases, so every launched agent runs
-unconfined and the merge gate is the safety boundary. See
+The core, the stdio MCP server, the host skills and the real-agent adapters are
+implemented and tested, and every launched agent runs through the `Direct`
+runner. The `claude`, native `omo` and `opencode` adapters are built in, and any
+other headless agent is added with a data file in `agents/`. The `Agentbox`
+runner and sandbox profiles exist behind a frozen interface contract, but no
+release ships the agentbox binary, so nothing is sandboxed yet and the merge
+gate is the safety boundary. The OpenCode v2 host plugin lives in
+`packages/opencode-v2-plugin` and turns `antakarsa events` into toasts and a
+sidebar entry; `attach` is not enabled for any host. See
 [docs/agents/adapters.md](docs/agents/adapters.md).
 
 ## Build
@@ -159,4 +163,5 @@ The contract is documented in `docs/mcp-tools.md` and `docs/json-schema.md`;
 [docs/security.md](docs/security.md) for what is and is not confined,
 [docs/demo.md](docs/demo.md) for a recorded run of the workflow, and
 `ROADMAP.md` for the phase plan. Host support is in
-[docs/host-matrix.md](docs/host-matrix.md) and is still unverified.
+[docs/host-matrix.md](docs/host-matrix.md); it records only what has been
+observed, and `attach` is unverified everywhere so far.
