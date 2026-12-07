@@ -248,12 +248,14 @@ The package also ships a toast-only TUI part (`src/tui.ts`, the `./tui` export).
 It follows the same task event stream and shows a task's terminal state as an
 OpenCode toast, with `info` for a clean finish and `warning` for anything else.
 
-That part has been loaded by a real TUI: a hidden `opencode --standalone
---print-logs --log-level debug` in a throwaway repo logged `stage=setup
-plugin=antakarsa role=cli` with no error, and while it ran, `antakarsa events
---repo <dir> --json --follow` was a live child process — so the part's host and
-contract checks passed, the binary was found, and the stream started. What is
-still unverified is the rendering: no lifecycle event happened during the run,
-so nobody has seen a toast, and nobody has judged whether a toast or a sidebar
-entry is the right surface. No sidebar or slot indicator exists yet, and
-`attach` remains untested.
+That part has been loaded by a real TUI, and a toast has been rendered. A
+hidden `opencode --standalone --print-logs --log-level debug` in a throwaway
+repo logged `stage=setup plugin=antakarsa role=cli` with no error, with
+`antakarsa events --repo <dir> --json --follow` as a live child, so the host
+and contract checks passed, the binary was found and the stream started. A task
+created while that TUI ran produced a captured screen frame containing the
+`Antakarsa` toast with `t_cff9fc completed (clean_exit)`, so the whole chain
+event → `indicatorFor` → `ui.toast.show` → rendered toast is observed, not just
+unit-tested. Nobody has judged yet whether a toast or a sidebar entry is the
+right surface, no sidebar or slot indicator exists, and `attach` remains
+untested.

@@ -16,7 +16,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, passes its checks and follows the event stream; no toast has been observed. `attach` remains untested. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains untested. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Worked example in the roadmap; needs Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
@@ -40,8 +40,9 @@ picks no toast, status line or sidebar entry.
 The OpenCode v2 package now ships a TUI part that renders toasts: it calls
 `startEventStream` from `setup`, shows each `Indicator` with `ui.toast.show`,
 and stops the stream from the cleanup function it returns. A real TUI has
-loaded it and started the stream (see `docs/agents/adapters.md`), but no toast
-has been observed yet, so no host has demonstrably rendered an indicator. A
-binding still owns when the stream starts and stops; the shim deliberately does
-not start a child without a cleanup path, and the stream remains a library for
-any host without a part of its own.
+loaded it, started the stream and rendered a task toast (see
+`docs/agents/adapters.md`), so OpenCode v2 is the first host observed rendering
+an indicator. There is still no sidebar entry, and only toasts have been seen.
+A binding still owns when the stream starts and stops; the shim deliberately
+does not start a child without a cleanup path, and the stream remains a library
+for any host without a part of its own.
