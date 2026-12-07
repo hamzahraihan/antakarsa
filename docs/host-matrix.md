@@ -16,7 +16,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. `attach` and a TUI part remain untested. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. A toast-only TUI part ships and is unit-tested, but has never been loaded in a live TUI. `attach` remains untested. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Worked example in the roadmap; needs Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
@@ -37,8 +37,10 @@ for a sandbox, use `launch`.
 finished task, a merge, a kill. A binding decides how to render one; the shim
 picks no toast, status line or sidebar entry.
 
-Nothing renders an indicator yet, because no host binding is verified. A host
-binding calls `startEventStream` from its own lifecycle hook and calls `stop()`
-when the session ends; the shim deliberately does not start a child without a
-cleanup path. Until then the stream is a library with tests, not a feature of
-any host.
+The OpenCode v2 package now ships a TUI part that renders toasts: it calls
+`startEventStream` from `setup`, shows each `Indicator` with `ui.toast.show`,
+and stops the stream from the cleanup function it returns. It is unit-tested
+against a fake context and has not been loaded in a live TUI, so no host has
+been observed rendering an indicator. A binding still owns when the stream
+starts and stops; the shim deliberately does not start a child without a cleanup
+path, and the stream remains a library for any host without a part of its own.

@@ -242,5 +242,12 @@ headless `opencode run --standalone` loaded the v2 server plugin, ran its setup,
 passed the host-major and contract-version checks, and reported
 `mcp connected server=antakarsa tools=8`. A marker-writing probe plugin also
 loaded in the same mode, so plugin discovery itself is proven. That verifies
-the server part only: this repository ships no TUI part, and no host binding
-renders an indicator yet.
+the server part only.
+
+The package also ships a toast-only TUI part (`src/tui.ts`, the `./tui` export).
+It follows the same task event stream and shows a task's terminal state as an
+OpenCode toast, with `info` for a clean finish and `warning` for anything else.
+It is unit-tested against a fake TUI context, and it has never been loaded in a
+live TUI: whether OpenCode loads the part, how the toasts look, and whether the
+sidebar is a better place for this are all unverified. No sidebar or slot
+indicator exists yet, and `attach` remains untested.
