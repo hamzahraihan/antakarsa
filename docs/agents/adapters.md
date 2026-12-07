@@ -231,7 +231,16 @@ shape the adapter parses (`type`, `sessionID`, `part.text`, `part.tool`,
 transcript.
 
 What that run does not cover: no sandbox or write confinement (the Direct
-runner only), no `attach`, and no host plugin loaded headlessly — so
-`docs/host-matrix.md` keeps OpenCode v2 unverified. The three-child demo in
-`ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent) is the
-phase exit step and has not been recorded.
+runner only), no `attach`, and no rendering of indicators by a host binding —
+so the `attach` cell in `docs/host-matrix.md` stays unverified. The three-child
+demo in `ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent)
+is the phase exit step and has not been recorded.
+
+A second real-host check covered the plugin side: with a throwaway repo holding
+`.opencode/plugins/antakarsa/` (the package source plus an `exports` field), a
+headless `opencode run --standalone` loaded the v2 server plugin, ran its setup,
+passed the host-major and contract-version checks, and reported
+`mcp connected server=antakarsa tools=8`. A marker-writing probe plugin also
+loaded in the same mode, so plugin discovery itself is proven. That verifies
+the server part only: this repository ships no TUI part, and no host binding
+renders an indicator yet.
