@@ -60,10 +60,9 @@ not been observed yet.
 fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget. The
 omo half (whether omo drops slow MCP servers) is not tested.
 
-**Still blocked:** check 3's network half (which hosts a model run needs) and
-check 7 (concurrency) need free quota and a sandbox run; check 5 needs
-`claude` and `codex`; the retry-loop question of check 4 (does a real agent
-loop on the blocked `git add`) is still unobserved with a clean exit code.
+**Still blocked:** check 5 needs `claude` and `codex`; the retry-loop question
+of check 4 (does a real agent loop on the blocked `git add`) is still
+unobserved with a clean exit code.
 
 ### opencode as the worked example
 
@@ -113,8 +112,16 @@ loop on the blocked `git add`) is still unobserved with a clean exit code.
   or leave the limit unset. The hard process limit is not enforced without a
   delegated cgroup v2 subtree (agentbox says so on stderr and observes the
   count instead). agentbox emits JSON lines: `started`, `stdout`, `limit_hit`,
-  `exited`. The network half (which hosts a model run needs) and check 7 are
-  still pending because the free model quota is exhausted.
+  `exited`. Under `--net proxy` (the credential proxy) a sandboxed run with
+  only `opencode.ai` allowed completed and wrote its file (exit 0); with only
+  `models.dev` or only `models.opencode.ai` allowed, the proxy refused the
+  tunnel (403). So a model run needs `opencode.ai`; `models.opencode.ai` is
+  fetched for the model catalog but is not required when `-m` names the model.
+  A full run with tools hit the memory limit at 16 GiB and succeeded at 32 GiB
+  (host RAM is about 8 GB; this is reserved address space, not usage).
+- **Check 7 (concurrency).** Observed. Two headless opencode runs in two
+  separate linked worktrees at the same time both exited 0 and each wrote only
+  its own file; nothing crossed between the worktrees.
 
 ## Indicators from the event stream
 
