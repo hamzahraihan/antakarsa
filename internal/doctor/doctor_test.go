@@ -194,15 +194,17 @@ func TestCollectReportsMissingAgentboxFlags(t *testing.T) {
 	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/opt/agentbox")
 	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
 		func(context.Context, string) (string, string, bool) { return "/opt/agentbox", "0.4.2", true },
-		func(context.Context, string) ([]string, error) { return []string{"--violations-json"}, nil })
+		func(context.Context, string) ([]string, error) {
+			return []string{"--memory-limit"}, nil
+		})
 	if report.Agentbox.FlagsOK {
 		t.Fatalf("agentbox flags = %+v, want the missing flag reported", report.Agentbox)
 	}
-	if len(report.Agentbox.MissingFlags) != 1 || report.Agentbox.MissingFlags[0] != "--violations-json" {
-		t.Fatalf("missing flags = %v, want [--violations-json]", report.Agentbox.MissingFlags)
+	if len(report.Agentbox.MissingFlags) != 1 || report.Agentbox.MissingFlags[0] != "--memory-limit" {
+		t.Fatalf("missing flags = %v, want [--memory-limit]", report.Agentbox.MissingFlags)
 	}
 	if text := report.Text(); !strings.Contains(text, "agentbox_flags_ok=false") ||
-		!strings.Contains(text, "agentbox_missing_flags=--violations-json") {
+		!strings.Contains(text, "agentbox_missing_flags=--memory-limit") {
 		t.Fatalf("text does not explain the flag mismatch: %s", text)
 	}
 }

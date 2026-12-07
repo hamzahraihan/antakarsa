@@ -129,7 +129,7 @@ func writeSandboxedAgent(t *testing.T, dir string) {
 		"binary":          binary,
 		"args":            []string{"__fake-agent", "--script", scriptPath},
 		"prompt_delivery": "stdin",
-		"sandbox":         map[string]any{"writable_paths": []string{"~/.cache/antakarsa-e2e"}},
+		"sandbox":         map[string]any{"env": []string{"PATH"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -502,8 +502,9 @@ func TestSandboxRefusesWhenAgentboxIsMissing(t *testing.T) {
 
 // TestSandboxedTaskRunsUnderStandInAgentbox drives the whole sandbox seam: a
 // --sandbox task launches through the stand-in agentbox CLI, the stand-in emits
-// a blocked write, and get_status reports it while the agent's own change still
-// lands. The stand-in confines nothing; it proves the wiring, not enforcement.
+// a denied event in the version 1 JSON stream, and get_status reports the
+// translated violation while the agent's own change still lands. The stand-in
+// confines nothing; it proves the wiring, not enforcement.
 func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 	dir := repo(t)
 	writeSandboxedAgent(t, dir)
@@ -525,35 +526,33 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 		t.Fatalf("reason = %v, want null after a clean exit", st["reason"])
 	}
 
+	wt, _ := st["worktree_path"].(string)
+	if wt == "" {
+		t.Fatal("status has no worktree_path")
+	}
 	violations, _ := st["violations"].([]any)
 	if len(violations) != 1 {
 		t.Fatalf("violations = %v, want exactly one from the stand-in", st["violations"])
 	}
 	v, _ := violations[0].(map[string]any)
-	if v["op"] != "write" {
-		t.Errorf("violation op = %v, want write", v["op"])
+	if v["op"] != "denied" {
+		t.Errorf("violation op = %v, want denied", v["op"])
 	}
-	wantPath := filepath.Join(dir, "blocked-by-sandbox.txt")
+	wantPath := filepath.Join(filepath.Dir(wt), "blocked-by-sandbox.txt")
 	// macOS reports /var/... as /private/var/..., so compare resolved paths.
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(wt)); err == nil {
 		wantPath = filepath.Join(resolved, "blocked-by-sandbox.txt")
 	}
 	if v["path"] != wantPath {
 		t.Errorf("violation path = %v, want %v", v["path"], wantPath)
 	}
 
-	wt, _ := st["worktree_path"].(string)
 	data, err := os.ReadFile(filepath.Join(wt, "result.txt"))
 	if err != nil {
 		t.Fatalf("read agent output: %v", err)
 	}
 	if string(data) != "sandboxed\n" {
 		t.Fatalf("result.txt = %q", data)
-	}
-	// The profile document is written into the worktree and removed after the
-	// run; it must never be committed as part of the task.
-	if _, err := os.Stat(filepath.Join(wt, ".antakarsa-agentbox.json")); !os.IsNotExist(err) {
-		t.Fatalf("profile document left in the worktree: %v", err)
 	}
 }
 
@@ -660,7 +659,7 @@ func TestDoctorReportsAMissingAgentboxFlag(t *testing.T) {
 	dir := repo(t)
 	env := []string{
 		"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin,
-		"AGENTBOX_STANDIN_HELP_OMIT=--violations-json",
+		"AGENTBOX_STANDIN_HELP_OMIT=--memory-limit",
 	}
 	report := doctorReport(t, dir, env)
 	box, _ := report["agentbox"].(map[string]any)
@@ -671,8 +670,8 @@ func TestDoctorReportsAMissingAgentboxFlag(t *testing.T) {
 		t.Fatalf("agentbox.flags_ok = %v, want false", box["flags_ok"])
 	}
 	missing, _ := box["missing_flags"].([]any)
-	if len(missing) != 1 || missing[0] != "--violations-json" {
-		t.Fatalf("agentbox.missing_flags = %v, want [--violations-json]", box["missing_flags"])
+	if len(missing) != 1 || missing[0] != "--memory-limit" {
+		t.Fatalf("agentbox.missing_flags = %v, want [--memory-limit]", box["missing_flags"])
 	}
 }
 

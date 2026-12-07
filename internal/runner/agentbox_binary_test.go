@@ -1,9 +1,7 @@
 package runner
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,27 +12,22 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 )
 
-// writeFakeAgentbox creates a tiny stand-in shell script that records its
-// argv, copies the profile file to a temp location, and emits one violation
-// JSON line before exec'ing the agent. It returns the path to the fake.
-// On Windows the stand-in cannot be built with /bin/sh, so it returns "".
+// writeFakeAgentbox creates a tiny stand-in shell script that emits one denied
+// event in agentbox's version 1 JSON stream and then exec's the agent. It
+// returns the path to the fake. On Windows the stand-in cannot be built with
+// /bin/sh, so it returns "".
 func writeFakeAgentbox(t *testing.T, dir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		return ""
 	}
 	script := `#!/bin/sh
-# fake agentbox: forward argv to the agent, emit one violation JSON line
+# fake agentbox: emit one denied event, then run the agent
 while [ "$1" != "--" ]; do
-  if [ "$1" = "--profile" ]; then
-    shift
-    cp "$1" /tmp/antakarsa-agentbox-profile-copy.json 2>/dev/null || true
-  fi
   shift
 done
-# Consume the "--" separator; dash's exec treats a leading "--" as the command.
 shift
-echo '{"op":"write","path":"/outside","reason":"fake sandbox"}'
+echo '{"version":1,"type":"denied","path":"/outside","kind":"write","policy_change":"allow_write"}'
 exec "$@"
 `
 	bin := filepath.Join(dir, "fake-agentbox")
@@ -46,7 +39,7 @@ exec "$@"
 
 // TestAgentboxRunnerSurfacesViolations runs the full Agentbox runner with a
 // POSIX stand-in sandbox that reports one blocked write, and asserts the
-// violation is collected into the result. Skipped on Windows.
+// denied event is translated into a collected violation. Skipped on Windows.
 func TestAgentboxRunnerSurfacesViolations(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake-agentbox stand-in requires POSIX sh")
@@ -57,8 +50,13 @@ func TestAgentboxRunnerSurfacesViolations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAgentboxCLI: %v", err)
 	}
-	profile := agent.Profile{WritablePaths: []string{"/home/u/.claude"}}
-	spec := SandboxSpec{Worktree: dir, CommonGitDir: filepath.Join(dir, ".git"), MainTree: dir, Home: "/home/u"}
+	profile := agent.Profile{Env: []string{"PATH"}}
+	spec := SandboxSpec{
+		Worktree:     dir,
+		CommonGitDir: "/repo/.git",
+		MainTree:     "/repo",
+		Home:         "/home/u",
+	}
 	runner := Agentbox{Sandbox: sbx, Profile: profile, Spec: spec}
 
 	cmd := agent.Command{Path: "true", Dir: dir, Env: []string{"PATH=/usr/bin"}}
@@ -78,8 +76,8 @@ func TestAgentboxRunnerSurfacesViolations(t *testing.T) {
 	if len(result.Violations) != 1 {
 		t.Fatalf("violations = %+v, want one", result.Violations)
 	}
-	if result.Violations[0].Operation != "write" || result.Violations[0].Path != "/outside" {
-		t.Fatalf("violation = %+v, want the stand-in's blocked write", result.Violations[0])
+	if v := result.Violations[0]; v.Operation != "denied" || v.Path != "/outside" {
+		t.Fatalf("violation = %+v, want the stand-in's denied event", v)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -95,154 +93,270 @@ func TestNewAgentboxCLIRefusesAMissingBinary(t *testing.T) {
 	}
 }
 
+// TestAgentboxCLIBuildsTheStableFlagLayout pins the real agentbox argv: the
+// worktree is the project, the network mode is always explicit, and each
+// non-zero limit becomes its flag before the `--` separator.
 func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake-agentbox stand-in requires POSIX sh")
-	}
 	dir := t.TempDir()
-	bin := writeFakeAgentbox(t, dir)
-	sbx, err := NewAgentboxCLI(bin)
-	if err != nil {
-		t.Fatalf("NewAgentboxCLI: %v", err)
-	}
-
+	sbx := agentboxCLI{binary: "agentbox"}
 	profile := agent.Profile{
-		ReadOnlyPaths: []string{"/home/u/.claude.json"},
-		WritablePaths: []string{"/home/u/.claude"},
-		Env:           []string{"ANTHROPIC_API_KEY"},
-		NetworkHosts:  []string{"api.anthropic.com"},
+		Env:           []string{"PATH", "HOME"},
+		WritablePaths: []string{filepath.Join(dir, "state")},
 	}
 	spec := SandboxSpec{
-		Worktree: "/wt", CommonGitDir: "/repo/.git", MainTree: "/repo", Home: "/home/u",
-		Limits: Limits{CPUSeconds: 2, MemoryBytes: 256 << 20, WallClockSeconds: 90},
+		Worktree: dir,
+		Limits:   Limits{CPUSeconds: 2, MemoryBytes: 256 << 20, WallClockSeconds: 90},
+	}
+	cmd := agent.Command{
+		Path: "true",
+		Args: []string{"--flag"},
+		Dir:  dir,
+		Env:  []string{"PATH=/usr/bin", "ANTHROPIC_API_KEY=sk-secret"},
 	}
 
-	cmd := agent.Command{Path: "true", Args: nil, Dir: dir, Env: []string{"PATH=/usr/bin"}}
 	wrapped, err := sbx.Build(cmd, profile, spec)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-
-	if wrapped.Path != bin {
-		t.Fatalf("Path = %q, want the fake binary %q", wrapped.Path, bin)
+	want := []string{
+		"run", "--project", dir, "--json", "--net", "off",
+		"--cpu-limit", "2", "--memory-limit", "268435456", "--timeout", "90",
+		"--", "true", "--flag",
 	}
-	wantPrefix := []string{"run", "--profile", filepath.Join(dir, ".antakarsa-agentbox.json"), "--violations-json", "--", "true"}
-	if !slicesEqual(wrapped.Args, wantPrefix) {
-		t.Errorf("args = %v, want %v", wrapped.Args, wantPrefix)
+	if !slicesEqual(wrapped.Args, want) {
+		t.Errorf("args = %v, want %v", wrapped.Args, want)
 	}
+	if wrapped.Path != "agentbox" {
+		t.Errorf("Path = %q, want agentbox", wrapped.Path)
+	}
+	// The adapter does not filter the environment itself: agentbox does.
+	if strings.Join(wrapped.Env, "\n") != strings.Join(cmd.Env, "\n") {
+		t.Errorf("env = %v, want it passed through unchanged", wrapped.Env)
+	}
+	if wrapped.Cleanup != nil {
+		t.Error("Cleanup must be nil when no proxy config was written")
+	}
+}
 
-	data, err := os.ReadFile(filepath.Join(dir, ".antakarsa-agentbox.json"))
+// TestAgentboxCLIWritesAProxyConfigForNetworkHosts pins that hosts become an
+// exact proxy allowlist in a private file outside the worktree, removed by
+// Cleanup.
+func TestAgentboxCLIWritesAProxyConfigForNetworkHosts(t *testing.T) {
+	dir := t.TempDir()
+	sbx := agentboxCLI{binary: "agentbox"}
+	profile := agent.Profile{NetworkHosts: []string{"api.example.com", "example.org"}}
+
+	wrapped, err := sbx.Build(agent.Command{Path: "true"}, profile, SandboxSpec{Worktree: dir})
 	if err != nil {
-		t.Fatalf("profile file: %v", err)
+		t.Fatalf("Build: %v", err)
 	}
-	for _, want := range []string{`"worktree": "/wt"`, `"common_git_dir": "/repo/.git"`, `"main_tree": "/repo"`, `"home": "/home/u"`, `"read_only_paths"`, `"network_hosts"`, `"limits"`, `"cpu_seconds": 2`, `"memory_bytes": 268435456`, `"wall_clock_seconds": 90`, `"ANTHROPIC_API_KEY"`} {
-		if !bytes.Contains(data, []byte(want)) {
-			t.Errorf("profile document missing %s:\n%s", want, data)
-		}
+	netAt := indexOf(wrapped.Args, "--net")
+	if netAt < 0 || wrapped.Args[netAt+1] != "proxy" {
+		t.Fatalf("args = %v, want --net proxy", wrapped.Args)
 	}
-	// The child keeps the parent environment; filtering it down to the profile
-	// names is the sandbox's job, because only it can drop a variable.
-	merged := strings.Join(wrapped.Env, "\n")
-	if !strings.Contains(merged, "PATH=/usr/bin") {
-		t.Errorf("env not passed through: %v", wrapped.Env)
+	configAt := indexOf(wrapped.Args, "--config")
+	if configAt < 0 || configAt+1 >= len(wrapped.Args) {
+		t.Fatalf("args = %v, want --config <file>", wrapped.Args)
+	}
+	config := wrapped.Args[configAt+1]
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatalf("read proxy config: %v", err)
+	}
+	want := "[proxy]\nallow = [\"api.example.com\", \"example.org\"]\n"
+	if string(data) != want {
+		t.Errorf("proxy config = %q, want %q", data, want)
 	}
 	if wrapped.Cleanup == nil {
-		t.Fatal("Cleanup is nil")
+		t.Fatal("Cleanup is nil with a proxy config")
+	}
+	if err := wrapped.Cleanup(); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(config)); !os.IsNotExist(err) {
+		t.Errorf("proxy config directory still present: %v", err)
 	}
 }
 
-// TestAgentboxProfileRefusesAnEnvAssignment pins that a profile carrying
-// NAME=value is refused before the file is written, so a credential cannot end
-// up in the agent's writable worktree.
-func TestAgentboxProfileRefusesAnEnvAssignment(t *testing.T) {
-	for _, entry := range []string{"ANTHROPIC_API_KEY=sk-x", ""} {
-		_, err := marshalAgentboxProfile(
-			agent.Profile{Env: []string{entry}},
-			SandboxSpec{Worktree: "/wt"},
-		)
-		if err == nil {
-			t.Fatalf("marshalAgentboxProfile accepted env entry %q", entry)
-		}
-		if !strings.Contains(err.Error(), "variable name") {
-			t.Errorf("error = %q, want it to explain that a profile lists names", err)
-		}
-	}
-}
-
-func TestAgentboxProfileOmitsUnsetLimits(t *testing.T) {
-	data, err := marshalAgentboxProfile(agent.Profile{WritablePaths: []string{"/x"}}, SandboxSpec{Worktree: "/wt"})
-	if err != nil {
-		t.Fatalf("marshalAgentboxProfile: %v", err)
-	}
-	if bytes.Contains(data, []byte(`"limits"`)) {
-		t.Fatalf("profile document has an empty limits block:\n%s", data)
-	}
-}
-
-func TestAgentboxCLIRunsAndReportsViolations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake-agentbox stand-in requires POSIX sh")
-	}
+// TestAgentboxRefusesUnsupportedProfileFields pins the fail-closed rule: a
+// profile field agentbox cannot enforce is an error, never a silent drop.
+func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 	dir := t.TempDir()
-	bin := writeFakeAgentbox(t, dir)
-	sbx, err := NewAgentboxCLI(bin)
-	if err != nil {
-		t.Fatalf("NewAgentboxCLI: %v", err)
+	cases := []struct {
+		name    string
+		profile agent.Profile
+		spec    SandboxSpec
+		want    string
+	}{
+		{
+			name:    "env name agentbox cannot keep",
+			profile: agent.Profile{Env: []string{"ANTHROPIC_API_KEY"}},
+			spec:    SandboxSpec{Worktree: dir},
+			want:    "credential proxy",
+		},
+		{
+			name:    "env assignment",
+			profile: agent.Profile{Env: []string{"ANTHROPIC_API_KEY=sk-x"}},
+			spec:    SandboxSpec{Worktree: dir},
+			want:    "not a variable name",
+		},
+		{
+			name:    "writable path outside the worktree",
+			profile: agent.Profile{WritablePaths: []string{"/home/u/.claude"}},
+			spec:    SandboxSpec{Worktree: dir},
+			want:    "writes only inside the worktree",
+		},
+		{
+			name:    "read-only path inside the worktree",
+			profile: agent.Profile{ReadOnlyPaths: []string{filepath.Join(dir, "protected")}},
+			spec:    SandboxSpec{Worktree: dir},
+			want:    "read-only inside the writable worktree",
+		},
+		{
+			name: "common git dir inside the worktree",
+			spec: SandboxSpec{Worktree: dir, CommonGitDir: filepath.Join(dir, ".git")},
+			want: "read-only inside the writable worktree",
+		},
 	}
-
-	profile := agent.Profile{WritablePaths: []string{"/x"}}
-	spec := SandboxSpec{Worktree: dir}
-
-	// macOS keeps echo in /bin, so the sandbox PATH must cover both.
-	cmd := agent.Command{Path: "echo", Args: []string{"hi"}, Dir: dir, Env: []string{"PATH=/usr/bin:/bin"}}
-	wrapped, err := sbx.Build(cmd, profile, spec)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	var mu sync.Mutex
-	var lines [][]byte
-	hooks := Hooks{
-		OnStart: func(int) {},
-		OnLine:  func(Stream, []byte) {},
-	}
-	hooks.OnLine = func(s Stream, line []byte) {
-		mu.Lock()
-		lines = append(lines, line)
-		mu.Unlock()
-	}
-
-	result, err := (Direct{}).Run(context.Background(), wrapped, hooks)
-	if err != nil {
-		t.Fatalf("Direct.Run: %v", err)
-	}
-	if result.ExitCode != 0 {
-		t.Fatalf("exit = %d, want 0", result.ExitCode)
-	}
-
-	violationFound := false
-	mu.Lock()
-	for _, line := range lines {
-		if _, ok := ParseViolation(line); ok {
-			violationFound = true
-		}
-	}
-	mu.Unlock()
-	if !violationFound {
-		t.Fatalf("no violation line among output:\n%s", joinAll(lines))
-	}
-	if _, statErr := os.Stat(filepath.Join(dir, ".antakarsa-agentbox.json")); !os.IsNotExist(statErr) {
-		t.Errorf("profile file still present: %v", statErr)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sbx := agentboxCLI{binary: "agentbox"}
+			wrapped, err := sbx.Build(agent.Command{Path: "true"}, tc.profile, tc.spec)
+			if err == nil {
+				t.Fatalf("Build accepted the profile: %v", wrapped.Args)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to mention %q", err, tc.want)
+			}
+		})
 	}
 }
 
-func TestJoinEnvKeepsBaseAndAddsExtra(t *testing.T) {
-	base := []string{"PATH=/usr/bin", "A=1", "B=2"}
-	extra := []string{"A=new", "C=3", "D=4"}
-	got := JoinEnv(base, extra)
-	want := "PATH=/usr/bin\nA=1\nB=2\nC=3\nD=4"
-	if strings.Join(got, "\n") != want {
-		t.Errorf("JoinEnv = %q, want %q", got, want)
+// TestWithinWorktreeResolvesSymlinkedRoots pins the macOS case: t.TempDir and
+// the caller report /var/..., while the kernel and agentbox report
+// /private/var/.... A path that does not exist yet must still count as inside
+// when its parent resolves under the worktree.
+func TestWithinWorktreeResolvesSymlinkedRoots(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if !withinWorktree(link, filepath.Join(link, "not-created-yet")) {
+		t.Error("a not-yet-created path under the worktree must count as inside")
+	}
+	if withinWorktree(link, filepath.Join(dir, "outside")) {
+		t.Error("a sibling path must count as outside")
+	}
+}
+
+// TestFilterLineTranslatesAgentboxEvents pins the event unwrapping: child
+// output is forwarded, a denial becomes a violation, and unknown lines survive.
+func TestFilterLineTranslatesAgentboxEvents(t *testing.T) {
+	sbx := agentboxCLI{binary: "agentbox"}
+	cases := []struct {
+		name       string
+		stream     Stream
+		line       string
+		wantStream Stream
+		wantLine   string
+		wantKeep   bool
+	}{
+		{
+			name:       "stdout",
+			stream:     StreamStderr,
+			line:       `{"version":1,"type":"stdout","text":"hi\n"}`,
+			wantStream: StreamStdout,
+			wantLine:   "hi",
+			wantKeep:   true,
+		},
+		{
+			name:       "stderr",
+			stream:     StreamStdout,
+			line:       `{"version":1,"type":"stderr","text":"bad\n"}`,
+			wantStream: StreamStderr,
+			wantLine:   "bad",
+			wantKeep:   true,
+		},
+		{
+			name:       "denied becomes a violation",
+			stream:     StreamStderr,
+			line:       `{"version":1,"type":"denied","path":"/x","kind":"write","policy_change":"allow_write"}`,
+			wantStream: StreamStdout,
+			wantKeep:   true,
+		},
+		{
+			name:       "limit hit",
+			stream:     StreamStdout,
+			line:       `{"version":1,"type":"limit_hit","kind":"CPU limit"}`,
+			wantStream: StreamStderr,
+			wantLine:   "agentbox: limit hit: CPU limit",
+			wantKeep:   true,
+		},
+		{
+			name:     "started is dropped",
+			stream:   StreamStdout,
+			line:     `{"version":1,"type":"started","command":["true"]}`,
+			wantKeep: false,
+		},
+		{
+			name:     "exited is dropped",
+			stream:   StreamStdout,
+			line:     `{"version":1,"type":"exited","code":0,"timed_out":false}`,
+			wantKeep: false,
+		},
+		{
+			name:     "empty text is dropped",
+			stream:   StreamStdout,
+			line:     `{"version":1,"type":"stdout","text":""}`,
+			wantKeep: false,
+		},
+		{
+			name:       "unknown version passes through",
+			stream:     StreamStdout,
+			line:       `{"version":2,"type":"stdout","text":"hi\n"}`,
+			wantStream: StreamStdout,
+			wantLine:   `{"version":2,"type":"stdout","text":"hi\n"}`,
+			wantKeep:   true,
+		},
+		{
+			name:       "plain line passes through",
+			stream:     StreamStderr,
+			line:       "agentbox: run started",
+			wantStream: StreamStderr,
+			wantLine:   "agentbox: run started",
+			wantKeep:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, line, keep := sbx.FilterLine(tc.stream, []byte(tc.line))
+			if keep != tc.wantKeep {
+				t.Fatalf("keep = %v, want %v", keep, tc.wantKeep)
+			}
+			if !keep {
+				return
+			}
+			if stream != tc.wantStream {
+				t.Errorf("stream = %v, want %v", stream, tc.wantStream)
+			}
+			if tc.wantLine != "" && string(line) != tc.wantLine {
+				t.Errorf("line = %q, want %q", line, tc.wantLine)
+			}
+			if tc.name == "denied becomes a violation" {
+				v, ok := ParseViolation(line)
+				if !ok {
+					t.Fatalf("denied line is not a violation: %s", line)
+				}
+				if v.Operation != "denied" || v.Path != "/x" || v.Reason != "write allow_write" {
+					t.Errorf("violation = %+v", v)
+				}
+			}
+		})
 	}
 }
 
@@ -260,14 +374,16 @@ func TestIsViolationIsAnAliasForParseViolation(t *testing.T) {
 }
 
 func TestMissingFlagsChecksTheFrozenSet(t *testing.T) {
-	full := "usage: agentbox run --profile <file> --violations-json -- <cmd...>"
+	full := "usage: agentbox run --project <PROJECT> --json --net <on|off|install|proxy> " +
+		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> -- <COMMAND>..."
 	if missing := MissingFlags(full); len(missing) != 0 {
 		t.Fatalf("MissingFlags = %v, want none", missing)
 	}
-	if got := MissingFlags("usage: agentbox run --profile <file>"); !slicesEqual(got, []string{"--violations-json"}) {
-		t.Fatalf("MissingFlags = %v, want [--violations-json]", got)
+	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit"}
+	if got := MissingFlags("usage: agentbox run --project <PROJECT>"); !slicesEqual(got, want) {
+		t.Fatalf("MissingFlags = %v, want %v", got, want)
 	}
-	if got := MissingFlags(""); !slicesEqual(got, []string{"--profile", "--violations-json"}) {
+	if got := MissingFlags(""); !slicesEqual(got, requiredFlags) {
 		t.Fatalf("MissingFlags = %v, want every required flag", got)
 	}
 }
@@ -285,12 +401,12 @@ func slicesEqual(a, b []string) bool {
 	return true
 }
 
-// joinAll concatenates the captured output lines into a single string for
-// test failure messages.
-func joinAll(lines [][]byte) string {
-	var sb strings.Builder
-	for _, l := range lines {
-		fmt.Fprintf(&sb, "%s\n", l)
+// indexOf returns the position of want in values, or -1.
+func indexOf(values []string, want string) int {
+	for i, value := range values {
+		if value == want {
+			return i
+		}
 	}
-	return sb.String()
+	return -1
 }
