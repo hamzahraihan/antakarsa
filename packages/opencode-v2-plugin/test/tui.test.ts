@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { TaskEvent } from "../src/events.ts";
+import type { StreamOptions, TaskEvent } from "../src/events.ts";
 import {
   createTuiPlugin,
   toastFor,
@@ -70,6 +70,19 @@ test("a finished task becomes a toast with its status", () => {
     message: "t_123456 failed (crashed)",
     variant: "warning",
   });
+});
+
+test("the event stream starts at the end so history is not replayed", () => {
+  let streamOptions: StreamOptions | undefined;
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.10.0",
+    startStream(options) {
+      streamOptions = options;
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context);
+  assert.equal(streamOptions?.fromEnd, true);
 });
 
 test("the sidebar shows the latest indicator and nothing before one", () => {

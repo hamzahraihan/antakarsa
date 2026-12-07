@@ -141,7 +141,9 @@ invalid input, 3 merge conflict, 4 failed merge checks.
 
 It reads the same `.ak/` database as the other commands, so no server is
 involved. `--task-id` narrows the stream, `--since <id>` resumes after the last
-record a reader saw, and `--follow` keeps streaming until interrupted. A repo
+record a reader saw, `--from-end` starts after the newest record so a live
+reader does not replay history, and `--follow` keeps streaming until
+interrupted. A repo
 with no database yet prints nothing. The `lifecycle` kind marks creation, agent
 start, merge, kill and the terminal `finished status=… outcome=…`, so a host can
 wait on that event instead of polling `get_status`.

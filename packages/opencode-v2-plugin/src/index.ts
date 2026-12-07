@@ -173,6 +173,7 @@ export function createPlugin(deps: Dependencies = { probeContractVersion }): Plu
         stream = startEventStream({
           binary,
           repoRoot,
+          fromEnd: true,
           onEvent: (event) => {
             const indicator = indicatorFor(event);
             if (indicator !== undefined) {

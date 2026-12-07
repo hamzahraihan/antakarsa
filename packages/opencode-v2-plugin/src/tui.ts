@@ -76,6 +76,7 @@ export interface TuiDependencies {
   startStream(options: {
     readonly binary: string;
     readonly repoRoot: string;
+    readonly fromEnd?: boolean;
     readonly onEvent: (event: Parameters<typeof indicatorFor>[0]) => void;
   }): EventStream;
 }
@@ -119,6 +120,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
         stream = deps.startStream({
           binary,
           repoRoot,
+          fromEnd: true,
           onEvent: (event) => {
             const indicator = indicatorFor(event);
             if (indicator !== undefined) {

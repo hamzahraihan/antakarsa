@@ -609,6 +609,18 @@ func TestEventsStreamsTaskLifecycle(t *testing.T) {
 	if strings.TrimSpace(resumed) != "" {
 		t.Fatalf("events --since the last id printed more:\n%s", resumed)
 	}
+
+	tailed, err := runEnv(t, dir, nil, "events", "--repo", dir, "--from-end", "--json")
+	if err != nil {
+		t.Fatalf("events --from-end: %v\n%s", err, tailed)
+	}
+	if strings.TrimSpace(tailed) != "" {
+		t.Fatalf("events --from-end replayed history:\n%s", tailed)
+	}
+
+	if _, err := runEnv(t, dir, nil, "events", "--repo", dir, "--from-end", "--since", "1", "--json"); err == nil {
+		t.Fatal("events accepted --from-end together with --since")
+	}
 }
 
 func TestEventsOnAnEmptyRepoPrintNothing(t *testing.T) {

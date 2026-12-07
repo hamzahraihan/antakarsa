@@ -24,6 +24,8 @@ export interface StreamOptions {
   readonly repoRoot: string;
   readonly taskId?: string;
   readonly since?: number;
+  /** Starts after the newest event, so a fresh reader does not replay history. */
+  readonly fromEnd?: boolean;
   readonly onEvent: (event: TaskEvent) => void;
   readonly onMalformedLine?: (line: string) => void;
   readonly env?: Readonly<Record<string, string>>;
@@ -122,6 +124,9 @@ export function startEventStream(options: StreamOptions): EventStream {
   }
   if (options.since !== undefined) {
     args.push("--since", String(options.since));
+  }
+  if (options.fromEnd === true) {
+    args.push("--from-end");
   }
   const child = spawn(options.binary, args, {
     stdio: ["ignore", "pipe", "pipe"],

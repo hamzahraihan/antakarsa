@@ -586,9 +586,14 @@ func handleEvents(args []string) {
 	repo := fs.String("repo", ".", "repository root")
 	taskID := fs.String("task-id", "", "only events for this task")
 	since := fs.Int64("since", 0, "only events with an id greater than this")
+	fromEnd := fs.Bool("from-end", false, "start after the newest event instead of the beginning")
 	follow := fs.Bool("follow", false, "keep streaming new events until interrupted")
 	jsonOut := fs.Bool("json", false, "emit one JSON object per line")
 	_ = fs.Parse(args)
+	if *fromEnd && *since != 0 {
+		fmt.Fprintln(os.Stderr, "events accepts --from-end or --since, not both")
+		os.Exit(contract.ExitUsage)
+	}
 
 	root, err := resolveRepoRoot(*repo)
 	if err != nil {
@@ -613,6 +618,12 @@ func handleEvents(args []string) {
 	defer st.Close()
 
 	cursor := *since
+	if *fromEnd {
+		cursor, err = st.LastEventID(ctx)
+		if err != nil {
+			fail(err)
+		}
+	}
 	for {
 		events, err := st.EventsAfter(ctx, cursor, *taskID, 0)
 		if err != nil {

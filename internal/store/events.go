@@ -61,6 +61,17 @@ func (s *Store) EventsAfter(ctx context.Context, afterID int64, taskID string, l
 	return s.queryEvents(ctx, query, args...)
 }
 
+// LastEventID returns the newest event ID, or zero when none exists. A live
+// stream starts after it so a fresh reader does not replay history.
+func (s *Store) LastEventID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(id), 0) FROM task_events`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("read last event id: %w", err)
+	}
+	return id, nil
+}
+
 // queryEvents runs an event query and decodes every row.
 func (s *Store) queryEvents(ctx context.Context, query string, args ...any) ([]Event, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)

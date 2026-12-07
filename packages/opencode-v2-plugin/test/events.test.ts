@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -93,6 +92,7 @@ test("startEventStream reads records from the child and resolves done", async ()
     // antakarsa binary. writeSync keeps the records from being truncated by
     // the immediate exit.
     const script = join(dir, "fake-stream.mjs");
+    const argvFile = join(dir, "argv.json");
     const records = [
       JSON.stringify(event({ id: 1, seq: 1, message: "task created" })),
       "a line the shim did not write",
@@ -100,7 +100,8 @@ test("startEventStream reads records from the child and resolves done", async ()
     ];
     writeFileSync(
       script,
-      `import { writeSync } from "node:fs";\n` +
+      `import { writeFileSync, writeSync } from "node:fs";\n` +
+        `writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv));\n` +
         `writeSync(1, ${JSON.stringify(records.join("\n") + "\n")});\n` +
         `process.exit(0);\n`,
     );
@@ -110,11 +111,15 @@ test("startEventStream reads records from the child and resolves done", async ()
     const stream = startEventStream({
       binary: process.execPath,
       repoRoot: dir,
+      fromEnd: true,
       onEvent: (record) => events.push(record),
       onMalformedLine: (line) => malformed.push(line),
       env: { NODE_OPTIONS: `--import ${pathToFileURL(script).href}` },
     });
     await stream.done;
+
+    const argv: string[] = JSON.parse(readFileSync(argvFile, "utf8"));
+    assert.ok(argv.includes("--from-end"), `argv lacks --from-end: ${argv.join(" ")}`);
 
     assert.deepEqual(
       events.map((record) => record.id),
