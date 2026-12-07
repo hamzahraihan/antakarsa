@@ -105,6 +105,18 @@ type limitsDocument struct {
 }
 
 func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
+	// A profile names the variables the child keeps; the sandbox reads their
+	// values from its own environment. An assignment would put a secret into a
+	// file inside the agent's writable worktree, so it is refused here rather
+	// than written and leaked.
+	for _, entry := range p.Env {
+		if entry == "" || strings.ContainsRune(entry, '=') {
+			return nil, fmt.Errorf(
+				"runner: agentbox: profile env entry %q is not a variable name; a profile lists names and the sandbox reads their values from its own environment",
+				entry,
+			)
+		}
+	}
 	doc := agentboxProfileDocument{
 		Worktree:      spec.Worktree,
 		CommonGitDir:  spec.CommonGitDir,
@@ -133,6 +145,12 @@ func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// AgentboxContractVersion is the version of the interface in
+// docs/agentbox-contract.md: the argv layout, the profile document fields and
+// the violation shape. It is not the Antakarsa tool contract, and it does not
+// appear in any --json output yet. Bump it here and in that document together.
+const AgentboxContractVersion = 1
 
 // requiredFlags are the agentbox flags the frozen argv layout depends on. The
 // list is deliberately small: these are the flags a launch cannot work

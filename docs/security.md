@@ -50,7 +50,10 @@ use `launch`, and say that Phase 4 is not available yet.
   surfaces machine-readable blocked actions in `get_status.violations` when a
   sandbox reports them. The runner is wired into `cmd/antakarsa` behind
   `--sandbox` or `ANTAKARSA_SANDBOX=1`; it shells out to the `agentbox`
-  binary found on `ANTAKARSA_AGENTBOX_BIN` or `PATH`. The `agentbox` binary
+  binary found on `ANTAKARSA_AGENTBOX_BIN` or `PATH`. The interface it uses —
+  argv layout, profile document and violation stream — is frozen in
+  [docs/agentbox-contract.md](agentbox-contract.md); the stand-in tests prove
+  Antakarsa's half of that contract, not the sandbox's. The `agentbox` binary
   is not shipped, so no release enforces a real sandbox today; all tests
   run against a stand-in sandbox. An e2e test drives `--sandbox` through a
   compiled stand-in: it proves the missing-binary refusal, and that a

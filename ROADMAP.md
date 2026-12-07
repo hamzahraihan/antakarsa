@@ -48,7 +48,8 @@ Treat all of this as claims to verify in Phase 0, not as facts.
 
 ## What Antakarsa needs from agentbox
 
-Write this down as the interface contract before Phase 4.
+Frozen as the versioned [agentbox interface contract](docs/agentbox-contract.md)
+before Phase 4, with the needed behaviours listed in the table below.
 
 | Need | Why |
 |---|---|

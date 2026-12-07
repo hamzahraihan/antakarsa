@@ -107,7 +107,7 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 	profile := agent.Profile{
 		ReadOnlyPaths: []string{"/home/u/.claude.json"},
 		WritablePaths: []string{"/home/u/.claude"},
-		Env:           []string{"ANTHROPIC_API_KEY=sk-x"},
+		Env:           []string{"ANTHROPIC_API_KEY"},
 		NetworkHosts:  []string{"api.anthropic.com"},
 	}
 	spec := SandboxSpec{
@@ -133,18 +133,37 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile file: %v", err)
 	}
-	for _, want := range []string{`"worktree": "/wt"`, `"common_git_dir": "/repo/.git"`, `"main_tree": "/repo"`, `"home": "/home/u"`, `"read_only_paths"`, `"network_hosts"`, `"limits"`, `"cpu_seconds": 2`, `"memory_bytes": 268435456`, `"wall_clock_seconds": 90`} {
+	for _, want := range []string{`"worktree": "/wt"`, `"common_git_dir": "/repo/.git"`, `"main_tree": "/repo"`, `"home": "/home/u"`, `"read_only_paths"`, `"network_hosts"`, `"limits"`, `"cpu_seconds": 2`, `"memory_bytes": 268435456`, `"wall_clock_seconds": 90`, `"ANTHROPIC_API_KEY"`} {
 		if !bytes.Contains(data, []byte(want)) {
 			t.Errorf("profile document missing %s:\n%s", want, data)
 		}
 	}
-
+	// The child keeps the parent environment; filtering it down to the profile
+	// names is the sandbox's job, because only it can drop a variable.
 	merged := strings.Join(wrapped.Env, "\n")
-	if !bytes.Contains([]byte(merged), []byte("PATH=/usr/bin")) || !bytes.Contains([]byte(merged), []byte("ANTHROPIC_API_KEY=sk-x")) {
-		t.Errorf("env not merged: %v", wrapped.Env)
+	if !strings.Contains(merged, "PATH=/usr/bin") {
+		t.Errorf("env not passed through: %v", wrapped.Env)
 	}
 	if wrapped.Cleanup == nil {
 		t.Fatal("Cleanup is nil")
+	}
+}
+
+// TestAgentboxProfileRefusesAnEnvAssignment pins that a profile carrying
+// NAME=value is refused before the file is written, so a credential cannot end
+// up in the agent's writable worktree.
+func TestAgentboxProfileRefusesAnEnvAssignment(t *testing.T) {
+	for _, entry := range []string{"ANTHROPIC_API_KEY=sk-x", ""} {
+		_, err := marshalAgentboxProfile(
+			agent.Profile{Env: []string{entry}},
+			SandboxSpec{Worktree: "/wt"},
+		)
+		if err == nil {
+			t.Fatalf("marshalAgentboxProfile accepted env entry %q", entry)
+		}
+		if !strings.Contains(err.Error(), "variable name") {
+			t.Errorf("error = %q, want it to explain that a profile lists names", err)
+		}
 	}
 }
 
