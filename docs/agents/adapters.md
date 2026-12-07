@@ -244,9 +244,12 @@ passed the host-major and contract-version checks, and reported
 loaded in the same mode, so plugin discovery itself is proven. That verifies
 the server part only.
 
-The package also ships a toast-only TUI part (`src/tui.ts`, the `./tui` export).
-It follows the same task event stream and shows a task's terminal state as an
-OpenCode toast, with `info` for a clean finish and `warning` for anything else.
+The package also ships a TUI part (`src/tui.ts`, the `./tui` export). It
+follows the same task event stream, shows a task's terminal state as an
+OpenCode toast (`info` for a clean finish, `warning` for anything else), and
+keeps the latest indicator in a `sidebar.content` entry. The sidebar render
+returns a plain string and reads the host's own reactive `storage.memory`
+store, so it needs no JSX and no OpenTUI or solid peer dependency.
 
 That part has been loaded by a real TUI, and a toast has been rendered. A
 hidden `opencode --standalone --print-logs --log-level debug` in a throwaway
@@ -256,6 +259,8 @@ and contract checks passed, the binary was found and the stream started. A task
 created while that TUI ran produced a captured screen frame containing the
 `Antakarsa` toast with `t_cff9fc completed (clean_exit)`, so the whole chain
 event → `indicatorFor` → `ui.toast.show` → rendered toast is observed, not just
-unit-tested. Nobody has judged yet whether a toast or a sidebar entry is the
-right surface, no sidebar or slot indicator exists, and `attach` remains
-untested.
+unit-tested. The sidebar claim is registered and unit-tested but has not been
+observed rendering: the host's home screen has no session sidebar, and a probe
+run where the TUI gave the plugin no location never started the stream at all.
+Whether a toast or a sidebar entry is the right surface is still undecided, and
+`attach` remains untested.

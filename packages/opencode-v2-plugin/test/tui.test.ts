@@ -1,28 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskEvent } from "../src/events.ts";
-import { createTuiPlugin, toastFor, type ToastOptions, type TuiContext } from "../src/tui.ts";
+import {
+  createTuiPlugin,
+  toastFor,
+  type SlotClaim,
+  type ToastOptions,
+  type TuiContext,
+} from "../src/tui.ts";
 
 function lifecycle(taskId: string, message: string): TaskEvent {
   return { id: 1, task_id: taskId, seq: 1, at: "2026-12-07T00:00:00Z", kind: "lifecycle", message };
 }
 
-/** A TUI context that records toasts and the options the plugin was given. */
-function toastContext(
+interface Recorded {
+  readonly toasts: ToastOptions[];
+  readonly claims: SlotClaim[];
+  releases: number;
+}
+
+/** A TUI context that records toasts, slot claims and their releases. */
+function tuiContext(
   version: string,
   options: Readonly<Record<string, unknown>>,
-  toasts: ToastOptions[],
-): TuiContext {
-  return {
+): { context: TuiContext; recorded: Recorded } {
+  const recorded: Recorded = { toasts: [], claims: [], releases: 0 };
+  const context: TuiContext = {
     app: { version },
     location: { directory: "/repo" },
     options,
-    ui: { toast: { show: (toast) => toasts.push(toast) } },
+    storage: {
+      memory<Value extends object>(_key: string, { initial }: { readonly initial: Value }) {
+        return [initial, (mutation: (draft: Value) => void) => mutation(initial)];
+      },
+    },
+    ui: {
+      toast: { show: (toast) => recorded.toasts.push(toast) },
+      slot: (claim) => {
+        recorded.claims.push(claim);
+        return () => {
+          recorded.releases += 1;
+        };
+      },
+    },
   };
+  return { context, recorded };
 }
 
 test("a finished task becomes a toast with its status", () => {
-  const toasts: ToastOptions[] = [];
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
@@ -31,23 +56,23 @@ test("a finished task becomes a toast with its status", () => {
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  plugin.setup(toastContext("2.4.3", { binary: "/opt/antakarsa" }, toasts));
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
 
   emit?.(lifecycle("t_1234567890", "finished status=completed outcome=clean_exit"));
-  assert.deepEqual(toasts, [
+  assert.deepEqual(recorded.toasts, [
     { title: "Antakarsa", message: "t_123456 completed (clean_exit)", variant: "info" },
   ]);
 
   emit?.(lifecycle("t_1234567890", "finished status=failed outcome=crashed"));
-  assert.deepEqual(toasts[1], {
+  assert.deepEqual(recorded.toasts[1], {
     title: "Antakarsa",
     message: "t_123456 failed (crashed)",
     variant: "warning",
   });
 });
 
-test("task output is not a status change", () => {
-  const toasts: ToastOptions[] = [];
+test("the sidebar shows the latest indicator and nothing before one", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
@@ -56,13 +81,39 @@ test("task output is not a status change", () => {
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  plugin.setup(toastContext("2.4.3", { binary: "/opt/antakarsa" }, toasts));
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
 
-  emit?.({ id: 1, task_id: "t_1", seq: 1, at: "now", kind: "stdout", message: "hello" });
-  assert.deepEqual(toasts, []);
+  const claim = recorded.claims[0];
+  assert.ok(claim);
+  assert.equal(claim.append, "sidebar.content");
+  assert.equal(claim.render({ sessionID: "ses_1" }), null);
+
+  emit?.(lifecycle("t_1234567890", "finished status=completed outcome=clean_exit"));
+  assert.equal(claim.render({ sessionID: "ses_1" }), "Antakarsa: t_123456 completed (clean_exit)");
+
+  emit?.(lifecycle("t_1234567890", "finished status=failed outcome=crashed"));
+  assert.equal(claim.render({ sessionID: "ses_1" }), "Antakarsa: t_123456 failed (crashed)");
 });
 
-test("cleanup stops the stream it started", () => {
+test("task output is not a status change", () => {
+  let emit: ((event: TaskEvent) => void) | undefined;
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.10.0",
+    startStream({ onEvent }) {
+      emit = onEvent;
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
+
+  emit?.({ id: 1, task_id: "t_1", seq: 1, at: "now", kind: "stdout", message: "hello" });
+  assert.deepEqual(recorded.toasts, []);
+  assert.equal(recorded.claims[0]?.render({ sessionID: "ses_1" }), null);
+});
+
+test("cleanup releases the sidebar claim and stops the stream it started", () => {
   let stops = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
@@ -70,10 +121,13 @@ test("cleanup stops the stream it started", () => {
       return { stop: () => (stops += 1), done: Promise.resolve() };
     },
   });
-  const cleanup = plugin.setup(toastContext("2.4.3", { binary: "/opt/antakarsa" }, []));
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  const cleanup = plugin.setup(context);
   assert.equal(typeof cleanup, "function");
+  assert.equal(recorded.releases, 0);
   (cleanup as () => void)();
   assert.equal(stops, 1);
+  assert.equal(recorded.releases, 1);
 });
 
 test("a v1 host is refused before a stream starts", () => {
@@ -86,7 +140,7 @@ test("a v1 host is refused before a stream starts", () => {
     },
   });
   assert.throws(
-    () => plugin.setup(toastContext("1.4.0", { binary: "/opt/antakarsa" }, [])),
+    () => plugin.setup(tuiContext("1.4.0", { binary: "/opt/antakarsa" }).context),
     /v2 is required/,
   );
   assert.equal(starts, 0);
@@ -102,7 +156,7 @@ test("a contract mismatch is refused before a stream starts", () => {
     },
   });
   assert.throws(
-    () => plugin.setup(toastContext("2.4.3", { binary: "/opt/antakarsa" }, [])),
+    () => plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context),
     /contract mismatch/,
   );
   assert.equal(starts, 0);
@@ -117,11 +171,11 @@ test("followEvents false starts no stream, and an unknown option is refused", ()
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  plugin.setup(toastContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false }, []));
+  plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false }).context);
   assert.equal(starts, 0);
 
   assert.throws(
-    () => plugin.setup(toastContext("2.4.3", { sandbox: true }, [])),
+    () => plugin.setup(tuiContext("2.4.3", { sandbox: true }).context),
     /unknown antakarsa plugin option sandbox/,
   );
 });

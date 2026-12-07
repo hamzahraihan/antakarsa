@@ -42,7 +42,9 @@ The OpenCode v2 package now ships a TUI part that renders toasts: it calls
 and stops the stream from the cleanup function it returns. A real TUI has
 loaded it, started the stream and rendered a task toast (see
 `docs/agents/adapters.md`), so OpenCode v2 is the first host observed rendering
-an indicator. There is still no sidebar entry, and only toasts have been seen.
-A binding still owns when the stream starts and stops; the shim deliberately
-does not start a child without a cleanup path, and the stream remains a library
-for any host without a part of its own.
+an indicator. The part also claims a `sidebar.content` entry with a plain
+string render over the host's reactive storage store (no JSX or peer
+dependencies), but no rendered sidebar has been observed yet, so only toasts
+count as evidence. A binding still owns when the stream starts and stops; the
+shim deliberately does not start a child without a cleanup path, and the
+stream remains a library for any host without a part of its own.

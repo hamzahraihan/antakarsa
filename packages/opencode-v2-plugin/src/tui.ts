@@ -1,9 +1,11 @@
 // The OpenCode v2 TUI part of the Antakarsa plugin.
 //
 // It renders task status the same way the server part reports it: it follows
-// `antakarsa events --json --follow` and turns each lifecycle record into a
-// toast. It decides nothing about the tasks themselves and renders no JSX, so
-// the package keeps no runtime dependency and needs no OpenTUI peers.
+// `antakarsa events --json --follow`, turns each lifecycle record into a
+// toast, and keeps the latest one in a sidebar entry. It decides nothing about
+// the tasks themselves and renders no JSX, so the package keeps no runtime
+// dependency and needs no OpenTUI peers: a slot render may return a string,
+// and the host's own storage store makes that string reactive.
 //
 // The TUI is a separate process from the server, so this part spawns its own
 // stream instead of borrowing the server part's.
@@ -25,15 +27,41 @@ export interface ToastOptions {
   readonly duration?: number;
 }
 
+/** The subset of the v2 slot API this part uses. */
+export interface SlotClaim {
+  readonly append: "sidebar.content";
+  readonly render: (input: { readonly sessionID: string }) => string | null;
+}
+
+/**
+ * The subset of the v2 storage API this part uses. `memory` returns a reactive
+ * store, so a slot render that reads it updates when the plugin writes to it.
+ */
+export interface TuiStorage {
+  memory<Value extends object>(
+    key: string,
+    options: { readonly initial: Value },
+  ): readonly [Value, (mutation: (draft: Value) => void) => void];
+}
+
 /** The subset of the v2 TUI-plugin context this part uses. */
 export interface TuiContext {
   readonly app: { readonly version: string };
   readonly location?: { readonly directory: string };
   readonly options: Readonly<Record<string, unknown>>;
+  readonly storage: TuiStorage;
   readonly ui: {
     readonly toast: { show(options: ToastOptions): void };
+    readonly slot: (claim: SlotClaim) => () => void;
   };
 }
+
+/** What the sidebar entry shows: the latest task indicator, if any. */
+export interface IndicatorState {
+  text: string;
+}
+
+const STATE_KEY = "antakarsa";
 
 export interface TuiPlugin {
   readonly id: string;
@@ -77,6 +105,14 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       const binary = options.binary ?? locateBinary();
       checkContractVersion(deps.probeContractVersion(binary));
 
+      const [state, setState] = context.storage.memory<IndicatorState>(STATE_KEY, {
+        initial: { text: "" },
+      });
+      const release = context.ui.slot({
+        append: "sidebar.content",
+        render: () => (state.text === "" ? null : `Antakarsa: ${state.text}`),
+      });
+
       let stream: EventStream | undefined;
       const repoRoot = options.repoRoot ?? context.location?.directory;
       if (options.followEvents !== false && repoRoot !== undefined) {
@@ -86,6 +122,9 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
           onEvent: (event) => {
             const indicator = indicatorFor(event);
             if (indicator !== undefined) {
+              setState((draft) => {
+                draft.text = indicator.text;
+              });
               context.ui.toast.show(toastFor(indicator));
             }
           },
@@ -93,6 +132,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       }
 
       return () => {
+        release();
         stream?.stop();
       };
     },
