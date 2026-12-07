@@ -54,6 +54,33 @@ argv element, byte for byte, so `ulw` reaches the child untouched.
   `~/.cache/claude` writable, `ANTHROPIC_*` env, `api.anthropic.com`). The Direct
   runner ignores it.
 
+### `gemini` (Gemini CLI)
+
+```
+gemini --prompt=<prompt> --output-format stream-json --skip-trust
+```
+
+`--model` and `--approval-mode` are added only when the task sets them. The
+prompt is one argv element, so it arrives byte for byte and a prompt beginning
+with `-` is never read as a flag. `--skip-trust` is always passed: the working
+directory is a worktree Antakarsa just created, and an untrusted folder
+silently downgrades every approval mode to `default`, which a headless run
+cannot answer. Trust is scoped to the session and approves no action by itself.
+
+- **Completion rule:** process exit. The documented exit codes are 0 success,
+  1 general error, 42 input error and 53 turn limit exceeded, so any non-zero
+  exit is a failure.
+- **Events:** `stream-json` lines (`init`, `message`, `tool_use`, `tool_result`,
+  `error`, `result`); the record fields are only partly documented, so the
+  parser reads `type`, `subtype`, `session_id` and
+  `content`/`message`/`output`/`text`, and keeps everything else as `raw`.
+- **Resume:** unsupported. The CLI resumes by `latest` or a session index, not
+  by session id.
+- **`agent_plugins=none`:** rejected. Gemini CLI loads its extensions and
+  settings from `~/.gemini`.
+- **Sandbox profile:** a draft (`~/.gemini` writable). The Direct runner
+  ignores it.
+
 ### `omo` (native omo)
 
 ```
@@ -229,6 +256,13 @@ outside, and merged after a clean conflict check. The `--format json` record
 shape the adapter parses (`type`, `sessionID`, `part.text`, `part.tool`,
 `part.state`) was confirmed against that run. See the issue #5 comment for the
 transcript.
+
+The `gemini` adapter was checked against the installed Gemini CLI (`v0.51.0`):
+`--version` works, our exact argv is accepted (only an authentication error
+follows), and an unknown flag is rejected, which pins the flag names. No
+headless run was possible: this machine's Gemini account is disabled, so no
+model was called and no stream-json record was captured. The parser stays
+defensive for that reason.
 
 What that run does not cover: no sandbox or write confinement (the Direct
 runner only), no `attach`, and no rendering of indicators by a host binding —

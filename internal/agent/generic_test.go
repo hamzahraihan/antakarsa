@@ -282,8 +282,8 @@ func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
 	}
-	if got := strings.Join(reg.Available(), ","); got != "claude,omo,opencode,third" {
-		t.Fatalf("Available = %q, want claude,omo,opencode,third", got)
+	if got := strings.Join(reg.Available(), ","); got != "claude,gemini,omo,opencode,third" {
+		t.Fatalf("Available = %q, want claude,gemini,omo,opencode,third", got)
 	}
 	if _, ok := reg.Get("third"); !ok {
 		t.Fatal("data-file agent is not registered")
@@ -339,7 +339,7 @@ func TestShippedAgentDefinitionsLoadAndCarryProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
 	}
-	want := "claude,claude-data,omo,omo-data,opencode"
+	want := "claude,claude-data,gemini,omo,omo-data,opencode"
 	if got := strings.Join(reg.Available(), ","); got != want {
 		t.Fatalf("Available = %q, want %q", got, want)
 	}

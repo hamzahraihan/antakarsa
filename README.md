@@ -7,7 +7,7 @@ work. The core is Go; host bindings are TypeScript shims under `packages/` and
 
 The core, the stdio MCP server, the host skills and the real-agent adapters are
 implemented and tested, and every launched agent runs through the `Direct`
-runner. The `claude`, native `omo` and `opencode` adapters are built in, and any
+runner. The `claude`, `gemini`, native `omo` and `opencode` adapters are built in, and any
 other headless agent is added with a data file in `agents/`. The `Agentbox`
 runner and sandbox profiles exist behind a frozen interface contract, but no
 release ships the agentbox binary, so nothing is sandboxed yet and the merge
@@ -83,7 +83,7 @@ always needs `--force`. Only `launch` mode can be sandboxed.
 
 The launched agent is chosen per task with `create_task`'s `agent` argument, or
 for every task with `--agent <name>` or `ANTAKARSA_AGENT`; without any of them,
-the scripted `fake` agent runs. Built-in adapters are `claude`, `omo` and
+the scripted `fake` agent runs. Built-in adapters are `claude`, `gemini`, `omo` and
 `opencode`; any other headless agent is added by dropping a JSON definition into `agents/`
 (or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
 adapter it finds with its version and whether it accepts `agent_plugins=none`.

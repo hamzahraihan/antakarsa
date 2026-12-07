@@ -343,6 +343,120 @@ func TestOpenCodeSandboxProfile(t *testing.T) {
 	}
 }
 
+func TestGeminiBuildCommandPinsFlagsAndPrompt(t *testing.T) {
+	bin := stubBinary(t)
+	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	work := t.TempDir()
+
+	cmd, err := NewGemini(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	want := []string{"--prompt=" + prompt, "--output-format", "stream-json", "--skip-trust"}
+	if cmd.Path != bin {
+		t.Errorf("Path = %q, want %q", cmd.Path, bin)
+	}
+	if len(cmd.Args) != len(want) {
+		t.Fatalf("Args = %v, want %v", cmd.Args, want)
+	}
+	for i := range want {
+		if cmd.Args[i] != want[i] {
+			t.Fatalf("Args[%d] = %q, want %q", i, cmd.Args[i], want[i])
+		}
+	}
+	if cmd.Dir != work {
+		t.Errorf("Dir = %q, want %q", cmd.Dir, work)
+	}
+	if cmd.Stdin != nil {
+		t.Error("gemini takes the prompt as an argument, not on stdin")
+	}
+}
+
+func TestGeminiBuildCommandHonoursOptionalSettings(t *testing.T) {
+	cmd, err := NewGemini(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt:         "p",
+		WorkDir:        t.TempDir(),
+		Model:          "gemini-2.5-pro",
+		PermissionMode: "auto_edit",
+		ExtraArgs:      []string{"--include-directories", "."},
+	})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"--model gemini-2.5-pro", "--approval-mode auto_edit", "--include-directories ."} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Args = %v, want %q", cmd.Args, want)
+		}
+	}
+	if strings.Contains(joined, "--approval-mode") && strings.Contains(joined, "yolo") {
+		t.Fatalf("default command carries a permission bypass: %v", cmd.Args)
+	}
+}
+
+func TestGeminiRejectsPluginsNone(t *testing.T) {
+	_, err := NewGemini(stubBinary(t)).BuildCommand(context.Background(), Request{
+		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot disable host plugins") {
+		t.Fatalf("error = %v, want the plugins-none rejection", err)
+	}
+	if err := ValidateRequest(NewGemini(stubBinary(t)), Request{AgentPlugins: "none"}); err == nil {
+		t.Fatal("ValidateRequest accepted agent_plugins=none for gemini")
+	}
+}
+
+func TestGeminiParseEvent(t *testing.T) {
+	g := NewGemini(stubBinary(t))
+
+	ev, ok := g.ParseEvent([]byte(`{"type":"init","session_id":"s-3","model":"gemini-2.5-pro"}`))
+	if !ok || ev.Type != "init" || ev.SessionID != "s-3" {
+		t.Fatalf("init event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = g.ParseEvent([]byte(`{"type":"message","role":"assistant","content":"hello"}`))
+	if !ok || ev.Type != "message" || ev.Message != "hello" {
+		t.Fatalf("message event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = g.ParseEvent([]byte(`{"type":"tool_use","tool_name":"write_file"}`))
+	if !ok || ev.Type != "tool_use" {
+		t.Fatalf("tool_use event = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = g.ParseEvent([]byte(`plain output`))
+	if !ok || ev.Type != "raw" || ev.Message != "plain output" {
+		t.Fatalf("raw event = %+v ok=%v", ev, ok)
+	}
+
+	if _, ok := g.ParseEvent([]byte(" \r\n")); ok {
+		t.Error("blank line should be ignored")
+	}
+	if _, ok := g.ParseEvent(nil); ok {
+		t.Error("nil line should be ignored")
+	}
+}
+
+func TestGeminiResumeUnsupported(t *testing.T) {
+	if args, ok := NewGemini(stubBinary(t)).Resume("sess-1"); ok || args != nil {
+		t.Fatalf("Resume = %v, %v; want nil, false", args, ok)
+	}
+}
+
+func TestGeminiDetectMissingBinary(t *testing.T) {
+	t.Setenv("PATH", "")
+	info, err := NewGemini("").Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if info.Found {
+		t.Fatalf("missing gemini reported as found: %+v", info)
+	}
+	if !info.Launch || info.Attach {
+		t.Fatalf("modes = launch %v attach %v, want true/false", info.Launch, info.Attach)
+	}
+}
+
 func FuzzAdapterParseEvent(f *testing.F) {
 	generic, err := NewGeneric(Definition{
 		Name:   "fuzz",
@@ -353,7 +467,7 @@ func FuzzAdapterParseEvent(f *testing.F) {
 	if err != nil {
 		f.Fatalf("NewGeneric: %v", err)
 	}
-	adapters := []Agent{NewClaude("bin"), NewOmo("bin"), NewOpenCode("bin"), generic}
+	adapters := []Agent{NewClaude("bin"), NewGemini("bin"), NewOmo("bin"), NewOpenCode("bin"), generic}
 	for _, seed := range []string{`{"type":"result","result":"ok"}`, `{"type":""}`, `not json`, `{"message":{"content":"text"}}`, `{"type":"done","message":"m"}`} {
 		f.Add(seed)
 	}
