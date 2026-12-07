@@ -247,7 +247,13 @@ the server part only.
 The package also ships a toast-only TUI part (`src/tui.ts`, the `./tui` export).
 It follows the same task event stream and shows a task's terminal state as an
 OpenCode toast, with `info` for a clean finish and `warning` for anything else.
-It is unit-tested against a fake TUI context, and it has never been loaded in a
-live TUI: whether OpenCode loads the part, how the toasts look, and whether the
-sidebar is a better place for this are all unverified. No sidebar or slot
-indicator exists yet, and `attach` remains untested.
+
+That part has been loaded by a real TUI: a hidden `opencode --standalone
+--print-logs --log-level debug` in a throwaway repo logged `stage=setup
+plugin=antakarsa role=cli` with no error, and while it ran, `antakarsa events
+--repo <dir> --json --follow` was a live child process — so the part's host and
+contract checks passed, the binary was found, and the stream started. What is
+still unverified is the rendering: no lifecycle event happened during the run,
+so nobody has seen a toast, and nobody has judged whether a toast or a sidebar
+entry is the right surface. No sidebar or slot indicator exists yet, and
+`attach` remains untested.
