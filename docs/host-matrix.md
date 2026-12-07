@@ -28,6 +28,86 @@ Until a row is proven, skills must use `launch`. `attach` is never sandboxed:
 Antakarsa starts no process and cannot confine the host session. If a user asks
 for a sandbox, use `launch`.
 
+## Phase 0 check results
+
+Observed on 2026-12-07 on native Windows 11 with WSL2 Ubuntu 24.04. These are
+partial results: the checks that need `omo`, `codex` or real model runs are
+still blocked (see the end of this section).
+
+| Tool | Windows | WSL2 |
+|---|---|---|
+| `claude` | installed (npm shim) | installed (npm shim via `/mnt/c`) |
+| `opencode` | v2.4.3 | installed (`~/.cargo/bin`) |
+| `gemini` | installed (npm shim) | installed (npm shim via `/mnt/c`) |
+| `agentbox` | not installed | installed (`~/.cargo/bin`) |
+| `bwrap` | n/a | installed |
+| `omo`, `codex`, `omp`/`pi` | not installed | not installed |
+
+**Check 4 (git in a linked worktree whose common git dir is read-only).**
+WSL2, git 2.43.0. From the worktree, `git status`, `git diff` and `git log`
+work. `git add` and `git commit` both fail with
+`Unable to create '.../.git/worktrees/wt/index.lock': Permission denied`, so a
+sandboxed child cannot even stage. `git config core.foo bar` fails with
+`could not lock config file .../.git/config`, and writing a hook under the
+common `.git/hooks` is denied. This matches the policy: Antakarsa stages and
+commits from outside. The blocked `git add`, not only the blocked commit, must
+be documented for the child. Whether a real agent loops on these failures has
+not been observed yet.
+
+**Check 6 (MCP startup, Antakarsa half).** The `initialize` round trip of
+`antakarsa mcp`, measured from process start on Windows: 72.5, 39.8 and 45.0 ms,
+fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget. The
+omo half (whether omo drops slow MCP servers) is not tested.
+
+**Still blocked:** checks 1, 2, 3, 5, 6 (omo half), 7 and the agent halves of
+checks 4 and 8 need `omo` (and `codex` for check 5) installed, plus real model
+runs. None of those agents are installed on this machine.
+
+### opencode as the worked example
+
+`omo` is not available on this machine, so the checks are re-pointed at
+`opencode v2.4.3` in WSL2, which is the host agent used here.
+
+- **Checks 1 and 8 (headless run in a linked worktree).** Observed. A headless
+  `opencode run --standalone --auto --format json` in a linked worktree (`.git`
+  is a file) created its file inside the worktree, left the main tree clean,
+  made no commit, and exited 0. The event types seen were `step_start`, `text`,
+  `tool_use`, `tool`, `step_finish` and `retry`, with `sessionID` and
+  `part.text`/`part.type`, matching what the adapter parses. Provider errors
+  appear as `retry` events (`provider.quota`, `provider.free-limit`, ...) and a
+  later successful attempt still exits 0.
+- **Check 4, agent half (blocked commit).** Partly observed. With the common
+  git dir read-only, opencode created the file, `git add`/`git commit` failed
+  with `Unable to create .../index.lock: Permission denied` (exit 128), and it
+  reported the exact error and stopped instead of looping. That run also hit
+  provider quota fallback and ended with a `provider.no-route` error, so the
+  non-zero exit is not attributable to the git failure alone. Note that
+  opencode records git snapshots internally (events carry `snapshot` hashes),
+  which a read-only common git dir may affect.
+- **Check 6, host half.** Partial. `opencode mcp list` reports configured MCP
+  servers and their status without a model call. The Linux build of
+  `antakarsa mcp` (`antakarsa 0.1.0`, contract 1.10.0) runs in WSL2 and
+  opencode connects to it as a local MCP server. With an 8 s startup delay the
+  server showed `pending` after about 2 s rather than blocking the list, but at
+  0 s delay the status came back `pending` once and `connected` twice, so the
+  list status is racy and does not prove whether a headless run drops a slow
+  server. That needs a real run.
+- **Check 2, subagent part.** The antakarsa MCP server registering 8 tools in a
+  headless host is already recorded above; whether opencode subagents inherit
+  the server is not verified.
+- **Checks 3 and 7 (sandbox probe, concurrency).** Static half of check 3
+  observed. `agentbox 0.1.0` in WSL2 reports bubblewrap 0.9.0 and Landlock
+  ABI 1 enforced. With `--net off` and only the project directory writable:
+  `opencode --version` exits 0, but anything that loads the provider/model
+  list (`opencode models`, `opencode debug agents`) hits the memory limit at
+  4 and 8 GiB and only succeeds at 16 GiB. opencode (bun) reserves far more
+  address space than it uses, so a sandbox profile must allow at least 16 GiB
+  or leave the limit unset. The hard process limit is not enforced without a
+  delegated cgroup v2 subtree (agentbox says so on stderr and observes the
+  count instead). agentbox emits JSON lines: `started`, `stdout`, `limit_hit`,
+  `exited`. The network half (which hosts a model run needs) and check 7 are
+  still pending because the free model quota is exhausted.
+
 ## Indicators from the event stream
 
 `packages/opencode-v2-plugin` and `packages/pi-plugin` each export
