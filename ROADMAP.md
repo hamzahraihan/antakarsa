@@ -9,7 +9,7 @@
 | Any agent or orchestrator as the child (omo is the worked example), `launch` mode, Agentbox runner | Yes, once the gaps below are closed. This is the target. |
 | Any MCP-capable agent or orchestrator as the host (omo, Claude Code, others) | Probably. Needs a Phase 0 check per host (see below). |
 | `attach` mode + agentbox | No, by design. Agentbox confines a process Antakarsa starts. `attach` starts nothing, so it is never sandboxed. Docs and skills must say so. |
-| OpenCode v1 + OmO plugin + agentbox | Possible, but the lowest priority (see decision D1). |
+| OpenCode v2 + OmO plugin + agentbox | Possible, but the lowest priority (see decision D1). |
 
 ## Scope
 
@@ -23,7 +23,7 @@ Treat all of this as claims to verify in Phase 0, not as facts.
 
 ## Gaps in the current brief
 
-1. **Adapter coverage is narrow and closed.** The agent list names Claude Code, Codex, OpenCode v1, oh-my-pi/Pi, Gemini CLI and Copilot CLI. Native omo is missing, and any other agent would need new code. A general tool needs a configurable generic adapter (decision D8) as well as the built-in ones.
+1. **Adapter coverage is narrow and closed.** The agent list names Claude Code, Codex, OpenCode v2, oh-my-pi/Pi, Gemini CLI and Copilot CLI. Native omo is missing, and any other agent would need new code. A general tool needs a configurable generic adapter (decision D8) as well as the built-in ones.
 2. **The launch-plus-orchestrator claim is unverified.** The brief states that `ulw` in a launched prompt starts OmO inside the worktree. That is plausible but untested. Only `attach` is marked unverified.
 3. **Completion is undefined for orchestrators.** A child may exit before its background agents finish, or never exit while a continuation loop runs. The adapter needs a verified completion rule per agent, plus the timeout you already have.
 4. **No sandbox profile.** Agentbox confines writes to a folder, but a real agent needs more than the worktree: its own state and cache directories, its memory or session store, its auth file, and network access to its model providers. omo, for example, keeps memory in a git repository of markdown files and credentials under `~/.omo/agent/`. Without a per-agent profile, the sandboxed agent fails on startup, or the sandbox gets opened so wide it stops meaning anything.
@@ -35,7 +35,7 @@ Treat all of this as claims to verify in Phase 0, not as facts.
 
 ## Decisions
 
-- **D1. Reference agents, not a favourite.** Prove generality with at least three different agents: Claude Code, native omo (an orchestrator that spawns its own subagents) and Codex. Add `omo` to the adapter list and host matrix. Keep the OpenCode v1 plugin and adapter, but move them to the optional phase.
+- **D1. Reference agents, not a favourite.** Prove generality with at least three different agents: Claude Code, native omo (an orchestrator that spawns its own subagents) and Codex. Add `omo` to the adapter list and host matrix. OpenCode v2 is part of the optional Phase 5; v1 is out of scope.
 - **D2. Per-agent sandbox profiles.** Each adapter declares a `SandboxProfile`: read-only paths, writable paths, env variables to pass, network hosts, and notes. The Agentbox runner enforces it. The Direct runner ignores it. All agent-specific knowledge stays in the adapter, consistent with the existing rule.
 - **D3. Git policy for sandboxed launch.** Worktree writable. The repo's common git directory readable but not writable, so status, diff and log work. Commits, branch changes and hook or config edits are blocked, and Antakarsa commits from outside. The adapter must make sure a blocked commit does not trap the agent in a retry loop. How to tell the child it cannot commit without altering the verbatim prompt is an open question for Phase 0 (candidates: an environment variable, or a note file excluded through the worktree's `info/exclude`).
 - **D3b. Credentials.** Mount only the agent's auth file read-only, and restrict network egress to the providers it needs. Never mount the home directory.
@@ -138,7 +138,7 @@ Task dependencies (`depends_on`, for example run B after A merges) would be the 
 
 ## Changes applied to AGENTS.md
 
-All eight changes below are now in AGENTS.md. Items 1 and 2 stay marked as unverified there until Phase 0 passes; revise them then. The `agents/` directory for generic agent definitions and sandbox profiles (D8) was added to the layout as part of this.
+All eight changes below are now in AGENTS.md. Items 1 and 2 stay marked as unverified there until Phase 0 passes; revise them then. The `agents/` directory for generic agent definitions and sandbox profiles (D8) was added to the layout as part of this. The list records the original edit; the later plan change removed OpenCode v1 entirely, so AGENTS.md and `docs/host-matrix.md` now describe v2 only.
 
 1. **Now.** In "Orchestrator plugins", replace "oh-my-openagent (OmO, an OpenCode v1 plugin)" with: "oh-my-openagent (OmO), which ships as a native `omo` agent and as an OpenCode plugin". Add `omo` to the adapter list and to the host table, both marked unverified.
 2. **Now.** Mark "`ulw` in the prompt starts oh-my-openagent inside the worktree" as unverified until Phase 0 check 1 passes.
