@@ -16,7 +16,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains untested. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains unverified: the v2 plugin API does expose `session.move` and a live session was moved into a directory by a plugin (2026-12-08), but no write guard covering subagents has been demonstrated. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Needs a Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
@@ -123,6 +123,45 @@ question keeps it from running for now.
 - **Check 7 (concurrency).** Observed. Three headless opencode runs in three
   separate linked worktrees at the same time all exited 0 and each wrote only
   its own file; nothing crossed between the worktrees.
+
+### opencode attach mechanism (2026-12-08)
+
+The OpenCode v2 server plugin API is richer than the earlier candidate table
+assumed. From <https://opencode.ai/docs/build/plugins/server> and the installed
+`@opencode/plugin` types, a plugin can call
+`ctx.session.move({ sessionID, directory, delivery? })`,
+`ctx.session.update({ sessionID, permissions })` (a `PermissionRuleset` is an
+ordered array of `{ action, resource, effect }`), edit every agent's
+`permissions` through `ctx.agent.transform`, and register a worktree strategy
+through `ctx.worktree.transform`. So a plugin *can* move a live session; the
+open question is confinement.
+
+Observed with free models in WSL2, each in a throwaway git repo under `/tmp`:
+
+- **Move works.** A local plugin's prompt hook called `session.move` to
+  `/tmp/ak-move/wt`. The bash tool then reported `pwd` as `/tmp/ak-move/wt` and
+  its file was created there, not in the original directory. A subagent later
+  inherited that moved working directory too (its relative write landed in the
+  worktree).
+- **Session-scoped deny covers the main session only.** With
+  `permissions: [{ action: "edit", resource: "<repo>/**", effect: "deny" }]`
+  set through `session.update`, the main session's write to the repo was
+  rejected (`permission.rejected`) while a write in the worktree succeeded.
+  An `explorer` subagent started afterwards still wrote into the repo, so the
+  rule was not inherited by that child, although the docs say child sessions
+  inherit the rules in effect when they are created.
+- **Agent-level deny had no observed effect.** Appending the same rule to every
+  agent through `agent.transform` did not block either the main session or the
+  subagent.
+- **Config-level deny is scoped by location.** With the rule in
+  `.opencode/opencode.json`, the moved main session was *not* blocked, while a
+  subagent session created in the repo *was*. Likely the rules load per
+  location and the moved session sits in the worktree, which has no config;
+  not yet proven.
+
+Consequence: `attach` is technically reachable for OpenCode v2 through
+`session.move`, but no write guard that also covers subagents has been
+demonstrated, so `attach` stays unverified and `launch` stays the default.
 
 ## Indicators from the event stream
 
