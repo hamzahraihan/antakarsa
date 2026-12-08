@@ -75,6 +75,15 @@ type Sandbox interface {
 	Build(cmd agent.Command, profile agent.Profile, spec SandboxSpec) (agent.Command, error)
 }
 
+// LineFilter is an optional Sandbox extension. A sandbox that wraps the
+// child's output in its own protocol implements it so the runner sees the
+// child's lines: FilterLine returns the stream and line to forward, or
+// keep=false to drop the line. It runs before violation collection, so a
+// filter may synthesize the violation shape ParseViolation accepts.
+type LineFilter interface {
+	FilterLine(stream Stream, line []byte) (Stream, []byte, bool)
+}
+
 // Agentbox starts an agent inside a sandbox. An agent with no profile is
 // refused: an unconfined launch must never happen by accident. The Direct
 // runner remains the only option for agents without a profile.
@@ -122,16 +131,23 @@ func (a Agentbox) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Resu
 
 	var mu sync.Mutex
 	violations := []Violation{}
-	onLine := hooks.OnLine
-	hooks.OnLine = func(stream Stream, line []byte) {
+	forward := hooks.OnLine
+	collect := func(stream Stream, line []byte) {
 		if v, ok := ParseViolation(line); ok {
 			mu.Lock()
 			violations = append(violations, v)
 			mu.Unlock()
 		}
-		if onLine != nil {
-			onLine(stream, line)
+		if forward != nil {
+			forward(stream, line)
 		}
+	}
+	// The filter must run before the collector: it turns a sandbox's protocol
+	// envelope into the violation shape the collector records.
+	if filter, ok := a.Sandbox.(LineFilter); ok {
+		hooks.OnLine = filterLines(filter, collect)
+	} else {
+		hooks.OnLine = collect
 	}
 
 	result, err := (Direct{}).Run(ctx, wrapped, hooks)
@@ -139,4 +155,14 @@ func (a Agentbox) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Resu
 	result.Violations = violations
 	mu.Unlock()
 	return result, err
+}
+
+// filterLines applies a sandbox's output filter before the caller sees a line.
+func filterLines(filter LineFilter, next func(Stream, []byte)) func(Stream, []byte) {
+	return func(stream Stream, line []byte) {
+		stream, line, keep := filter.FilterLine(stream, line)
+		if keep && next != nil {
+			next(stream, line)
+		}
+	}
 }

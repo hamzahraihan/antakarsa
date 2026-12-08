@@ -1,27 +1,29 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 )
 
-// agentboxCLI is a stand-in Sandbox implementation that shells out to the
-// real `agentbox` binary. The CLI's interface contract is frozen:
+// agentboxCLI runs an agent under the real `agentbox` binary:
 //
-//	agentbox run --profile <json-file> --violations-json -- <agent...>
+//	agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>]
+//	    [--cpu-limit <seconds>] [--memory-limit <bytes>] [--timeout <seconds>]
+//	    -- <agent-path> <agent-args...>
 //
-// where <json-file> is an object with the SandboxSpec paths plus the
-// agent.Profile arrays. Violations are printed one JSON object per line on
-// stdout in the same shape ParseViolation accepts.
+// agentbox prints one JSON event per line on stdout (schema version 1). The
+// adapter unwraps the child's stdout and stderr and turns a `denied` event into
+// an Antakarsa violation. Anything the profile asks for that agentbox cannot
+// honour makes Build fail; it is never silently dropped.
 type agentboxCLI struct {
 	binary string
 }
@@ -44,119 +46,234 @@ func NewAgentboxCLI(binaryPath string) (Sandbox, error) {
 // Name implements Sandbox.
 func (s agentboxCLI) Name() string { return "agentbox" }
 
+// agentboxKeptEnv is the child environment agentbox constructs: an empty
+// environment plus this allowlist. Inherited API keys are deliberately never
+// passed, so a profile naming one cannot be honoured.
+var agentboxKeptEnv = map[string]bool{
+	"PATH": true,
+	"HOME": true,
+	"LANG": true,
+	"TERM": true,
+}
+
 // Build implements Sandbox.
 func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec SandboxSpec) (agent.Command, error) {
-	dir := cmd.Dir
-	if dir == "" {
-		dir = "."
+	if spec.Worktree == "" {
+		return agent.Command{}, fmt.Errorf("runner: agentbox: a worktree is required")
 	}
-	profileFile := filepath.Join(dir, ".antakarsa-agentbox.json")
-
-	data, err := marshalAgentboxProfile(profile, spec)
-	if err != nil {
+	if err := checkAgentboxProfile(profile, spec); err != nil {
 		return agent.Command{}, err
 	}
-	if err := os.WriteFile(profileFile, data, 0o600); err != nil {
-		return agent.Command{}, fmt.Errorf("runner: agentbox: write profile: %w", err)
-	}
 
-	args := []string{
-		"run",
-		"--profile", profileFile,
-		"--violations-json",
-		"--",
-		cmd.Path,
+	args := []string{"run", "--project", spec.Worktree, "--json"}
+	var temporary string
+	if len(profile.NetworkHosts) > 0 {
+		configFile, dir, err := writeProxyConfig(profile.NetworkHosts)
+		if err != nil {
+			return agent.Command{}, err
+		}
+		temporary = dir
+		args = append(args, "--net", "proxy", "--config", configFile)
+	} else {
+		// Always explicit: the recorded mode is the mode that ran even if
+		// agentbox's own default changes.
+		args = append(args, "--net", "off")
 	}
+	if spec.Limits.CPUSeconds > 0 {
+		args = append(args, "--cpu-limit", strconv.Itoa(spec.Limits.CPUSeconds))
+	}
+	if spec.Limits.MemoryBytes > 0 {
+		args = append(args, "--memory-limit", strconv.FormatInt(spec.Limits.MemoryBytes, 10))
+	}
+	if spec.Limits.WallClockSeconds > 0 {
+		args = append(args, "--timeout", strconv.Itoa(spec.Limits.WallClockSeconds))
+	}
+	args = append(args, "--", cmd.Path)
 	args = append(args, cmd.Args...)
 
-	env := JoinEnv(cmd.Env, profile.Env)
 	wrapped := agent.Command{
-		Path:    s.binary,
-		Args:    args,
-		Dir:     cmd.Dir,
-		Env:     env,
-		Stdin:   cmd.Stdin,
-		Cleanup: func() error { return os.Remove(profileFile) },
+		Path:  s.binary,
+		Args:  args,
+		Dir:   cmd.Dir,
+		Env:   cmd.Env,
+		Stdin: cmd.Stdin,
+	}
+	if temporary != "" {
+		wrapped.Cleanup = func() error { return os.RemoveAll(temporary) }
 	}
 	return wrapped, nil
 }
 
-// agentboxProfileDocument is the JSON document the agentbox CLI reads. It
-// mirrors SandboxSpec plus the agent's Profile so the CLI owns the
-// validation; Antakarsa only hands over the paths and arrays it knows.
-type agentboxProfileDocument struct {
-	Worktree      string          `json:"worktree"`
-	CommonGitDir  string          `json:"common_git_dir"`
-	MainTree      string          `json:"main_tree"`
-	Home          string          `json:"home"`
-	ReadOnlyPaths []string        `json:"read_only_paths,omitempty"`
-	WritablePaths []string        `json:"writable_paths,omitempty"`
-	Env           []string        `json:"env,omitempty"`
-	NetworkHosts  []string        `json:"network_hosts,omitempty"`
-	Limits        *limitsDocument `json:"limits,omitempty"`
-}
-
-// limitsDocument is the resource block. Bytes and seconds are unquoted so the
-// sandbox does not have to parse duration or size strings.
-type limitsDocument struct {
-	CPUSeconds       int   `json:"cpu_seconds,omitempty"`
-	MemoryBytes      int64 `json:"memory_bytes,omitempty"`
-	WallClockSeconds int   `json:"wall_clock_seconds,omitempty"`
-}
-
-func marshalAgentboxProfile(p agent.Profile, spec SandboxSpec) ([]byte, error) {
-	// A profile names the variables the child keeps; the sandbox reads their
-	// values from its own environment. An assignment would put a secret into a
-	// file inside the agent's writable worktree, so it is refused here rather
-	// than written and leaked.
-	for _, entry := range p.Env {
-		if entry == "" || strings.ContainsRune(entry, '=') {
-			return nil, fmt.Errorf(
-				"runner: agentbox: profile env entry %q is not a variable name; a profile lists names and the sandbox reads their values from its own environment",
-				entry,
+// checkAgentboxProfile refuses what agentbox cannot enforce. agentbox makes
+// every path outside the project read-only and grants writes only inside the
+// project, its ephemeral HOME and /tmp; it starts the child with a fixed
+// environment allowlist. Silently narrowing the boundary is what the contract
+// forbids, so each unhonourable field is an error.
+func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
+	for _, name := range profile.Env {
+		if name == "" || strings.ContainsRune(name, '=') {
+			return fmt.Errorf("runner: agentbox: profile env entry %q is not a variable name", name)
+		}
+		if !agentboxKeptEnv[name] {
+			return fmt.Errorf(
+				"runner: agentbox: cannot keep environment variable %q; agentbox starts the child with only PATH, HOME, LANG and TERM, and credentials must come from its credential proxy or files",
+				name,
 			)
 		}
 	}
-	doc := agentboxProfileDocument{
-		Worktree:      spec.Worktree,
-		CommonGitDir:  spec.CommonGitDir,
-		MainTree:      spec.MainTree,
-		Home:          spec.Home,
-		ReadOnlyPaths: p.ReadOnlyPaths,
-		WritablePaths: p.WritablePaths,
-		Env:           p.Env,
-		NetworkHosts:  p.NetworkHosts,
-	}
-	if !spec.Limits.Empty() {
-		doc.Limits = &limitsDocument{
-			CPUSeconds:       spec.Limits.CPUSeconds,
-			MemoryBytes:      spec.Limits.MemoryBytes,
-			WallClockSeconds: spec.Limits.WallClockSeconds,
+	for _, path := range profile.WritablePaths {
+		if !withinWorktree(spec.Worktree, path) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; agentbox writes only inside the worktree",
+				path,
+			)
 		}
 	}
-	data, err := json.Marshal(&doc)
+	guarded := append([]string{spec.CommonGitDir, spec.MainTree, spec.Home}, profile.ReadOnlyPaths...)
+	for _, path := range guarded {
+		if path != "" && withinWorktree(spec.Worktree, path) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q read-only inside the writable worktree",
+				path,
+			)
+		}
+	}
+	return nil
+}
+
+// withinWorktree reports whether path resolves inside worktree.
+func withinWorktree(worktree, path string) bool {
+	root, err := filepath.Abs(worktree)
 	if err != nil {
-		return nil, fmt.Errorf("runner: agentbox: encode profile: %w", err)
+		return false
 	}
-	// Pretty-print so a rejected launch can be read without re-running.
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, data, "", "  "); err != nil {
-		return nil, fmt.Errorf("runner: agentbox: indent profile: %w", err)
+	target, err := filepath.Abs(path)
+	if err != nil {
+		return false
 	}
-	return buf.Bytes(), nil
+	rel, err := filepath.Rel(resolvePath(root), resolvePath(target))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvePath resolves symlinks in every prefix that exists and keeps the
+// remainder as given, so a path that is about to be created still compares
+// against a resolved root. macOS reports /var as /private/var, and the caller
+// never sees the difference.
+func resolvePath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(resolvePath(parent), filepath.Base(path))
+}
+
+// writeProxyConfig writes a private agentbox config that allows exactly hosts
+// in proxy mode. The directory is outside the worktree so the agent cannot
+// edit its own egress policy. The caller removes dir when the Run ends.
+func writeProxyConfig(hosts []string) (file, dir string, err error) {
+	dir, err = os.MkdirTemp("", "antakarsa-agentbox-")
+	if err != nil {
+		return "", "", fmt.Errorf("runner: agentbox: create proxy config directory: %w", err)
+	}
+	var text strings.Builder
+	text.WriteString("[proxy]\nallow = [")
+	for i, host := range hosts {
+		if !validHost(host) {
+			os.RemoveAll(dir)
+			return "", "", fmt.Errorf("runner: agentbox: invalid network host %q", host)
+		}
+		if i > 0 {
+			text.WriteString(", ")
+		}
+		text.WriteString(strconv.Quote(host))
+	}
+	text.WriteString("]\n")
+
+	file = filepath.Join(dir, "agentbox.toml")
+	if err := os.WriteFile(file, []byte(text.String()), 0o600); err != nil {
+		os.RemoveAll(dir)
+		return "", "", fmt.Errorf("runner: agentbox: write proxy config: %w", err)
+	}
+	return file, dir, nil
+}
+
+// validHost keeps the host list to plain hostnames: agentbox matches exact
+// hostnames, and quoting must not be breakable from a host value.
+func validHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// agentboxEvent is one line of agentbox's --json stream (schema version 1).
+type agentboxEvent struct {
+	Version      int    `json:"version"`
+	Type         string `json:"type"`
+	Text         string `json:"text"`
+	Kind         string `json:"kind"`
+	Path         string `json:"path"`
+	PolicyChange string `json:"policy_change"`
+}
+
+// FilterLine implements LineFilter. It unwraps agentbox's JSON envelope so the
+// runner forwards the child's own lines, and turns a denied event into the
+// violation shape ParseViolation accepts. A line that is not a version 1
+// envelope passes through unchanged: agentbox's own messages are plain stderr,
+// and a truncated final event must not disappear.
+func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, bool) {
+	var event agentboxEvent
+	if err := json.Unmarshal(line, &event); err != nil || event.Version != 1 {
+		return stream, line, true
+	}
+	switch event.Type {
+	case "stdout":
+		return StreamStdout, []byte(strings.TrimSuffix(event.Text, "\n")), event.Text != ""
+	case "stderr":
+		return StreamStderr, []byte(strings.TrimSuffix(event.Text, "\n")), event.Text != ""
+	case "denied":
+		reason := strings.TrimSpace(event.Kind + " " + event.PolicyChange)
+		data, err := json.Marshal(Violation{Operation: "denied", Path: event.Path, Reason: reason})
+		if err != nil {
+			return stream, line, true
+		}
+		return StreamStdout, data, true
+	case "limit_hit":
+		return StreamStderr, []byte("agentbox: limit hit: " + event.Kind), true
+	default:
+		// started and exited carry no child output; the exit code comes from
+		// the process status.
+		return stream, nil, false
+	}
 }
 
 // AgentboxContractVersion is the version of the interface in
-// docs/agentbox-contract.md: the argv layout, the profile document fields and
-// the violation shape. It is not the Antakarsa tool contract, and it does not
+// docs/agentbox-contract.md: the argv layout, the event translation and the
+// violation shape. It is not the Antakarsa tool contract, and it does not
 // appear in any --json output yet. Bump it here and in that document together.
-const AgentboxContractVersion = 1
+const AgentboxContractVersion = 2
 
-// requiredFlags are the agentbox flags the frozen argv layout depends on. The
-// list is deliberately small: these are the flags a launch cannot work
-// without, and doctor checks them against the installed binary's help text so
-// an upstream rename is visible before a task runs.
-var requiredFlags = []string{"--profile", "--violations-json"}
+// requiredFlags are the agentbox flags the argv layout depends on. The list is
+// deliberately small: these are the flags a launch cannot work without, and
+// doctor checks them against the installed binary's help text so an upstream
+// rename is visible before a task runs.
+var requiredFlags = []string{
+	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit",
+}
 
 // MissingFlags reports which required flags do not appear in a `run --help`
 // text. An empty result means the text advertises all of them. The check is a
@@ -188,29 +305,3 @@ func ProbeFlags(ctx context.Context, binary string) ([]string, error) {
 // IsViolation is a convenience alias for ParseViolation so callers can
 // import runner and use the shorter name.
 func IsViolation(line []byte) (Violation, bool) { return ParseViolation(line) }
-
-// JoinEnv merges the base environment with extra KEY=VALUE strings, keeping
-// the first occurrence of each key and preserving order.
-func JoinEnv(base []string, extra []string) []string {
-	if len(extra) == 0 {
-		return base
-	}
-	index := map[string]int{}
-	for i, kv := range base {
-		if eq := strings.IndexByte(kv, '='); eq >= 0 {
-			index[kv[:eq]] = i
-		}
-	}
-	out := append([]string{}, base...)
-	for _, kv := range extra {
-		eq := strings.IndexByte(kv, '=')
-		if eq < 0 {
-			continue
-		}
-		if _, exists := index[kv[:eq]]; exists {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}

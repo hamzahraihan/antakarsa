@@ -1,9 +1,9 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 1.** Frozen on the Antakarsa side. It has never been
-exercised against a real `agentbox` binary: Antakarsa implements its half in
-`internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go` and tests
-it against a stand-in. Everything a conforming `agentbox` must do is below.
+**Contract version: 2.** Frozen on the Antakarsa side. Antakarsa implements its
+half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
+and tests it against a stand-in. Everything a conforming `agentbox` must do is
+below.
 
 This document is the source of truth for the interface. The same facts exist as
 code, and `internal/runner/contract_doc_test.go` fails when the two drift, so a
@@ -22,162 +22,178 @@ The failure mode to design against is the quiet one: an agent that is only
 a profile field was ignored. Every rule below is therefore fail-closed, and a
 conforming binary must refuse work it cannot honour rather than approximate it.
 
-## What Antakarsa needs
-
-| Antakarsa needs | `agentbox` provides | Antakarsa side |
-|---|---|---|
-| Start a command at a working directory with an argv array | `agentbox run … -- <path> <args…>` | `agentboxCLI.Build` appends `cmd.Args` unchanged |
-| Extra writable paths | `writable_paths` | `agent.Profile.WritablePaths` |
-| Extra read-only paths | `read_only_paths` | `agent.Profile.ReadOnlyPaths` |
-| Environment allow-list | `env` names | `agent.Profile.Env` |
-| Network allow-list by host | `network_hosts` | `agent.Profile.NetworkHosts` |
-| CPU, memory and wall-clock ceilings | `limits` | `runner.Limits` |
-| Pass-through stdio and the real exit code | must not buffer, prefix or re-code | `Direct` runs the wrapped command |
-| Machine-readable violations | one JSON object per line | `runner.ParseViolation` |
-| `--version` and a stable flag set | both | `antakarsa doctor` probes them |
-
-Nothing else is required: no daemon, no socket, no database, no MCP, no opinion
-about git or the merge gate.
+**Version 2 replaces a contract that never ran.** Version 1 described
+`agentbox run --profile <json> --violations-json`, an interface `agentbox` does
+not publish; no Antakarsa release ships an `agentbox` binary, and version 1
+has not been exercised against a real one. Version 2 describes the interface
+`agentbox` actually documents: `run --project ... --json ...`.
 
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
 
 ```
-agentbox run --profile <path> --violations-json -- <agent-path> <agent-args…>
+agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
+  [--cpu-limit <seconds>] [--memory-limit <bytes>] [--timeout <seconds>] \
+  -- <agent-path> <agent-args...>
 ```
 
-- **`run`** — the only subcommand Antakarsa uses.
-- **`--profile <path>`** — the profile document below. Antakarsa writes it to
-  `.antakarsa-agentbox.json` in the command's working directory with mode `0600`,
-  before the sandbox starts, and deletes it when the child has been reaped. It
-  holds paths and variable *names*, never a secret. If Antakarsa itself is killed
-  before it reaps the child, the file can be left behind as an untracked file in
-  the worktree.
-- **`--violations-json`** — enables the violation stream below. Antakarsa always
-  passes it; a binary that ignores it loses only its own diagnostics.
-- **`--`** — every argument after it is the child argv. Antakarsa never quotes,
-  joins, reorders or rewrites it, and it includes the prompt verbatim. The child
-  is started with that argv and nothing added.
+- **`run`** is the only subcommand Antakarsa uses.
+- **`--project <worktree>`** makes the task worktree the one durable writable
+  directory. agentbox canonicalizes it and refuses `/`, a home directory, or an
+  ancestor of one.
+- **`--json`** selects the versioned event stream below. Antakarsa never parses
+  the human-readable output.
+- **`--net`** is always explicit, `off` included, so the recorded mode is the
+  mode that ran even if agentbox's default changes. With hosts it is `proxy`
+  plus a `--config` file holding the exact allowlist.
+- **limits** map one to one: `limits.cpu_seconds` → `--cpu-limit`,
+  `limits.memory_bytes` → `--memory-limit`, `limits.wall_clock_seconds` →
+  `--timeout`. A zero limit is not passed and keeps agentbox's default.
+- **`--`** ends agentbox's flags. Every argument after it is the child argv,
+  passed verbatim.
 - **Working directory, stdin, stdout, stderr and exit status belong to the
-  child.** Antakarsa records output as it arrives and treats both streams as the
-  agent's own, so `agentbox` must not inject framing, prefixes, timing lines or
-  progress chatter into them. A line that is not a violation is the agent's.
-- **`agentbox run --help`** must advertise `--profile` and `--violations-json`.
+  child.** agentbox must not inject framing, prefixes, timing lines or progress
+  chatter into the child's streams. agentbox's own messages go to its stderr.
+- **`agentbox run --help`** must advertise every flag in `requiredFlags`.
   `antakarsa doctor` reads the help text and treats a missing flag as a
-  configuration error that is visible before any task runs.
+  configuration error visible before any task runs.
 - **`agentbox --version`** prints one line; `doctor` reports it verbatim.
 
 ### Environment
 
-Antakarsa starts the sandbox with its own full environment, including the API
-keys the agent needs, plus `ANTAKARSA_DEPTH=1`. Filtering it is `agentbox`'s job:
-the child must start with only the variables named in the profile's `env` array,
-so that a credential the profile does not name cannot reach the child by
-accident. This is why `env` holds names and never `NAME=value` — the value is
-already in the sandbox's own environment, and copying it into the profile
-document would put it in a file inside the agent's writable worktree.
+agentbox starts the child with an empty environment plus a fixed allowlist:
+`PATH`, `HOME` (a sandbox-local directory, not the host home), `LANG` and
+`TERM`. Antakarsa therefore cannot ask for any other variable, and does not
+try: an env name outside that set is refused before launch. Credentials enter
+through agentbox's credential proxy or through files Antakarsa places in the
+worktree, never through inherited environment variables.
 
-## The profile document
+## Paths
 
-One JSON object, written by Antakarsa, read once by `agentbox`.
+The worktree is the only durable writable directory; agentbox also gives the
+child a writable sandbox `HOME` and a private `/tmp`, both discarded when the
+Run ends.
 
-| Field | Type | Meaning |
+| Path | Antakarsa's intent | Under agentbox |
 |---|---|---|
-| `worktree` | string | The task worktree: the only directory writable by default. |
-| `common_git_dir` | string | The repository's git directory: readable, never writable, so `status`, `diff` and `log` work and commits do not. |
-| `main_tree` | string | The user's working tree: never writable, not even when it is the parent of `worktree`. |
-| `home` | string | The user's home directory: never writable. Credentials are mounted read-only, one file at a time. |
-| `read_only_paths` | []string, optional | Extra paths the child may read but not write: auth files, config, caches. |
-| `writable_paths` | []string, optional | Extra paths the child may write: agent state, caches, memory stores. |
-| `env` | []string, optional | Variable names the child keeps. An entry containing `=` is invalid. |
-| `network_hosts` | []string, optional | Hosts the child may reach. An absent or empty list means no network. |
-| `limits` | object, optional | Omitted entirely when no ceiling is set. |
-| `limits.cpu_seconds` | int | Total CPU seconds for the child and its process group. |
-| `limits.memory_bytes` | int | Peak bytes for the child and its process group. |
-| `limits.wall_clock_seconds` | int | Wall-clock ceiling, taken from the task timeout, so a runaway child cannot outlive its task. |
+| `worktree` | the only writable directory | `--project` |
+| `common_git_dir` | readable, never writable | the host root is mounted read-only, so no flag is needed |
+| `main_tree` | never writable | read-only by the same mount |
+| `home` | never writable; credentials mounted read-only, one file at a time | read-only by the same mount; the child's `HOME` is agentbox's sandbox directory, and agentbox hides host credential directories |
+| `read_only_paths` | readable, never writable | read-only by the same mount |
+| `writable_paths` | extra writable directories | accepted only inside the worktree |
 
-Paths are passed as Antakarsa resolved them, but that is not a reason to trust
-them: `agentbox` must resolve symlinks and re-check containment itself, because
-a path that was inside the worktree at launch time can be replaced afterwards.
+Because those paths are read-only only while they stay outside the worktree,
+Antakarsa refuses `common_git_dir`, `main_tree`, `home` or a read-only path that
+resolves inside the worktree: inside it, they would be writable. A writable path
+outside the worktree is refused too, because agentbox grants writes nowhere
+else.
+
+## The JSON event stream
+
+One object per line on stdout, each with a `version` field. Version 1 is
+additive only: a consumer must reject or ignore an unknown version, never
+guess.
+
+```json
+{"version":1,"type":"started","command":["true"]}
+{"version":1,"type":"stdout","text":"line\n"}
+{"version":1,"type":"stderr","text":"warning\n"}
+{"version":1,"type":"denied","path":"/home/me/.claude/settings.json","kind":"write","policy_change":"allow_write"}
+{"version":1,"type":"limit_hit","kind":"CPU limit"}
+{"version":1,"type":"exited","code":0,"timed_out":false}
+```
+
+| `type` | Fields | Antakarsa's handling |
+|---|---|---|
+| `started` | `command` | dropped |
+| `stdout` | `text` | forwarded to the child's stdout |
+| `stderr` | `text` | forwarded to the child's stderr |
+| `denied` | `path`, `kind`, `policy_change` | becomes a violation (below) |
+| `limit_hit` | `kind` | forwarded as `agentbox: limit hit: <kind>` on stderr |
+| `exited` | `code`, `timed_out` | dropped; the process exit code is authoritative |
+
+A line that is not a version 1 envelope is forwarded unchanged: agentbox's own
+stderr and any future event type must not be swallowed.
 
 ## Violations
 
-One JSON object per line, on stdout:
+One JSON object per line, in the shape Antakarsa's `ParseViolation` accepts:
 
 ```json
-{"op":"write","path":"/home/me/.claude/settings.json","reason":"outside the worktree"}
+{"op":"denied","path":"/home/me/.claude/settings.json","reason":"write allow_write"}
 ```
 
-- `op` and `path` must be non-empty; a line missing either is not a violation and
-  is treated as agent output.
+- `op` and `path` are non-empty; a line missing either is not a violation and is
+  treated as agent output.
 - `reason` is free text for a human and carries no machine meaning.
-- Antakarsa collects every violation into `get_status.violations` and still
-  passes the line to the task log unchanged, so a host sees the blocked action
-  without losing the agent's own output.
 - A violation changes neither the child's exit code nor the task status. It is
   evidence, not a verdict: the merge gate and the checks decide what happens to
   the work.
 
+Only `denied` events can be reported live. Other blocked writes fail with
+`EACCES` and are recorded in agentbox's own violation log under
+`$HOME/.local/share/agentbox/violations.jsonl`, which `agentbox log
+--violations` reads.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| the child's own | passed through unchanged |
+| `123` | a resource limit or budget was hit |
+| `124` | the wall-clock timeout |
+| `125` | sandbox setup or policy error |
+
+Antakarsa records the code as the task's exit and reads the event stream for
+the reason; a non-zero code alone is not a diagnosis.
+
 ## Fail-closed rules
 
-`agentbox` must exit non-zero, with a message on stderr, and start no child when:
+Antakarsa refuses to start the task, with an error and no child process, when:
 
-- `--profile` is missing, unreadable, not a JSON object, or names a path it
-  cannot honour;
-- an `env` entry is an assignment (`NAME=value`) or is empty;
-- it cannot restrict network egress to the listed hosts, or cannot enforce a
-  limit that was requested;
-- any required capability is unavailable on the platform.
+- there is no sandbox,
+- the worktree is empty,
+- the command's directory resolves outside the worktree,
+- the profile names an environment variable agentbox cannot keep,
+- a writable path lies outside the worktree,
+- a read-only path (including `common_git_dir`, `main_tree` or `home`) lies
+  inside the worktree.
 
-Falling back to an unconfined launch is a contract violation. A task must fail
-and say why, not succeed quietly.
-
-Antakarsa refuses before `agentbox` is ever started when: the runner has no
-sandbox, the agent has no profile (all four arrays empty), no worktree is given,
-the command's working directory resolves outside the worktree, or the sandbox
-cannot build its command. Those checks are Antakarsa's and do not need
-duplicating.
+agentbox must likewise exit non-zero and start no child when it cannot enforce
+a requested limit or layer. Falling back to an unconfined launch is a contract
+violation.
 
 ## How the contract is checked today
 
-Antakarsa's half is pinned by tests against a stand-in binary:
+`internal/runner/agentbox_binary_test.go` pins the argv, the proxy config, the
+event translation and the refusals; `internal/runner/agentbox_test.go` pins
+profile delivery and process-group teardown; `internal/runner/contract_doc_test.go`
+keeps this document in sync with the code; `test/agentboxstandin` is a
+cross-platform double of the CLI; `test/e2e` drives the whole seam.
 
-- `internal/runner/agentbox_binary_test.go` — the exact argv prefix, the profile
-  document's fields and omitted limits, env handling, violation collection, exit
-  code preservation, and the required-flag probe.
-- `internal/runner/agentbox_test.go` — refusals (no sandbox, no profile, no
-  worktree, escape from the worktree), pass-through, cancellation and process
-  group kill.
-- `internal/runner/contract_doc_test.go` — this document still matches the code.
+None of that is enforcement. The stand-in confines nothing. The five
+conformance scenarios that need a real binary are:
 
-None of that is enforcement. Real conformance is still unmet, and until it is
-recorded `docs/security.md` must not claim a sandbox exists:
-
-1. A task with `--sandbox` where the child writes outside the worktree and to
-   `main_tree`: both blocked, both in `get_status.violations`, task not clean.
-2. Reading `common_git_dir` succeeds; a commit from inside the child fails
-   without trapping it in a retry loop.
-3. Egress to a host absent from `network_hosts` is refused, and the provider
-   host present in the list works.
-4. `--profile` omitted, and a profile with an `env` assignment: both refused,
-   no child started.
+1. a write outside the worktree and a write to `main_tree` are both blocked and
+   recorded;
+2. `common_git_dir` is readable but a commit fails;
+3. egress is limited to the listed hosts under `--net proxy`;
+4. an unsupported env name or profile field is refused with no child;
 5. `doctor` reports the binary, its version and `flags_ok`.
 
 ## Change control
 
-`AgentboxContractVersion` in `internal/runner/agentbox_binary.go` and the number
-at the top of this file move together. Renaming a flag or a field, changing the
-violation shape, or changing what a field means is a contract change: bump it
-here, in the constant, and in `agentbox` in the same release. Adding an optional
-field is a minor change and must be ignored safely by an older binary.
+`AgentboxContractVersion` and the number at the top of this document move
+together. Renaming a flag or field, changing the violation shape or changing a
+field's meaning is a contract change across both repositories. Adding an
+optional event type is minor and must be ignored safely by older consumers.
 
-## Open questions
+Windows is not covered yet: agentbox has no native Windows backend, so on
+Windows Antakarsa reports the sandbox as unavailable and refuses a sandboxed
+task instead of running it unconfined.
 
-- Whether `agentbox` should receive only the allow-listed variables instead of
-  the whole environment with a filter. The filter is the current rule because it
-  needs no secret to cross the process boundary twice.
-- How limits are enforced on Windows, where the process-group and CPU-accounting
-  primitives differ from POSIX.
-- Whether `doctor` should also report the contract version the binary claims.
-  It cannot today, because no binary advertises one.
+Open questions: whether agentbox should expose extra read-only and writable
+paths and an environment allowlist, which would let more of the original profile
+map; and whether `doctor` should report the binary's contract version.
