@@ -5,7 +5,7 @@ skills, but the host-specific checks in `ROADMAP.md` Phase 0 are still
 outstanding. All cells below are unverified. A demo on a real host shows that a
 workflow can run; it does not promote a host or orchestrator claim to verified.
 
-Phase 3 adds launch adapters for `claude` and native `omo`, plus data-file agents
+Phase 3 adds launch adapters for `opencode`, `claude` and native `omo`, plus data-file agents
 through the generic adapter. Those adapters are still driven by the Direct
 runner, which is not a sandbox and does not move a host session into the
 worktree, so they change no cell in this table: `launch` works through the CLI
@@ -18,7 +18,7 @@ including completion rules and how to add an agent with a data file, are in
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
 | OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains untested. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
-| native omo | unverified | unverified | Worked example in the roadmap; needs Phase 0 check. |
+| native omo | unverified | unverified | Needs a Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
 | Gemini CLI | unverified | unverified | Adapter still to be written. |
 | Copilot CLI | unverified | unverified | Adapter still to be written. |
