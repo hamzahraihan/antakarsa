@@ -119,8 +119,8 @@ unobserved with a clean exit code.
   fetched for the model catalog but is not required when `-m` names the model.
   A full run with tools hit the memory limit at 16 GiB and succeeded at 32 GiB
   (host RAM is about 8 GB; this is reserved address space, not usage).
-- **Check 7 (concurrency).** Observed. Two headless opencode runs in two
-  separate linked worktrees at the same time both exited 0 and each wrote only
+- **Check 7 (concurrency).** Observed. Three headless opencode runs in three
+  separate linked worktrees at the same time all exited 0 and each wrote only
   its own file; nothing crossed between the worktrees.
 
 ## Indicators from the event stream
