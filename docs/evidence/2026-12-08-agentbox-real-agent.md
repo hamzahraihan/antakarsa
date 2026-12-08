@@ -105,6 +105,13 @@ The target was absent afterwards and the task still finished
    needed `ANTAKARSA_SANDBOX_MEMORY_MB=1048576` (1 TiB of address space ≈ a few
    hundred MB resident). On a host that delegates a cgroup `memory` subtree,
    `memory.max` bounds real usage instead.
+3. **A parent-death watchdog that assumes PID 1.** On this host a `SIGKILL`ed
+   agentbox leaked the Landlock helper, because its watchdog keyed the
+   "parent died before I armed the signal" case off `getppid() == 1`. WSL
+   reparents an orphan to its `Relay` init, not PID 1, so the `sigwait` stayed
+   pending forever. Fixed in agentbox: the watchdog receives the pid it was
+   started under and exits when its actual parent differs
+   ([agentbox#31](https://github.com/hamzahraihan/agentbox/pull/31)).
 
 ## What this proves
 
