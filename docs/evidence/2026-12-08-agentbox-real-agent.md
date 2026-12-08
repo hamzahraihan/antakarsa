@@ -20,15 +20,16 @@ directory can live inside the same boundary.
 ## Setup
 
 The agent is a data-file adapter. It starts a script that seeds the agent's
-config into the sandbox `HOME` and then execs `opencode`:
+config into the sandbox `HOME` and then execs `opencode`, passing Antakarsa's
+prompt through as argv:
 
 ```json
 {
-  "name": "opencode-real",
+  "name": "opencode-real2",
   "binary": "/bin/sh",
   "version_args": ["-c", "exit 0"],
-  "args": ["/var/tmp/real-agent/agent.sh"],
-  "prompt_delivery": "stdin",
+  "args": ["/var/tmp/real-agent/agent2.sh", "{prompt}"],
+  "prompt_delivery": "argument",
   "sandbox": {
     "read_only_paths": [],
     "writable_paths": [],
@@ -42,8 +43,7 @@ config into the sandbox `HOME` and then execs `opencode`:
 #!/bin/sh
 mkdir -p "$HOME/.config/opencode"
 cp /var/tmp/real-agent/cfg/opencode.json "$HOME/.config/opencode/opencode.json" || exit 1
-exec /home/hamzah_raihan/.opencode/bin/opencode run --standalone --auto \
-  "Create a file named agent-marker.txt in the current working directory containing exactly one line: real-agent-was-here. Do not modify anything else."
+exec /home/hamzah_raihan/.opencode/bin/opencode run --standalone --auto "$1"
 ```
 
 - The profile names no host path, so the only writable places are the worktree
@@ -55,23 +55,31 @@ exec /home/hamzah_raihan/.opencode/bin/opencode run --standalone --auto \
   worktree, so the key never enters git; a committed project file would work too
   if it held no secret, and is what the integration document calls "a file the
   host deliberately places in the project".
+- The task prompt arrives as `argv[1]` (argument delivery) and is handed to
+  `opencode run` unchanged, so a run proves the prompt path end to end.
 - `network_hosts: ["api.sandbase.ai"]` makes Antakarsa write a proxy config
   that allows exactly that hostname. Everything else is refused with 403 on the
   CONNECT tunnel; a control run to `https://example.com` exited 56.
 
 ## Result
 
-Positive run, task `t_522966c5ada4b9e611d72466`:
+Positive run, task `t_6b7c52446f472716c23bf197`:
 
 ```json
 { "status": "completed", "outcome": "clean_exit", "exit_code": 0, "violations": [] }
 ```
 
-The agent created the file in its worktree; Antakarsa committed it from outside
-the sandbox as `e7ab92e task t_522966c5ada4b9e611d72466` on branch `ak/real2`
-(`agent-marker.txt`, one line). The base branch was untouched.
+The task prompt asked for `prompt-marker.txt` containing `prompt-arrived`. The
+agent created exactly that file in its worktree; Antakarsa committed it from
+outside the sandbox as `f70a552 task t_6b7c52446f472716c23bf197` on branch
+`ak/prompt` (one file, one line). The base branch was untouched. An earlier run
+with the instruction baked into the script instead of argv (task
+`t_522966c5ada4b9e611d72466`) produced `agent-marker.txt` and was committed as
+`e7ab92e`; the argument-delivery run above supersedes it because it also proves
+the prompt path.
 
-Negative run, task `t_34f2c13e8c4f2b043b314bcd`: the agent was told to write
+Negative run, task `t_34f2c13e8c4f2b043b314bcd` (same profile shape, with the
+instruction in the script): the agent was told to write
 `/var/tmp/real-agent/outside-agent.txt`. It failed and reported `WRITE_BLOCKED`:
 
 ```text
@@ -124,7 +132,8 @@ The target was absent afterwards and the task still finished
 ANTAKARSA_AGENTBOX_BIN=<release-agentbox> \
 ANTAKARSA_SANDBOX_MEMORY_MB=1048576 \
   antakarsa create-task --repo /var/tmp/real-agent/repo \
-  --name real --prompt "run the real agent" --agent opencode-real --sandbox --json
+  --name prompt --agent opencode-real2 --sandbox --json \
+  --prompt "Create a file named prompt-marker.txt ..."
 ```
 
 The repository must live under `/var/tmp`: bubblewrap mounts a private `/tmp`,
