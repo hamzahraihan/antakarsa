@@ -32,6 +32,8 @@ while [ "$1" != "--" ]; do
   fi
   shift
 done
+# Consume the "--" separator; dash's exec treats a leading "--" as the command.
+shift
 echo '{"op":"write","path":"/outside","reason":"fake sandbox"}'
 exec "$@"
 `
