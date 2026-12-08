@@ -1,6 +1,6 @@
 # A real agent under agentbox — 2026-12-08
 
-This is the first run of a real AI agent inside a real `agentbox` sandbox through
+This is the first successful run of a real AI agent inside a real `agentbox` sandbox through
 Antakarsa's `--sandbox`. The earlier evidence page proves enforcement with a
 scripted child; this one proves that an agent, its model traffic and its state
 directory can live inside the same boundary.
