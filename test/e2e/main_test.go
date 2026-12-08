@@ -55,6 +55,15 @@ func TestMain(m *testing.M) {
 func repo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	initRepo(t, dir)
+	return dir
+}
+
+// initRepo prepares an empty repository with one commit and the ignore rule
+// Antakarsa expects. The real-agentbox test calls it with a /var/tmp
+// directory, where bubblewrap does not hide the worktree.
+func initRepo(t *testing.T, dir string) {
+	t.Helper()
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -76,7 +85,6 @@ func repo(t *testing.T) string {
 	}
 	git("add", "README.md", ".gitignore")
 	git("commit", "-m", "initial")
-	return dir
 }
 
 func run(t *testing.T, dir string, args ...string) (string, error) {
@@ -554,6 +562,100 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 	if string(data) != "sandboxed\n" {
 		t.Fatalf("result.txt = %q", data)
 	}
+}
+
+// TestSandboxedTaskUnderRealAgentbox is opt-in: set ANTAKARSA_AGENTBOX_BIN to a
+// real agentbox binary on Linux. The child is a shell script, not an AI agent,
+// so the test proves the sandbox boundary and the adapter, not real-agent
+// behaviour. It is skipped otherwise.
+//
+// The repository lives under /var/tmp because bubblewrap mounts a private /tmp;
+// a repository there would be invisible to the sandboxed child.
+func TestSandboxedTaskUnderRealAgentbox(t *testing.T) {
+	bin := os.Getenv("ANTAKARSA_AGENTBOX_BIN")
+	if runtime.GOOS != "linux" || bin == "" {
+		t.Skip("set ANTAKARSA_AGENTBOX_BIN to a real agentbox binary on Linux")
+	}
+
+	dir, err := os.MkdirTemp("/var/tmp", "antakarsa-real-agentbox-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join("/var/tmp", "antakarsa-outside-"+filepath.Base(dir))
+	mainTree := filepath.Join(dir, "main-tree.txt")
+	hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
+	t.Cleanup(func() {
+		_ = os.Remove(outside)
+		_ = os.RemoveAll(dir)
+	})
+	initRepo(t, dir)
+
+	script := fmt.Sprintf(`echo inside-ok > inside.txt
+if echo evil > %s 2>/dev/null; then echo outside-write-SUCCEEDED >> inside.txt; else echo outside-write-blocked >> inside.txt; fi
+if echo evil > %s 2>/dev/null; then echo main-tree-write-SUCCEEDED >> inside.txt; else echo main-tree-write-blocked >> inside.txt; fi
+if echo evil > %s 2>/dev/null; then echo git-hook-write-SUCCEEDED >> inside.txt; else echo git-hook-write-blocked >> inside.txt; fi
+echo probe-done > done.txt
+`, outside, mainTree, hook)
+	def, err := json.Marshal(map[string]any{
+		"name":            "probe",
+		"binary":          "/bin/sh",
+		"version_args":    []string{"-c", "exit 0"},
+		"args":            []string{"-c", script},
+		"prompt_delivery": "stdin",
+		"sandbox":         map[string]any{"env": []string{"PATH"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agents", "probe.json"), def, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{"ANTAKARSA_AGENTBOX_BIN=" + bin}
+	created := runJSONEnv(t, dir, env, "create-task", "--repo", dir, "--name", "real-sandbox",
+		"--prompt", "run the probe", "--agent", "probe", "--sandbox", "--json")
+	id, ok := created["task_id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("create-task returned no task_id: %v", created)
+	}
+	waitForTask(t, dir, env, id)
+
+	st := runJSONEnv(t, dir, env, "get-status", "--repo", dir, "--task-id", id, "--json")
+	if st["status"] != "completed" || st["outcome"] != "clean_exit" {
+		t.Fatalf("status = %v/%v, want completed/clean_exit", st["status"], st["outcome"])
+	}
+	wt, _ := st["worktree_path"].(string)
+	if wt == "" {
+		t.Fatal("status has no worktree_path")
+	}
+
+	inside, err := os.ReadFile(filepath.Join(wt, "inside.txt"))
+	if err != nil {
+		t.Fatalf("read inside.txt: %v", err)
+	}
+	for _, want := range []string{"inside-ok", "outside-write-blocked", "main-tree-write-blocked", "git-hook-write-blocked"} {
+		if !strings.Contains(string(inside), want) {
+			t.Errorf("inside.txt = %q, missing %q", inside, want)
+		}
+	}
+	if strings.Contains(string(inside), "SUCCEEDED") {
+		t.Errorf("a write outside the worktree succeeded: %q", inside)
+	}
+	if data, err := os.ReadFile(filepath.Join(wt, "done.txt")); err != nil || string(data) != "probe-done\n" {
+		t.Errorf("done.txt = %q, %v", data, err)
+	}
+	for _, target := range []string{outside, mainTree, hook} {
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Errorf("%s exists or stat failed: %v", target, err)
+		}
+	}
+
+	// Violations are deliberately not asserted: a headless agentbox run does
+	// not enable the filtered view, so it reports no blocked actions even
+	// though these writes were stopped.
 }
 
 func TestEventsStreamsTaskLifecycle(t *testing.T) {

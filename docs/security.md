@@ -4,17 +4,25 @@ This page states what Antakarsa confines today and what it does not. It is
 deliberately narrow: do not read more into the current boundary than this page
 claims.
 
-## Today: the Direct runner is not a sandbox
+## Today: Direct by default, agentbox when asked
 
-Every launched agent currently runs through the `Direct` runner, in the task's
-worktree, with the user's normal environment. Nothing confines the process:
-it can read and write anything the user can, reach the network and read
-credentials. The core ships an `Agentbox` runner seam (per-agent sandbox
-profiles, blocked-action events in `get_status.violations`), but the agentbox
-binary itself is not shipped, so no release enables a real sandbox yet; all
-tests run against a stand-in sandbox.
+Every launched agent runs through the `Direct` runner unless the task asks for
+`--sandbox` (or the server sets `ANTAKARSA_SANDBOX=1`). Direct runs in the task's
+worktree with the user's normal environment. Nothing confines the process: it
+can read and write anything the user can, reach the network and read
+credentials.
 
-Because of that, the **merge gate is the safety boundary**:
+With `--sandbox`, the `Agentbox` runner shells out to an `agentbox` binary named
+by `ANTAKARSA_AGENTBOX_BIN` or found on `PATH`. Antakarsa does not ship that
+binary, so a default install still has only Direct. When a real `agentbox` is
+supplied, it confines the child with bubblewrap and Landlock. A recorded run on
+WSL2 on 2026-12-08 blocked a write outside the worktree, a write to the main
+tree and a write to `.git/hooks`, while the worktree change was committed and
+the task finished cleanly
+([evidence](evidence/2026-12-08-agentbox-real-sandbox.md)).
+
+The merge gate remains the safety boundary for Direct runs and for any commit a
+sandboxed child makes:
 
 - `merge_task` requires explicit confirmation, a clean conflict check and a
   non-empty diff against the base branch;
@@ -24,8 +32,8 @@ Because of that, the **merge gate is the safety boundary**:
 
 `attach` mode never confines anything either. It records a task while the host
 session works in the worktree, and there is no process for Antakarsa to
-supervise. Never present `attach` as sandboxed; when a user asks for a sandbox,
-use `launch`, and say that Phase 4 is not available yet.
+supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, use
+`launch` with `--sandbox` and an installed `agentbox` binary.
 
 ## What is enforced now
 
@@ -45,40 +53,52 @@ use `launch`, and say that Phase 4 is not available yet.
   before any worktree exists; an unknown name fails and leaves nothing behind.
 - **Releases.** Published artifacts carry SHA-256 checksums and the installer
   verifies them before writing anything; see [install.md](install.md).
-- **Sandbox seams.** The `Agentbox` runner refuses to start an agent with no
-  sandbox profile, confines the command directory to the task worktree, and
-  surfaces machine-readable blocked actions in `get_status.violations` when a
-  sandbox reports them. The runner is wired into `cmd/antakarsa` behind
-  `--sandbox` or `ANTAKARSA_SANDBOX=1`; it shells out to the `agentbox`
-  binary found on `ANTAKARSA_AGENTBOX_BIN` or `PATH`. The interface it uses —
-  argv layout, profile document and violation stream — is frozen in
+- **Sandbox runner.** The `Agentbox` runner refuses to start an agent with no
+  sandbox profile, refuses Kubernetes-style fields agentbox cannot honour
+  (env names outside `PATH`/`HOME`/`LANG`/`TERM`, writable paths outside the
+  worktree, read-only paths inside it), and confines the command directory to
+  the task worktree. It invokes agentbox's published CLI:
+  `agentbox run --project <worktree> --json --net <off|proxy>
+  [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout] --
+  <agent> ...`. Antakarsa's half is frozen in
   [docs/agentbox-contract.md](agentbox-contract.md); the stand-in tests prove
-  Antakarsa's half of that contract, not the sandbox's. The `agentbox` binary
-  is not shipped, so no release enforces a real sandbox today; all tests
-  run against a stand-in sandbox. An e2e test drives `--sandbox` through a
-  compiled stand-in: it proves the missing-binary refusal, and that a
-  stand-in's blocked write reaches `get_status.violations` while the agent's
-  own change still lands. That is wiring evidence, not enforcement. Each task's
-  limits are rendered into the profile document too: wall-clock is the task
-  timeout, and CPU and memory come from `ANTAKARSA_SANDBOX_CPUS` and
-  `ANTAKARSA_SANDBOX_MEMORY_MB` when set, with zero meaning the sandbox
-  chooses. Rendering them is not applying them; only a real sandbox enforces
-  the ceilings. `doctor` also pins the flag set the runner passes: it runs
-  `agentbox run --help` and reports `flags_ok` plus any `missing_flags`, so an
-  upstream rename is visible before a task is created.
+  that half, not the sandbox's. The real binary is not shipped, so no default
+  install enforces a sandbox. One real run is recorded in the evidence page; an
+  opt-in e2e test repeats it when `ANTAKARSA_AGENTBOX_BIN` points at a real
+  binary. Limits map to agentbox flags: wall-clock is the task timeout, CPU and
+  memory come from `ANTAKARSA_SANDBOX_CPUS` and `ANTAKARSA_SANDBOX_MEMORY_MB`
+  when set, with zero meaning the sandbox chooses. `doctor` pins the flag set
+  the runner passes by running `agentbox run --help` and reporting `flags_ok`
+  plus any `missing_flags`, so an upstream rename is visible before a task is
+  created.
+- **Blocked-action visibility is partial.** `get_status.violations` contains
+  only lines a sandbox reports in the documented shape. A headless
+  `agentbox run` does not enable the filtered view that emits `denied` events,
+  so its violations are empty even when writes were blocked. `agentbox log
+  --violations` records observable limit hits only, not paths
+  ([contract](agentbox-contract.md#violations)). Empty violations are not proof
+  that nothing was blocked.
 
 ## Not enforced now
 
-- **Filesystem, credentials and network.** A launched agent inherits the user's
-  access. There is no profile that limits writable paths, mounts credentials
-  read-only, or restricts network hosts.
-- **Git metadata.** A launched agent can write the repository's git directory,
-  so it can commit, change branches or edit hooks. Antakarsa commits after the
-  run, but it cannot stop the child from committing too.
+- **Direct runs.** Without `--sandbox`, a launched agent inherits the user's
+  access. It can write the repository's git directory, commit, change branches
+  or edit hooks, and it can reach the network. Antakarsa commits after the run,
+  but it cannot stop a Direct child from committing too.
+- **What a sandboxed run still lacks.** Env-passed API keys and arbitrary paths
+  outside the worktree are refused rather than supported; credentials must come
+  from agentbox's credential proxy or files in the worktree. Denials are not a
+  complete ledger: headless agentbox reports no `denied` events, and its
+  violation log stores limit hits only. Hard cgroup caps depend on a delegated
+  subtree; where the host does not provide one, agentbox says on stderr that it
+  observes processes and memory instead of enforcing a hard cap. The real run
+  above used bubblewrap and Landlock and saw those notices on WSL2.
+- **Real-agent evidence.** The recorded run uses a scripted child, not an AI
+  agent. No real agent has been driven through a real sandbox yet; the Phase 3
+  evidence issue is still open.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
 
-When Phase 4 lands, this page will state exactly which paths, credentials and
-hosts the Agentbox runner confines, and the claims above will be revised rather
-than extended by assumption.
+The Phase 4 runner seam is merged; the gaps above are why this page still calls
+the boundary narrow rather than complete.

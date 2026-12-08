@@ -2,9 +2,11 @@
 
 Antakarsa drives agents through the `Agent` interface in `internal/agent`. An
 adapter only builds the command, parses output into our `Event` type and reports
-detection; it makes no decisions about worktrees, merges or limits. Every task
-runs through the `Direct` runner in Phase 3: the process never runs in a sandbox
-(that is Phase 4), so the merge gate is the safety boundary.
+detection; it makes no decisions about worktrees, merges or limits. Every launched task
+runs through the `Direct` runner unless the task asks for `--sandbox`. Direct is
+not a sandbox. With `--sandbox` and a real `agentbox` binary, the `Agentbox`
+runner confines the child to the worktree; the merge gate still treats every
+branch commit as untrusted.
 
 ## Choosing an agent
 
@@ -165,8 +167,9 @@ A third agent is added by dropping a JSON file into `agents/` at the repo root
 equivalents of the built-in `claude` and `omo` adapters, with the `-data`
 suffix so they do not shadow the built-ins (a data file that uses a built-in
 name fails at load time with "registered twice"). Their `sandbox` fields carry
-the same profiles the built-in adapters report; the Direct runner ignores them
-until the `agentbox` binary is available. The example below is a Codex-shaped
+the same profiles the built-in adapters report; the Direct runner ignores them,
+and the Agentbox runner enforces them when a real `agentbox` binary is
+configured. The example below is a Codex-shaped
 definition to copy for a new agent; Codex is not verified (see
 `docs/host-matrix.md`).
 
@@ -204,7 +207,7 @@ definition to copy for a new agent; Codex is not verified (see
 | `plugins_none_args` | Appended when the task asks for `agent_plugins=none`. Empty means `none` is rejected. |
 | `completion` | `exit` (default) or `events`. `events` needs `success` and/or `failure` event types; a terminal event stops the process. |
 | `events` | Optional mapping from the agent's JSON lines to our events. Non-JSON lines become `raw`. |
-| `sandbox` | A profile a sandbox runner would enforce. The Direct runner ignores it. |
+| `sandbox` | A profile the Agentbox runner enforces; the Direct runner ignores it. |
 
 The definition is argv data only. It cannot add shell strings, retries or
 special cases.

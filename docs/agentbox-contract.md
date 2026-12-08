@@ -2,8 +2,9 @@
 
 **Contract version: 2.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
-and tests it against a stand-in. Everything a conforming `agentbox` must do is
-below.
+and tests it against a stand-in. An opt-in e2e test runs the same half against a
+real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
+conforming `agentbox` must do is below.
 
 This document is the source of truth for the interface. The same facts exist as
 code, and `internal/runner/contract_doc_test.go` fails when the two drift, so a
@@ -132,10 +133,21 @@ One JSON object per line, in the shape Antakarsa's `ParseViolation` accepts:
   evidence, not a verdict: the merge gate and the checks decide what happens to
   the work.
 
-Only `denied` events can be reported live. Other blocked writes fail with
-`EACCES` and are recorded in agentbox's own violation log under
-`$HOME/.local/share/agentbox/violations.jsonl`, which `agentbox log
---violations` reads.
+Only `denied` events can be reported live. A headless `agentbox run` does not
+enable the filtered view that emits them, so an ordinary sandboxed Run reports
+no violations at all: a write outside the worktree fails inside the child with
+`EACCES` or `EROFS` and is never turned into an event. An empty
+`get_status.violations` therefore does not mean nothing was blocked; it means
+the sandbox reported nothing.
+
+`agentbox log --violations` is not a fallback. It reads
+`$HOME/.config/agentbox/violations.jsonl`, an append-only record of observable
+limit hits with `ts`, `project` and `kind`; it stores no paths and no blocked
+writes. Bubblewrap and Landlock denials are silent by design
+([ADR 0009](https://github.com/hamzahraihan/agentbox/blob/main/docs/adr/0009-violation-log-scope.md)).
+Violations are best-effort evidence, never a complete ledger of what the
+sandbox stopped. A host must rely on the sandbox for enforcement and on the
+task's exit status and worktree diff for the outcome.
 
 ## Exit codes
 
