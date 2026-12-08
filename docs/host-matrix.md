@@ -60,9 +60,8 @@ not been observed yet.
 fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget. The
 omo half (whether omo drops slow MCP servers) is not tested.
 
-**Still blocked:** check 5 needs `claude` and `codex`; the retry-loop question
-of check 4 (does a real agent loop on the blocked `git add`) is still
-unobserved with a clean exit code.
+**Still blocked:** check 5 needs `claude` and `codex`, and the paid-model
+question keeps it from running for now.
 
 ### opencode as the worked example
 
@@ -77,14 +76,16 @@ unobserved with a clean exit code.
   `part.text`/`part.type`, matching what the adapter parses. Provider errors
   appear as `retry` events (`provider.quota`, `provider.free-limit`, ...) and a
   later successful attempt still exits 0.
-- **Check 4, agent half (blocked commit).** Partly observed. With the common
+- **Check 4, agent half (blocked commit).** Observed. With the common
   git dir read-only, opencode created the file, `git add`/`git commit` failed
   with `Unable to create .../index.lock: Permission denied` (exit 128), and it
-  reported the exact error and stopped instead of looping. That run also hit
-  provider quota fallback and ended with a `provider.no-route` error, so the
-  non-zero exit is not attributable to the git failure alone. Note that
-  opencode records git snapshots internally (events carry `snapshot` hashes),
-  which a read-only common git dir may affect.
+  reported the exact error and stopped instead of looping. An earlier run also
+  hit provider quota fallback and ended with a `provider.no-route` error, so its
+  non-zero exit was not attributable to the git failure alone. A clean retest on
+  a free model exited 0 with exactly one `git add` attempt, no commit attempt
+  and no retry: it said `git add hello.txt` failed and, per instruction, it would
+  not run the commit. Note that opencode records git snapshots internally
+  (events carry `snapshot` hashes), which a read-only common git dir may affect.
 - **Check 6, host half.** Observed. `opencode mcp list` reports configured MCP
   servers and their status without a model call, but that status is racy (an
   0 s server came back `pending` once and `connected` twice), so it proves
