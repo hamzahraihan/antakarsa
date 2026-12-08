@@ -93,9 +93,14 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   subtree; where the host does not provide one, agentbox says on stderr that it
   observes processes and memory instead of enforcing a hard cap. The real run
   above used bubblewrap and Landlock and saw those notices on WSL2.
-- **Real-agent evidence.** The recorded run uses a scripted child, not an AI
-  agent. No real agent has been driven through a real sandbox yet; the Phase 3
-  evidence issue is still open.
+- **Real agents.** The recorded run uses a scripted child, not an AI agent. A
+  real agent was attempted and refused before launch: the built-in adapter
+  profiles keep host state directories and credentials in the environment, which
+  a headless `agentbox` cannot honour, so `--sandbox` with `claude`, `gemini` or
+  `opencode` fails closed
+  ([attempt](evidence/2026-12-08-agentbox-real-agent-refused.md)). Sandboxing a
+  real agent needs proxy-injected credentials or a sandbox-owned state directory
+  first.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
