@@ -6,10 +6,12 @@ outstanding. All cells below are unverified. A demo on a real host shows that a
 workflow can run; it does not promote a host or orchestrator claim to verified.
 
 Phase 3 adds launch adapters for `opencode`, `claude` and native `omo`, plus data-file agents
-through the generic adapter. Those adapters are still driven by the Direct
-runner, which is not a sandbox and does not move a host session into the
-worktree, so they change no cell in this table: `launch` works through the CLI
-and MCP surfaces, and `attach` stays unverified everywhere. Adapter details,
+through the generic adapter. Those adapters run through the Direct
+runner unless a task asks for `--sandbox`; Direct is not a sandbox. With a real
+`agentbox` binary, the optional `Agentbox` runner confines the child to the
+worktree. Neither mode moves a host session into the worktree, so they change
+no cell in this table: `launch` works through the CLI and MCP surfaces, and
+`attach` stays unverified everywhere. Adapter details,
 including completion rules and how to add an agent with a data file, are in
 [docs/agents/adapters.md](agents/adapters.md).
 
