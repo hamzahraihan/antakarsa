@@ -232,6 +232,43 @@ func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 	}
 }
 
+// TestAgentboxRefusesBuiltInAgentProfiles pins the boundary as it is: the
+// built-in adapters' profiles were written for the Direct runner, so they keep
+// state directories and a credential in the environment that a headless
+// agentbox cannot honour. Asking for --sandbox with one of them must fail
+// before anything starts; refusing is the fail-closed behaviour the contract
+// requires, and silently narrowing the profile would hide it. Making these
+// agents work under the sandbox is design work (a writable sandbox state
+// directory or proxy-injected credentials), not a test change.
+func TestAgentboxRefusesBuiltInAgentProfiles(t *testing.T) {
+	dir := t.TempDir()
+	registry, err := agent.LoadRegistry(dir)
+	if err != nil {
+		t.Fatalf("load registry: %v", err)
+	}
+	for _, name := range []string{"claude", "gemini", "opencode"} {
+		t.Run(name, func(t *testing.T) {
+			a, ok := registry.Get(name)
+			if !ok {
+				t.Skipf("%s is not available on this host", name)
+			}
+			profile := a.SandboxProfile()
+			if len(profile.ReadOnlyPaths) == 0 && len(profile.WritablePaths) == 0 &&
+				len(profile.Env) == 0 && len(profile.NetworkHosts) == 0 {
+				t.Skipf("%s reports an empty sandbox profile", name)
+			}
+			sbx := agentboxCLI{binary: "agentbox"}
+			wrapped, err := sbx.Build(agent.Command{Path: "true"}, profile, SandboxSpec{Worktree: dir})
+			if err == nil {
+				t.Fatalf("Build accepted the %s profile: %v", name, wrapped.Args)
+			}
+			if !strings.Contains(err.Error(), "runner: agentbox:") {
+				t.Errorf("error = %q, want it to name the runner", err)
+			}
+		})
+	}
+}
+
 // TestWithinWorktreeResolvesSymlinkedRoots pins the macOS case: t.TempDir and
 // the caller report /var/..., while the kernel and agentbox report
 // /private/var/.... A path that does not exist yet must still count as inside
