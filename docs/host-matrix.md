@@ -160,10 +160,23 @@ Observed with free models in WSL2, each in a throwaway git repo under `/tmp`:
   subagent session created in the repo *was*. Likely the rules load per
   location and the moved session sits in the worktree, which has no config;
   not yet proven.
+- **Move from a tool works.** A plugin tool registered through
+  `ctx.tool.transform` called `session.move` with `context.sessionID`. The next
+  shell call ran with `workdir` set to the worktree, and the file it wrote
+  landed there, not in the repo. This is the shape a host binding would use.
+- **No guard covered a subagent even combined.** With a config deny, a
+  prompt-hook `session.update` deny and an `agent.transform` deny active at the
+  same time, the main session's write to the repo was blocked and a worktree
+  write was allowed, but a `fixer` subagent still wrote into the repo.
+  `opencode debug agents` shows the deny rules do reach the build agent's
+  permission list, so transforms apply; they just do not confine child
+  sessions. An `explorer` child refused to write because that agent is
+  read-only, which proves nothing.
 
 Consequence: `attach` is technically reachable for OpenCode v2 through
-`session.move`, but no write guard that also covers subagents has been
-demonstrated, so `attach` stays unverified and `launch` stays the default.
+`session.move` (from a hook or a tool), but no write guard that also covers
+subagents has been demonstrated, so `attach` stays unverified and `launch`
+stays the default.
 
 ## Indicators from the event stream
 
