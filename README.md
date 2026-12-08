@@ -10,8 +10,8 @@ implemented and tested, and every launched agent runs through the `Direct`
 runner. The `claude`, `gemini`, native `omo` and `opencode` adapters are built in, and any
 other headless agent is added with a data file in `agents/`. The `Agentbox`
 runner and sandbox profiles exist behind a frozen interface contract, but no
-release ships the agentbox binary, so nothing is sandboxed yet and the merge
-gate is the safety boundary. The OpenCode v2 host plugin lives in
+release ships the agentbox binary, so `--sandbox` works only with an `agentbox`
+the user installs; without one the merge gate is the safety boundary. The OpenCode v2 host plugin lives in
 `packages/opencode-v2-plugin` and turns `antakarsa events` into toasts and a
 sidebar entry; `attach` is not enabled for any host. See
 [docs/agents/adapters.md](docs/agents/adapters.md).

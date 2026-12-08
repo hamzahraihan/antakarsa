@@ -47,7 +47,10 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   the human-readable output.
 - **`--net`** is always explicit, `off` included, so the recorded mode is the
   mode that ran even if agentbox's default changes. With hosts it is `proxy`
-  plus a `--config` file holding the exact allowlist.
+  plus a `--config` file holding the exact allowlist. That file has a `[proxy]`
+  table and no `[credentials.*]` entries: an agent that holds its own key (over
+  TLS) runs under the allowlist as a pure hostname filter, and everything else
+  is refused at the tunnel.
 - **limits** map one to one: `limits.cpu_seconds` → `--cpu-limit`,
   `limits.memory_bytes` → `--memory-limit`, `limits.wall_clock_seconds` →
   `--timeout`. A zero limit is not passed and keeps agentbox's default.
@@ -67,8 +70,9 @@ agentbox starts the child with an empty environment plus a fixed allowlist:
 `PATH`, `HOME` (a sandbox-local directory, not the host home), `LANG` and
 `TERM`. Antakarsa therefore cannot ask for any other variable, and does not
 try: an env name outside that set is refused before launch. Credentials enter
-through agentbox's credential proxy or through files Antakarsa places in the
-worktree, never through inherited environment variables.
+through agentbox's credential proxy, or through a config file the host provides
+for the agent to read — committed in the worktree, or at a host path the child
+can read. They never arrive through inherited environment variables.
 
 ## Paths
 
