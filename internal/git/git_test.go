@@ -96,9 +96,17 @@ func TestWorktreeAddListRemove(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("worktree count = %d, want 2 (%v)", len(list), list)
 	}
+	// macOS exposes /var as a symlink to /private/var, so git reports the
+	// resolved path while t.TempDir hands back the unresolved one.
+	resolve := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
 	found := false
 	for _, wt := range list {
-		if filepath.Clean(wt.Path) == filepath.Clean(wtPath) {
+		if resolve(wt.Path) == resolve(wtPath) {
 			found = true
 			if wt.Branch != "ak/demo" {
 				t.Errorf("worktree branch = %q, want ak/demo", wt.Branch)
