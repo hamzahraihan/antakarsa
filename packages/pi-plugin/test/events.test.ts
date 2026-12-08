@@ -158,12 +158,13 @@ test("startEventStream parses records from the real binary", async (t) => {
   try {
     writeFileSync(join(dir, "README.md"), "# repo\n");
     runBinary("git", ["init", "-q", "-b", "main"], dir);
+    // The task commits its own work after the agent exits. CI has no global
+    // git identity, so the repository must carry one or the commit fails and
+    // the task is recorded as crashed. Keep the test independent of the host.
+    runBinary("git", ["config", "user.name", "test"], dir);
+    runBinary("git", ["config", "user.email", "test@example.com"], dir);
     runBinary("git", ["add", "README.md"], dir);
-    runBinary(
-      "git",
-      ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"],
-      dir,
-    );
+    runBinary("git", ["commit", "-q", "-m", "init"], dir);
 
     const created = JSON.parse(
       runBinary(binary, ["create-task", "--repo", dir, "--name", "streamed", "--prompt", "work", "--json"], dir),

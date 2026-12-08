@@ -467,6 +467,14 @@ func TestTaskLogResources(t *testing.T) {
 	if bad["error"] == nil {
 		t.Fatal("traversal URI should be refused")
 	}
+	// Let the launched task settle before t.TempDir removes the repo;
+	// otherwise the supervisor can still be writing under .ak.
+	waited := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "wait", "arguments": map[string]any{"task_ids": []string{id}, "timeout": 30},
+	}))
+	if waited["outcome"] != "finished" {
+		t.Fatalf("wait outcome: %v", waited["outcome"])
+	}
 }
 
 func TestHandshakeIsFastAndStdoutIsClean(t *testing.T) {

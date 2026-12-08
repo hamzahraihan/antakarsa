@@ -534,6 +534,10 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 		t.Errorf("violation op = %v, want write", v["op"])
 	}
 	wantPath := filepath.Join(dir, "blocked-by-sandbox.txt")
+	// macOS reports /var/... as /private/var/..., so compare resolved paths.
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		wantPath = filepath.Join(resolved, "blocked-by-sandbox.txt")
+	}
 	if v["path"] != wantPath {
 		t.Errorf("violation path = %v, want %v", v["path"], wantPath)
 	}

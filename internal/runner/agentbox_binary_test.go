@@ -32,6 +32,8 @@ while [ "$1" != "--" ]; do
   fi
   shift
 done
+# Consume the "--" separator; dash's exec treats a leading "--" as the command.
+shift
 echo '{"op":"write","path":"/outside","reason":"fake sandbox"}'
 exec "$@"
 `
@@ -191,7 +193,8 @@ func TestAgentboxCLIRunsAndReportsViolations(t *testing.T) {
 	profile := agent.Profile{WritablePaths: []string{"/x"}}
 	spec := SandboxSpec{Worktree: dir}
 
-	cmd := agent.Command{Path: "echo", Args: []string{"hi"}, Dir: dir, Env: []string{"PATH=/usr/bin"}}
+	// macOS keeps echo in /bin, so the sandbox PATH must cover both.
+	cmd := agent.Command{Path: "echo", Args: []string{"hi"}, Dir: dir, Env: []string{"PATH=/usr/bin:/bin"}}
 	wrapped, err := sbx.Build(cmd, profile, spec)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
