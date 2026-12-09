@@ -77,9 +77,9 @@ for isolated worktree implementation.
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. |
 | `list_tasks` | optional `status` | `tasks[]` | Tasks newest first; filter by any status. |
-| `get_status` | `task_id` | task fields including `status`, `outcome`, `reason`, `violations` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. |
+| `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `reason`, `violations`, `created_at`, `updated_at` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |
-| `get_diff` | `task_id`, optional `stat` | `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
-| `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
-| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `merged`, `commit`, `status`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
-| `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `status`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. |
+| `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
+| `check_conflicts` | `task_id` | `task_id`, `branch`, `base_branch`, `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
+| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `task_id`, `branch`, `base_branch`, `status`, `merged`, `commit`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
+| `kill_task` | `task_id`, `confirm`, optional `force` | `task_id`, `status`, `worktree_path`, `branch`, `removed`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. |

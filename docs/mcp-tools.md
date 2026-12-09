@@ -24,13 +24,13 @@ Without it, the server's `--agent` value, `ANTAKARSA_AGENT`, then the scripted
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
-| `list_tasks` | none | `tasks[]` | Returns tasks newest first. |
-| `get_status` | `task_id` | task fields including `status`, `outcome`, `reason` and `violations` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. `reason` carries Antakarsa's own explanation of a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports the blocked actions it hit in `violations`. |
+| `list_tasks` | optional `status` | `tasks[]` | Returns tasks newest first; filter by any status. |
+| `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `reason`, `violations`, `created_at`, `updated_at` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. `reason` carries Antakarsa's own explanation of a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports the blocked actions it hit in `violations`. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
-| `get_diff` | `task_id`, optional `stat` | `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |
-| `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Runs `git merge-tree --write-tree` without touching any working tree. |
-| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `merged`, `commit`, `status`, optional `warning` | Merges only after confirmation, a clean conflict check and a non-empty diff. By default only the base ref advances and no working tree is touched. With `refresh_base: true`, fast-forwards a checked-out base branch when git can do so safely; otherwise it advances the ref and returns a `warning` describing the refresh problem. |
-| `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `status` | Stops a running agent and removes a worktree. Refuses a dirty or unmerged worktree without `force`. |
+| `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |
+| `check_conflicts` | `task_id` | `task_id`, `branch`, `base_branch`, `conflicted`, `conflicts[]` | Runs `git merge-tree --write-tree` without touching any working tree. |
+| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `task_id`, `branch`, `base_branch`, `status`, `merged`, `commit`, `reason`, optional `warning` | Merges only after confirmation, a clean conflict check and a non-empty diff. By default only the base ref advances and no working tree is touched. With `refresh_base: true`, fast-forwards a checked-out base branch when git can do so safely; otherwise it advances the ref and returns a `warning` describing the refresh problem. |
+| `kill_task` | `task_id`, `confirm`, optional `force` | `task_id`, `status`, `worktree_path`, `branch`, `removed`, `reason` | Stops a running agent and removes a worktree. Refuses a dirty or unmerged worktree without `force`. |
 
 Statuses: `attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
 `conflicted`, `merged`. Outcomes: `unknown`, `clean_exit`, `nonzero_exit`,
