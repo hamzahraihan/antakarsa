@@ -6,6 +6,11 @@ invariants and pointers here. `.github/workflows/ci.yml` is the source of truth
 for what CI runs; `package.json` scripts are the source of truth for the
 TypeScript commands.
 
+## Local checks
+
+- `npm run check` (`scripts/check.mjs`) runs the fast subset of CI locally: Go build, vet, gofmt over tracked files, staticcheck when installed, Go tests, then root and per-package typecheck/lint/test. Flags: `--skip-tests`, `--skip-go`, `--skip-ts`. CI remains the source of truth and additionally runs `-race` and the fuzz targets.
+- A pre-commit guardrail at `.githooks/pre-commit` runs only the checks relevant to staged files (gofmt + vet for staged Go changes, the owning package's lint for staged TypeScript). Activate it once per clone: `git config core.hooksPath .githooks`.
+
 ## Commands
 
 ```bash
@@ -51,9 +56,9 @@ Before reporting a task done, run every check that covers the files you changed.
 - The fake agent also covers a blocked commit followed by a retry loop, which must end in a timeout or a clear failed status rather than a hang.
 - The `Agentbox` runner refuses to start an agent that has no sandbox profile, and a test pins this.
 - A test adds a new agent through a data file only, with no Go code change, and runs it through the `generic` adapter.
-- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test.
+- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test. The root test suite also runs `scripts/check-contract-docs.mjs`, which diffs the tool tables in `docs/mcp-tools.md` and `skills/*/SKILL.md` (tool set, argument names, result fields, contract version) against `schemas/`.
 
 ## TypeScript rules
 
-- Strict mode on. No `any`. No runtime dependencies beyond what the host plugin API requires.
+- Strict mode on. No `any` (enforced deterministically by ESLint `@typescript-eslint/no-explicit-any` in each package's lint script; `tsc --strict` alone permits it). No runtime dependencies beyond what the host plugin API requires.
 - Never interpolate input into a shell command; use `child_process` with an argv array.
