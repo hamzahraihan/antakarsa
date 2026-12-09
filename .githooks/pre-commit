@@ -1,0 +1,55 @@
+#!/bin/sh
+# Local guardrail (fast subset of CI; see docs/development.md).
+# Activate once per clone:  git config core.hooksPath .githooks
+# Runs only checks relevant to what is staged, and says why it skips the rest.
+
+fail=0
+
+staged_go=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+if [ -n "$staged_go" ]; then
+  # No xargs: it is absent from git-sh on some Windows installs. Word-splitting
+  # $staged_go is safe here (repo paths contain no spaces or glob characters).
+  if command -v gofmt >/dev/null 2>&1; then
+    unformatted=$(gofmt -l $staged_go 2>/dev/null)
+    if [ -n "$unformatted" ]; then
+      echo "pre-commit: gofmt would reformat:" >&2
+      printf '%s\n' "$unformatted" >&2
+      echo "pre-commit: run gofmt -w on those files and re-stage." >&2
+      fail=1
+    fi
+  else
+    echo "pre-commit: skipping gofmt check (gofmt not on PATH)." >&2
+  fi
+  if command -v go >/dev/null 2>&1; then
+    if ! go vet ./... >/dev/null 2>&1; then
+      echo "pre-commit: go vet failed; run 'go vet ./...' for details." >&2
+      fail=1
+    fi
+  else
+    echo "pre-commit: skipping go vet (go not on PATH)." >&2
+  fi
+fi
+
+for pkg in packages/opencode-v2-plugin packages/pi-plugin; do
+  staged_ts=$(git diff --cached --name-only --diff-filter=ACM -- "$pkg/src/*.ts" "$pkg/src/**/*.ts" "$pkg/test/*.ts" "$pkg/test/**/*.ts")
+  if [ -n "$staged_ts" ]; then
+    if [ ! -d "$pkg/node_modules" ]; then
+      echo "pre-commit: skipping $pkg lint (node_modules missing; run npm install there)." >&2
+    elif ! (cd "$pkg" && npm run lint >/dev/null 2>&1); then
+      echo "pre-commit: $pkg lint failed; run 'npm run lint' there for details." >&2
+      fail=1
+    fi
+  fi
+done
+
+staged_root_ts=$(git diff --cached --name-only --diff-filter=ACM -- 'packages/types/src/*.ts' 'scripts/*.mjs' 'scripts/**/*.mjs')
+if [ -n "$staged_root_ts" ] && [ -d node_modules ]; then
+  if ! npm run typecheck >/dev/null 2>&1; then
+    echo "pre-commit: root typecheck failed; run 'npm run typecheck' for details." >&2
+    fail=1
+  fi
+fi
+
+if [ "$fail" -ne 0 ]; then
+  exit 1
+fi
