@@ -237,11 +237,52 @@ ultrawork skill in both child logs, so the prompt was not stripped.
   runner's post-`Wait` pipe drain is bounded as defence in depth; and
   `kill-task` tolerates an already-dead child (ESRCH) instead of
   bailing before marking the task. Built-in-adapter completion through
-  a full real run is still not proven by this run (the generic
-  adapter's loop above, and earlier runs noted in the table, are).
+  a full real run is not proven by this run (the generic adapter's loop
+  above, and earlier runs noted in the table, are); the follow-up re-run
+  below proves it.
 - **Detection:** `doctor` in the demo repo detects claude 2.1.337, omo
   5.1.101, opencode v2.4.3 and agentbox 0.1.0 (installed for the originally
   planned demo; omo was then skipped).
+
+### Issue #8 follow-up: built-in opencode re-run (2026-12-09)
+
+WSL2 Ubuntu-24.04, `antakarsa` built from `c27426e` with `CGO_ENABLED=0`
+(`~/go-sdk/bin/go`), `opencode v2.4.3` (`opencode --version` on this
+host), fresh scratch repo `~/ak-demo8`. Prompt, verbatim: `ulw add auth:
+create a minimal placeholder auth module in the worktree — auth.py with
+in-memory register/login functions and AUTH.md documenting it as a
+placeholder only (no real credentials, no network calls).`
+
+- **Full loop observed.** Task `t_1499b464decb0f1a316c1570` settled
+  `completed`/`clean_exit`, exit 0 (created 08:23:39Z, last update
+  08:25:43Z) — across separate WSL client sessions: `create-task`
+  returned in one session, status polling happened in later ones, and
+  the detached supervisor (pid 958) kept updating the row. The
+  session-death stall above did not recur.
+- **Child worked in the worktree only.** Its first shell call ran `pwd`
+  in `.ak/worktree-auth-opencode`; it created only `auth.py` and
+  `AUTH.md`, smoke-tested them, and ended with "No commit was made."
+- **Antakarsa committed from outside** (`eaffd86`, "task <id>", 2 files,
+  51 insertions). `get-diff` showed only those files;
+  `check-conflicts` was clean; `merge-task --confirm` merged
+  (`7eb97ed` on scratch `main`; `ls-tree main` shows both files).
+- **Detection:** `doctor` reported opencode `found`, `launch: true`,
+  `plugins_none: false` (no version field reported for opencode).
+
+Caveats, honestly:
+
+- The ultrawork skill load observed in the generic-adapter run above
+  was **not** observed here (`ultrawork` appears nowhere in the child
+  log; the child executed the task directly). Prompt passage remains
+  verbatim by construction; this run proves the built-in adapter, not
+  orchestrator-in-child behaviour.
+- Merge without `refresh_base` advanced scratch `main` without
+  refreshing the checked-out tree (`git status` shows the merged files
+  as deleted in the checkout). The worktree and branch remain after
+  merge until removed.
+- The claude, omo and gemini children still have not run (no paid
+  account on this host), so the three-child Phase 3 exit criterion in
+  #8 remains unmet; this closes only the built-in-opencode leg.
 
 ## Indicators from the event stream
 
