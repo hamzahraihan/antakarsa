@@ -209,21 +209,36 @@ ultrawork skill in both child logs, so the prompt was not stripped.
   (merge commit `32b35da` in the scratch repo). The child read "add auth"
   as narrowing `opencode-data.json`'s sandbox profile to a credential
   boundary and documented it in `agents/opencode-data.auth.md`.
-- **Wart:** the child's `.ak/antakarsa.db` (created inside its worktree)
-  was swept into Antakarsa's completion commit. Root cause: the base
-  branch's `.gitignore` has no `.ak/` rule — the first-create append is an
+- **Wart (fixed):** the child's `.ak/antakarsa.db` (created inside its
+  worktree when the child ran the antakarsa CLI there) was swept into
+  Antakarsa's completion commit. Root cause: the base branch's
+  `.gitignore` has no `.ak/` rule — the first-create append is an
   uncommitted edit in the main worktree by design — so `.ak/` inside a
-  child worktree is not ignored. Antakarsa's staging should exclude `.ak/`
-  (follow-up; scratch repo only here).
-- **Built-in `opencode` adapter: started, then stalled.** The child worked
-  in its worktree (loaded ultrawork, inspected the sibling task through the
-  CLI), then its headless shell commands were backgrounded by opencode and
-  never reported back. The process exited a few minutes later, but the task
-  stayed `running` past its 1800 s timeout and `kill-task` failed with
-  "no such process". Nothing was written or merged. Completion handling
-  for a child that exits while backgrounded shells are still open needs
-  investigation (follow-up); built-in-adapter completion is therefore not
-  proven by this run, only by the earlier ones noted in the table above.
+  child worktree is not ignored. Staging (`git.AddAll`) now excludes
+  `.ak/` explicitly (`:(exclude).ak`), pinned by a regression test.
+- **Built-in `opencode` adapter: started, then stalled — supervisor,
+  not child, was the failure.** The child worked in its worktree
+  (loaded ultrawork, inspected the sibling task through the CLI), then
+  its headless shell commands were backgrounded by opencode and never
+  reported back; its last log step was 05:10:41Z. The child process
+  exited a few minutes later, but the task stayed `running` past its
+  1800 s timeout and `kill-task` failed with "no such process".
+  Nothing was written or merged. Post-hoc diagnosis (same day): the
+  supervisor process was gone with the launching WSL session —
+  `spawnSupervisor` started it with no `SysProcAttr`, so it inherited
+  the session and was torn down when the demo script's session ended,
+  leaving the child orphaned and the row frozen at its last update
+  (05:10:41Z). An early theory — a backgrounded grandchild holding the
+  child's stdout pipe forever — was tested and refuted (`exec.Cmd.Wait`
+  closes the pipes; the regression test passes with and without the
+  drain bound). Fixes: the supervisor now detaches (`Setsid` on unix,
+  `DETACHED_PROCESS` on Windows) and was verified to survive a WSL
+  session exit and settle its task `completed/clean_exit`; the
+  runner's post-`Wait` pipe drain is bounded as defence in depth; and
+  `kill-task` tolerates an already-dead child (ESRCH) instead of
+  bailing before marking the task. Built-in-adapter completion through
+  a full real run is still not proven by this run (the generic
+  adapter's loop above, and earlier runs noted in the table, are).
 - **Detection:** `doctor` in the demo repo detects claude 2.1.337, omo
   5.1.101, opencode v2.4.3 and agentbox 0.1.0 (installed for the originally
   planned demo; omo was then skipped).
