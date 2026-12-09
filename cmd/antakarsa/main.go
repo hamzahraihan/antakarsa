@@ -363,6 +363,12 @@ func spawnSupervisor(repoRoot, dbPath, taskID, agentName string, sandbox bool) e
 	cmd := exec.Command(exe, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	// Detach the supervisor from this process's session/console: it
+	// must survive the launcher (a CLI create-task exits at once, and
+	// a session teardown — e.g. WSL2 ending the launching shell —
+	// otherwise kills it mid-task, leaving the row frozen in
+	// `running` with nobody left to settle it).
+	cmd.SysProcAttr = detachAttr()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
