@@ -2,7 +2,7 @@
 
 Antakarsa gives every AI coding task its own git worktree and branch, and brings the result back safely. It does not care which agent or orchestrator does the work. Claude Code, Codex, OpenCode (with or without oh-my-openagent), native omo, oh-my-pi, Pi and others all work inside a workspace that Antakarsa creates, guards and merges. Other agents drive it through an MCP server, plus thin plugins and skills. It has no UI of its own. The core is Go; the host-agent plugins are TypeScript. Read this before changing anything. Build order, and the checks that must pass before a host or behaviour is claimed as supported, are in ROADMAP.md.
 
-Detail that only some tasks need lives behind pointers in `docs/` (`host-matrix.md`, `agents/adapters.md`, `agentbox-contract.md`, `development.md`); this file keeps the layout, the workspace-mode and contract invariants, and the hard safety rules that apply to every change.
+Detail that only some tasks need lives behind pointers in `docs/` (`host-matrix.md`, `agents/adapters.md`, `agentbox-contract.md`, `development.md`); this file keeps the layout, the workspace-mode and contract invariants, and the hard safety rules that apply to every change. Review-time judgement rules live in `CODING_STANDARDS.md`, read at review rather than during implementation.
 
 ## The idea
 
