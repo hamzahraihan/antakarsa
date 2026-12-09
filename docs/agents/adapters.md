@@ -212,6 +212,29 @@ definition to copy for a new agent; Codex is not verified (see
 The definition is argv data only. It cannot add shell strings, retries or
 special cases.
 
+### Running an agent under the sandbox
+
+A built-in adapter's profile asks for host state directories and env-passed
+keys, so `--sandbox` refuses it before launch. A data-file agent with a narrow
+`sandbox` profile is the supported way to run a real agent today:
+
+- `env` may only name `PATH`, `HOME`, `LANG` or `TERM`, and listing any of them
+  here means "this variable is allowed", not "copy its value". A key cannot be
+  passed this way.
+- `network_hosts` becomes the proxy allowlist. Everything else is refused, and
+  an agent that brings its own key over TLS works without any
+  `[credentials.NAME]` entry.
+- `writable_paths` must stay empty or inside the worktree. The agent's own state
+  belongs in the sandbox `HOME`, which is writable and fresh per task; a script
+  or a project file has to seed the config there.
+- Runtimes that reserve a large virtual address space (Bun/JSC, the JVM) need
+  `ANTAKARSA_SANDBOX_MEMORY_MB` raised, because agentbox caps virtual memory with
+  `RLIMIT_AS`. `opencode` needs about a terabyte of address space (a few hundred
+  MB resident).
+
+[The recorded run](evidence/2026-12-08-agentbox-real-agent.md) shows each of those
+points working.
+
 ## Completion, timeouts and blocked actions
 
 - Every task has a timeout. A child that never exits is killed with its whole
@@ -259,6 +282,13 @@ outside, and merged after a clean conflict check. The `--format json` record
 shape the adapter parses (`type`, `sessionID`, `part.text`, `part.tool`,
 `part.state`) was confirmed against that run. See the issue #5 comment for the
 transcript.
+
+A second real-agent run was made inside the sandbox rather than through the
+built-in adapter: `opencode v2.4.3` as a data-file agent under `--sandbox` with
+a real `agentbox` binary, its state in the sandbox `HOME`, egress limited to the
+model provider, creating a file in the worktree and being refused when it tried
+to write outside it
+([evidence](../evidence/2026-12-08-agentbox-real-agent.md)).
 
 The `gemini` adapter was checked against the installed Gemini CLI (`v0.51.0`):
 `--version` works, our exact argv is accepted (only an authentication error

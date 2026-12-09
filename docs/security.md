@@ -93,14 +93,21 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   subtree; where the host does not provide one, agentbox says on stderr that it
   observes processes and memory instead of enforcing a hard cap. The real run
   above used bubblewrap and Landlock and saw those notices on WSL2.
-- **Real agents.** The recorded run uses a scripted child, not an AI agent. A
-  real agent was attempted and refused before launch: the built-in adapter
-  profiles keep host state directories and credentials in the environment, which
-  a headless `agentbox` cannot honour, so `--sandbox` with `claude`, `gemini` or
-  `opencode` fails closed
-  ([attempt](evidence/2026-12-08-agentbox-real-agent-refused.md)). Sandboxing a
-  real agent needs proxy-injected credentials or a sandbox-owned state directory
-  first.
+- **Real agents.** A real AI agent has run inside the sandbox: `opencode`
+  v2.4.3 with a hosted model, its state in the sandbox `HOME`, egress limited to
+  the provider hostname, editing its worktree and correctly refused when it
+  tried to write outside. It needed two things the product did not have: proxy
+  mode without credentials (agentbox
+  [#30](https://github.com/hamzahraihan/agentbox/pull/30) makes `proxy.allow`
+  alone sufficient) and a
+  `--memory-limit` large enough for a Bun/JSC runtime, whose virtual reservation
+  `RLIMIT_AS` counts
+  ([run](evidence/2026-12-08-agentbox-real-agent.md)). The built-in adapter
+  profiles are still refused before launch, because they ask for host state
+  directories and env-passed keys that agentbox cannot honour
+  ([attempt](evidence/2026-12-08-agentbox-real-agent-refused.md)); driving a real
+  agent today needs a data-file agent, a config file the host provides, and a
+  `network_hosts` allowlist.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
