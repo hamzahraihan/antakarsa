@@ -267,6 +267,32 @@ points working.
   counted against the concurrency cap; the core counts one task as one agent
   process.
 
+## Orchestrators calling Antakarsa as host
+
+Host agents may bring their own orchestration: oh-my-openagent (OmO, which
+ships as a native `omo` agent and as an OpenCode plugin), oh-my-pi's `task`
+subagents, Claude Code subagents, or other plugins. Antakarsa touches them in
+two ways only: as a **host** (it calls our MCP tools) and as a **child** (we
+launch it headless; see "Completion, timeouts and blocked actions" and "Host
+plugins and subagents" above). Any tool that can call MCP tools can be a host,
+and any tool with a headless mode can be a child. Do not add special cases for
+a specific orchestrator in the core.
+
+- Orchestrators may restrict which of their agents can call MCP tools or
+  delegate. Do not assume every agent in the host can reach our tools. Skills
+  say which calls to make and keep `wait` on sensible timeouts instead of
+  polling, because "keep going" or continuation mechanisms in the host can
+  otherwise loop while tasks run.
+- Host-side parallelism and Antakarsa tasks are different layers. Ours isolate
+  work in a worktree and merge with checks. Skills steer hosts to use
+  Antakarsa for parallel implementation work and their own subagents for
+  in-session research.
+- Do not claim support for a host that has not been tested (see
+  `docs/host-matrix.md`).
+- As a child, an orchestrator's skills may try to create branches, worktrees
+  or commits. Antakarsa owns the worktree and, in `launch` mode, the commit.
+  Never make `.git` metadata writable to make a plugin work.
+
 ## Real-agent evidence
 
 Automated tests never call a real agent. The adapter flags, output parsers,

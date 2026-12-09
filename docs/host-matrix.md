@@ -30,6 +30,22 @@ Until a row is proven, skills must use `launch`. `attach` is never sandboxed:
 Antakarsa starts no process and cannot confine the host session. If a user asks
 for a sandbox, use `launch`.
 
+## Candidate attach mechanisms
+
+**Everything below is unverified until a test or a documented manual check proves it.**
+Record results here and do not claim support before then. (Moved from AGENTS.md,
+which keeps only the host-binding principles.)
+
+| Host | `attach` candidate | `launch` | Open questions |
+|---|---|---|---|
+| Claude Code | Native `EnterWorktree` tool moves cwd, write access and project config; possibly limited to worktrees under `.claude/worktrees/`. Worktree-creation hooks may let Antakarsa create the tree. | `claude -p` (headless) | Can it enter a worktree Antakarsa created? Do subagents inherit it? |
+| OpenCode v2 | `ctx.session.move` moves a live session into a worktree (verified from a plugin tool). Write guards from config `permissions`, `session.update` rules and agent transforms confine the main session but not subagents, so `attach` stays unverified. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can any guard cover subagents? Does the TUI plugin load under headless `run`? Phase 0 observed: `launch` works in a linked worktree, a slow MCP server is not dropped, subagents inherit the working directory but not our MCP tools; attach probes are recorded below. |
+| Codex | Interactive `/cd` exists as a user command in recent versions, so the agent cannot call it. Default to `launch`. | `codex exec` with `--cd` | Does workspace-write keep `.git` read-only inside a linked worktree, and what does that do to Antakarsa's own commit step? |
+| omo (native) | None known. Default to `launch`. | `omo -p --mode json`, prompt on stdin (reported by third-party tooling, unverified) | Does it wait for its background agents and todos before exiting? Does it load our MCP server from `.omo/mcp.json` or `~/.omo/agent/mcp.json`, and can its subagents call it? Does `ulw` in the user's message to a host session also trigger ultrawork in the host? |
+| oh-my-pi (omp) | `/move` and `/wt` slash commands exist; unknown whether the agent can invoke them. Default to `launch`. | `omp -p` | Does omp load our MCP server natively, or only through `pi-plugin`? |
+| Pi | None known. | headless mode | |
+| Others | None. | their headless mode, if any, or the `generic` adapter | |
+
 ## Phase 0 check results
 
 Observed on 2026-12-07 on native Windows 11 with WSL2 Ubuntu 24.04. These are

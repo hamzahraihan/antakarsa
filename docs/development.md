@@ -1,0 +1,59 @@
+# Development reference
+
+Disclosed reference moved out of `AGENTS.md`: the exact check commands and the
+Go, testing and TypeScript rules consulted on demand. `AGENTS.md` keeps the
+invariants and pointers here. `.github/workflows/ci.yml` is the source of truth
+for what CI runs; `package.json` scripts are the source of truth for the
+TypeScript commands.
+
+## Commands
+
+```bash
+# Go (run from repo root)
+go build ./...
+go vet ./...
+staticcheck ./...
+test -z "$(gofmt -l .)"
+go test ./...
+go test -race ./...          # needs cgo; run it in CI if your machine has no C toolchain
+go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree   # example: run one fuzz target briefly
+
+# TypeScript (run inside each package)
+npm run typecheck && npm run lint && npm test
+```
+
+Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`.
+
+## Go rules
+
+- Pin the Go version in `go.mod` and CI. All logic lives in `internal/`; `cmd/` only wires things together.
+- Errors are returned and wrapped with `%w`. Expected failures (git failed, agent crashed, invalid input) are errors, not panics. `panic` is for programmer errors only, and nothing may panic across the CLI or MCP boundary: recover there and return an error result.
+- Every operation that can block takes a `context.Context` as its first argument. Child processes start with `exec.CommandContext`, in their own process group (`SysProcAttr{Setpgid: true}`), and the whole group is killed on cancel or timeout. Always call `Wait` so no zombies are left.
+- Argv slices only. Never build a command line by string concatenation.
+- Paths use `path/filepath`. Never concatenate path strings or assume `/` as the separator, and always check containment after resolving symlinks.
+- Every goroutine has an owner that waits for it, and none may outlive its context. Shared state is either guarded by a mutex or owned by a single goroutine and reached over channels. `go test -race ./...` must pass. Prefer keeping state in SQLite over sharing it in memory.
+- Parsers of untrusted input (agent event lines, MCP arguments, name slugging, `.gitignore` handling) have fuzz tests.
+- Format with `gofmt`. `go vet` and `staticcheck` must be clean. Exported identifiers carry doc comments.
+- Dependencies are declared in `go.mod`. Prefer the standard library, justify each new dependency in the commit message, and do not vendor or copy third-party source into the tree. Use a pure-Go SQLite driver so release builds need no cgo.
+
+## Testing rules
+
+- Tests that touch git create a temporary repo (`t.TempDir()`) and never use the real repo or the user's home directory.
+- Tests must not call real agents, real models or the network. Use the fake agent, which emits scripted events, and the fake host, which calls our tools and applies a binding.
+- New behaviour needs a test. Bug fixes need a regression test that fails without the fix.
+- Process-management code needs tests for crash, hang and non-zero exit.
+- MCP tools are tested through the server's JSON-RPC interface, including invalid and hostile arguments.
+- Both modes are tested end to end: `launch` runs the fake agent in the worktree, `attach` has the fake host work through its binding.
+- Worktree location tests cover: the default `.ak/worktree-{name}` path inside the repo, hostile names (separators, `..`, leading dashes, very long names), name collisions, `.gitignore` created when missing, appended once and never duplicated, existing content and line endings untouched, `.ak/` already ignored by another rule, and an unwritable `.gitignore` giving a warning instead of a failure.
+- A prompt containing an orchestrator keyword (for example `ulw`) reaches the launched agent byte for byte. A regression test pins this.
+- Binding tests cover: working directory or path mapping into the worktree, a write to the main tree being blocked where the binding supports guards, and a subagent of the fake host inheriting the binding.
+- Orchestrator behaviours (a child spawning its own subagents, trying to commit or create branches, looping on continuation, trying to load our MCP server) are simulated with the fake agent. Never test them against a real orchestrator plugin.
+- The fake agent also covers a blocked commit followed by a retry loop, which must end in a timeout or a clear failed status rather than a hang.
+- The `Agentbox` runner refuses to start an agent that has no sandbox profile, and a test pins this.
+- A test adds a new agent through a data file only, with no Go code change, and runs it through the `generic` adapter.
+- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test.
+
+## TypeScript rules
+
+- Strict mode on. No `any`. No runtime dependencies beyond what the host plugin API requires.
+- Never interpolate input into a shell command; use `child_process` with an argv array.

@@ -2,6 +2,8 @@
 
 Antakarsa gives every AI coding task its own git worktree and branch, and brings the result back safely. It does not care which agent or orchestrator does the work. Claude Code, Codex, OpenCode (with or without oh-my-openagent), native omo, oh-my-pi, Pi and others all work inside a workspace that Antakarsa creates, guards and merges. Other agents drive it through an MCP server, plus thin plugins and skills. It has no UI of its own. The core is Go; the host-agent plugins are TypeScript. Read this before changing anything. Build order, and the checks that must pass before a host or behaviour is claimed as supported, are in ROADMAP.md.
 
+Detail that only some tasks need lives behind pointers in `docs/` (`host-matrix.md`, `agents/adapters.md`, `agentbox-contract.md`, `development.md`); this file keeps the layout, the workspace-mode and contract invariants, and the hard safety rules that apply to every change.
+
 ## The idea
 
 A user tells their agent something like "use antakarsa, ulw add auth". The agent calls our tools, Antakarsa creates a worktree and branch, and the work happens there, orchestrator and all. When it is done, the agent reviews the diff, checks conflicts and merges, with confirmation.
@@ -20,28 +22,14 @@ claude-plugin/        markdown + JSON config (skills, MCP registration, hooks), 
 skills/               SKILL.md files that teach host agents when and how to call our tools
 agents/               data files: generic agent definitions and sandbox profiles (see "Agents as data and sandbox profiles")
 schemas/              JSON Schema for MCP tools and --json output: the source of truth
-docs/                 mcp-tools.md, json-schema.md, host-matrix.md
+docs/                 mcp-tools.md, json-schema.md, host-matrix.md, development.md
 ```
 
 Hosts without a plugin system (for example Codex, until a binding is verified) get skills and docs only. Add a package or config directory for a host only when its binding is verified.
 
-## Commands
+## Checks
 
-```bash
-# Go (run from repo root)
-go build ./...
-go vet ./...
-staticcheck ./...
-test -z "$(gofmt -l .)"
-go test ./...
-go test -race ./...          # needs cgo; run it in CI if your machine has no C toolchain
-go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree   # example: run one fuzz target briefly
-
-# TypeScript (run inside each package)
-npm run typecheck && npm run lint && npm test
-```
-
-Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`.
+`.github/workflows/ci.yml` and the `package.json` scripts are the source of truth for the exact commands; `docs/development.md` lists them for local use. Before reporting a task done, run every check that covers the files you changed: Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code; changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`.
 
 ## Workspace modes
 
@@ -51,7 +39,7 @@ Before reporting a task done, run every check that covers the files you changed.
 - **`attach`.** Antakarsa launches nothing. The task gets status `attached`, and the host session works in the worktree through its host binding (see below). The user's original prompt, `ulw` included, simply continues in the moved session. An attached task has no process that Antakarsa supervises, so it has no timeout and no PID. It stays listed by `list_tasks` until it is merged or killed.
 - **Fallback rule.** If the host's binding does not support `attach` (or the host is not known), skills must use `launch`. A host agent never fakes `attach` by editing files in the worktree with absolute paths and nothing else.
 - `get_status`, `get_diff`, `check_conflicts`, `merge_task` and `kill_task` behave the same in both modes. `wait` only has something to wait for in `launch` mode.
-- Safety differs by mode, and docs must not blur it: in `launch` Antakarsa controls the process and sandbox; in `attach` it does not (see the safety rules). Only `launch` can be sandboxed, so when the user asks for a sandbox, skills must use `launch`.
+- Safety differs by mode, and docs must not blur it (see the safety rules): in `launch` Antakarsa controls the process and sandbox; in `attach` it does not. Only `launch` can be sandboxed, so when the user asks for a sandbox, skills must use `launch`.
 
 ## Worktree location
 
@@ -63,7 +51,7 @@ Before reporting a task done, run every check that covers the files you changed.
   - Antakarsa never stages or commits this change. It is an uncommitted edit to the user's main working tree, so say so in the `create_task` result and in the docs, and never treat it as a task change.
   - If `.gitignore` cannot be written, continue without it and report a warning. Do not fail the task, and do not fall back to editing any other tracked file.
 - The location can be overridden by an explicit config value. A path outside the project directory is allowed only through that override, and Antakarsa then does not touch `.gitignore`.
-- A host binding may request a different root when its host only accepts worktrees in its own directory (see the host table). Such a root is also checked for being ignored, and handled by the same rules.
+- A host binding may request a different root when its host only accepts worktrees in its own directory (see `docs/host-matrix.md`). Such a root is also checked for being ignored, and handled by the same rules.
 - Worktree paths are always built with `path/filepath`, resolved with symlinks evaluated (`filepath.EvalSymlinks`), and checked to be inside the chosen root (`filepath.Rel`) before any create, delete or merge operation.
 
 ## Host bindings
@@ -76,53 +64,30 @@ A **host binding** is the host-specific code that makes a host session work insi
 - A host may only enter worktrees in a location it accepts. The worktree location is chosen by the core (see "Worktree location"), and a binding may ask for a host-specific root when its host requires one.
 - Hosts that only offer a user-typed slash command for changing directory cannot `attach`, because the agent cannot run it. They stay `launch` only, and the skill may tell the user the command to run if they want to follow along.
 
-Candidate mechanisms. **Everything below is unverified until a test or a documented manual check proves it.** Record results in `docs/host-matrix.md` and do not claim support before then.
-
-| Host | `attach` candidate | `launch` | Open questions |
-|---|---|---|---|
-| Claude Code | Native `EnterWorktree` tool moves cwd, write access and project config; possibly limited to worktrees under `.claude/worktrees/`. Worktree-creation hooks may let Antakarsa create the tree. | `claude -p` (headless) | Can it enter a worktree Antakarsa created? Do subagents inherit it? |
-| OpenCode v2 | `ctx.session.move` moves a live session into a worktree (verified from a plugin tool). Write guards from config `permissions`, `session.update` rules and agent transforms confine the main session but not subagents, so `attach` stays unverified. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can any guard cover subagents? Does the TUI plugin load under headless `run`? Phase 0 observed: `launch` works in a linked worktree, a slow MCP server is not dropped, subagents inherit the working directory but not our MCP tools; attach probes are recorded in `docs/host-matrix.md`. |
-| Codex | Interactive `/cd` exists as a user command in recent versions, so the agent cannot call it. Default to `launch`. | `codex exec` with `--cd` | Does workspace-write keep `.git` read-only inside a linked worktree, and what does that do to Antakarsa's own commit step? |
-| omo (native) | None known. Default to `launch`. | `omo -p --mode json`, prompt on stdin (reported by third-party tooling, unverified) | Does it wait for its background agents and todos before exiting? Does it load our MCP server from `.omo/mcp.json` or `~/.omo/agent/mcp.json`, and can its subagents call it? Does `ulw` in the user's message to a host session also trigger ultrawork in the host? |
-| oh-my-pi (omp) | `/move` and `/wt` slash commands exist; unknown whether the agent can invoke them. Default to `launch`. | `omp -p` | Does omp load our MCP server natively, or only through `pi-plugin`? |
-| Pi | None known. | headless mode | |
-| Others | None. | their headless mode, if any, or the `generic` adapter | |
+Candidate mechanisms and verified status per host live in `docs/host-matrix.md` ("Candidate attach mechanisms" and the status table). **Nothing there is verified until a test or a documented manual check proves it** — record results there and do not claim support before then.
 
 ## OpenCode v2
 
-OpenCode v2 is the only supported version. The v1 plugin and adapter were removed with the plan change, so there is exactly one plugin package (`packages/opencode-v2-plugin`) and one adapter file (`internal/agent/opencode.go`).
+OpenCode v2 is the only supported version, and the worked example / first target (opencode is the host used day to day, while the core stays general; Phase 0 results are in `docs/host-matrix.md`). There is exactly one plugin package (`packages/opencode-v2-plugin`) and one adapter file (`internal/agent/opencode.go`); the v1 plugin and adapter were removed with the plan change.
 
-- **It is the worked example and the first target.** opencode is the host used day to day, so it comes first, while the core stays general for every agent. Observed Phase 0 results are in `docs/host-matrix.md`.
-- **Only OpenCode v2 is in scope.** Write and test the plugin and the adapter against the v2 plugin API and the v2 headless CLI only.
-- **Do not build v1 support as a side effect.** No v1 code paths, feature flags or compatibility branches inside `opencode-v2-plugin` or the OpenCode adapter.
-- **Detect the version and fail clearly.** The adapter's `detect` reports the installed OpenCode version. The plugin checks the host's major version at startup. If it is not v2, refuse with a message that names the detected version and says v2 is required. `antakarsa doctor` shows the same information.
-- Core code must not branch on the OpenCode version. Cover the check with a test for v2 (accepted) and any other major (refused).
+- **Only OpenCode v2 is in scope.** Write and test the plugin and the adapter against the v2 plugin API and the v2 headless CLI only. **Do not build v1 support as a side effect:** no v1 code paths, feature flags or compatibility branches inside `opencode-v2-plugin` or the OpenCode adapter.
+- **Detect the version and fail clearly.** The adapter's `detect` reports the installed OpenCode version; the plugin checks the host's major version at startup and refuses anything but v2 with a message naming the detected version. `antakarsa doctor` shows the same information. Core code must not branch on the OpenCode version. Cover the check with a test for v2 (accepted) and any other major (refused).
 - Docs and skills must say "OpenCode v2" wherever they mention OpenCode support.
 
-## Orchestrator plugins and built-in orchestration
+## Orchestrators
 
-Host agents may bring their own orchestration: oh-my-openagent (OmO, which ships as a native `omo` agent and as an OpenCode plugin), oh-my-pi's `task` subagents, Claude Code subagents, or other plugins. Antakarsa touches them in two ways only: as a **host** (it calls our MCP tools) and as a **child** (we launch it headless). Any tool that can call MCP tools can be a host, and any tool with a headless mode can be a child. Do not add special cases for a specific orchestrator in the core.
+Host agents may bring their own orchestration (oh-my-openagent/OmO, oh-my-pi `task`, Claude Code subagents, others). Antakarsa touches them in two ways only: as a **host** (it calls our MCP tools) and as a **child** (we launch it headless). Any tool that can call MCP tools can be a host, and any tool with a headless mode can be a child; do not add special cases for a specific orchestrator in the core. Host-side rules are in `docs/agents/adapters.md` ("Orchestrators calling Antakarsa as host"); child-side completion, plugin and cost rules are in the same file ("Completion, timeouts and blocked actions", "Host plugins and subagents"). Invariants that stay here:
 
-As a host:
-
-- Orchestrators may restrict which of their agents can call MCP tools or delegate. Do not assume every agent in the host can reach our tools. Skills say which calls to make and keep `wait` on sensible timeouts instead of polling, because "keep going" or continuation mechanisms in the host can otherwise loop while tasks run.
-- Host-side parallelism and Antakarsa tasks are different layers. Ours isolate work in a worktree and merge with checks. Skills steer hosts to use Antakarsa for parallel implementation work and their own subagents for in-session research.
-- Do not claim support for a host that has not been tested (see the host table).
-
-As a child (`launch` mode):
-
-- **A child runs as the user normally runs the agent.** It loads the user's agent configuration and plugins, so an orchestrator such as opencode's plugin stack or OmO works inside the worktree. This is the default (`agent_plugins: inherit`). A per-task value `none` runs the child without host plugins, for cost-sensitive or untrusted work. How to turn plugins off is agent-specific flag knowledge and stays in the adapter. If an agent cannot do it, the adapter says so (`detect`, `antakarsa doctor`) and rejects the config with a clear message.
+- A child runs as the user normally runs the agent (default `agent_plugins: inherit`; per-task `none` runs without host plugins — how to turn plugins off is adapter flag knowledge, and an adapter that cannot must say so in `detect`/`doctor` and reject the config clearly).
 - A child must never load Antakarsa's own MCP server, whatever plugins or global config it loads. `ANTAKARSA_DEPTH` stays the guard.
-- A child's own subagents multiply cost and do not count against our concurrency cap. The core counts one task as one agent process and does not look inside it. Docs must say so.
-- Orchestrator skills in a child may try to create branches, worktrees or commits. Antakarsa owns the worktree and, in `launch` mode, the commit. Never make `.git` metadata writable to make a plugin work.
-- Continuation and retry loops can blur what "finished" means. The adapter decides completion from the process exit and our `AgentEvent` stream, and every task has a timeout and a hang path.
+- A child's own subagents multiply cost and do not count against our concurrency cap; the core counts one task as one agent process. Docs must say so.
+- Antakarsa owns the worktree and, in `launch` mode, the commit. Never make `.git` metadata writable to make a plugin work. The adapter decides completion from the process exit and our `AgentEvent` stream, and every task has a timeout and a hang path.
 
 ## Agents as data and sandbox profiles
 
-- Besides the built-in adapters, a `generic` adapter is configured by a data file in `agents/`: the argv template, how the prompt is delivered (argument or stdin, always verbatim), how completion is decided (process exit by default), and an optional mapping from JSON lines to `AgentEvent`. A user can add any headless CLI agent or orchestrator without touching Go code. Built-in adapters are code only where an agent's event format needs it.
-- Every agent has a **sandbox profile**, also data: read-only paths (auth file, config, the repo's common git directory), writable paths (the agent's own state, cache and memory directories), environment variables to pass, and network hosts. Only the `Agentbox` runner enforces it. The `Direct` runner ignores it. The `Agentbox` runner refuses to start an agent that has no profile.
-- A profile never makes the home directory, the main working tree, or git hooks and config writable. Credentials are mounted read-only, one file at a time, and network egress is limited to the hosts the profile names.
-- Each adapter documents how it decides completion, and what happens when the child tries something the sandbox blocks (for example a commit), so a blocked action cannot trap the agent in a retry loop.
+- Besides the built-in adapters, a `generic` adapter is configured by a data file in `agents/`: the argv template, prompt delivery (argument or stdin, always verbatim), completion (process exit by default), and an optional mapping from JSON lines to `AgentEvent`. A user can add any headless CLI agent or orchestrator without touching Go code; built-in adapters are code only where an agent's event format needs it. Fields and examples: `docs/agents/adapters.md`, "The generic adapter (no Go change)".
+- Every agent has a **sandbox profile**, also data: read-only paths (auth file, config, the repo's common git directory), writable paths (the agent's own state, cache and memory directories), environment variables to pass, and network hosts. Only the `Agentbox` runner enforces it; the `Direct` runner ignores it; `Agentbox` refuses to start an agent that has no profile.
+- A profile never makes the home directory, the main working tree, or git hooks and config writable. Credentials are mounted read-only, one file at a time, and network egress is limited to the hosts the profile names. Each adapter documents how it decides completion and what happens when the child tries something the sandbox blocks, so a blocked action cannot trap the agent in a retry loop. Profile mechanics: `docs/agents/adapters.md` and `docs/agentbox-contract.md`.
 
 ## Architecture rules
 
@@ -160,39 +125,9 @@ As a child (`launch` mode):
 - Keep MCP server startup fast. The server answers the MCP handshake before any other initialisation, and its startup time is measured in tests. Some agents wait for MCP servers to load before their first turn in headless mode, and at least one has been reported to drop servers that connect slowly.
 - Release downloads must be published with SHA-256 checksums, and anything fetched at install time must be verified against them.
 
-## Go rules
+## Go, testing and TypeScript rules
 
-- Pin the Go version in `go.mod` and CI. All logic lives in `internal/`; `cmd/` only wires things together.
-- Errors are returned and wrapped with `%w`. Expected failures (git failed, agent crashed, invalid input) are errors, not panics. `panic` is for programmer errors only, and nothing may panic across the CLI or MCP boundary: recover there and return an error result.
-- Every operation that can block takes a `context.Context` as its first argument. Child processes start with `exec.CommandContext`, in their own process group (`SysProcAttr{Setpgid: true}`), and the whole group is killed on cancel or timeout. Always call `Wait` so no zombies are left.
-- Argv slices only. Never build a command line by string concatenation.
-- Paths use `path/filepath`. Never concatenate path strings or assume `/` as the separator, and always check containment after resolving symlinks.
-- Every goroutine has an owner that waits for it, and none may outlive its context. Shared state is either guarded by a mutex or owned by a single goroutine and reached over channels. `go test -race ./...` must pass. Prefer keeping state in SQLite over sharing it in memory.
-- Parsers of untrusted input (agent event lines, MCP arguments, name slugging, `.gitignore` handling) have fuzz tests.
-- Format with `gofmt`. `go vet` and `staticcheck` must be clean. Exported identifiers carry doc comments.
-- Dependencies are declared in `go.mod`. Prefer the standard library, justify each new dependency in the commit message, and do not vendor or copy third-party source into the tree. Use a pure-Go SQLite driver so release builds need no cgo.
-
-## Testing rules
-
-- Tests that touch git create a temporary repo (`t.TempDir()`) and never use the real repo or the user's home directory.
-- Tests must not call real agents, real models or the network. Use the fake agent, which emits scripted events, and the fake host, which calls our tools and applies a binding.
-- New behaviour needs a test. Bug fixes need a regression test that fails without the fix.
-- Process-management code needs tests for crash, hang and non-zero exit.
-- MCP tools are tested through the server's JSON-RPC interface, including invalid and hostile arguments.
-- Both modes are tested end to end: `launch` runs the fake agent in the worktree, `attach` has the fake host work through its binding.
-- Worktree location tests cover: the default `.ak/worktree-{name}` path inside the repo, hostile names (separators, `..`, leading dashes, very long names), name collisions, `.gitignore` created when missing, appended once and never duplicated, existing content and line endings untouched, `.ak/` already ignored by another rule, and an unwritable `.gitignore` giving a warning instead of a failure.
-- A prompt containing an orchestrator keyword (for example `ulw`) reaches the launched agent byte for byte. A regression test pins this.
-- Binding tests cover: working directory or path mapping into the worktree, a write to the main tree being blocked where the binding supports guards, and a subagent of the fake host inheriting the binding.
-- Orchestrator behaviours (a child spawning its own subagents, trying to commit or create branches, looping on continuation, trying to load our MCP server) are simulated with the fake agent. Never test them against a real orchestrator plugin.
-- The fake agent also covers a blocked commit followed by a retry loop, which must end in a timeout or a clear failed status rather than a hang.
-- The `Agentbox` runner refuses to start an agent that has no sandbox profile, and a test pins this.
-- A test adds a new agent through a data file only, with no Go code change, and runs it through the `generic` adapter.
-- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test.
-
-## TypeScript rules
-
-- Strict mode on. No `any`. No runtime dependencies beyond what the host plugin API requires.
-- Never interpolate input into a shell command; use `child_process` with an argv array.
+Full rules: `docs/development.md`. Non-negotiables: new behaviour needs a test and bug fixes a regression test that fails without the fix; tests never call real agents, real models or the network, and never touch the real repo or the user's home directory (use `t.TempDir()` repos, the fake agent and the fake host).
 
 ## Working style
 
@@ -214,4 +149,4 @@ The five canonical triage roles map to `needs-triage`, `needs-info`, `ready-for-
 
 ### Domain docs
 
-Single-context repo: one root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+Single-context repo: `docs/adr/` for decisions; a root `GLOSSARY.md` is created lazily by `/domain-modeling` when terms are resolved — none exists yet, and its absence is not a gap to flag. See `docs/agents/domain.md`.
