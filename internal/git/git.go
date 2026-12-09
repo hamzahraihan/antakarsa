@@ -381,9 +381,15 @@ func (c *Client) MergeCommit(ctx context.Context, branch, message string) error 
 	return err
 }
 
-// AddAll stages every change in the worktree.
+// AddAll stages every change in the worktree except Antakarsa's own .ak/
+// state directory. The .gitignore append that ignores .ak/ is an
+// uncommitted edit to the main worktree by design, so a child worktree's
+// checkout does not carry it; without the exclusion, a state database an
+// antakarsa invocation inside the worktree creates (for example the
+// launched agent checking sibling tasks) would be swept into the task
+// commit.
 func (c *Client) AddAll(ctx context.Context) error {
-	_, err := c.run(ctx, "add", "-A")
+	_, err := c.run(ctx, "add", "-A", "--", ".", ":(exclude).ak", ":(exclude).ak/**")
 	return err
 }
 

@@ -39,6 +39,19 @@ func run(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// runOut is run but returns stdout, for assertions on command output.
+func runOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -200,6 +213,53 @@ func TestUnmergedCommits(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("UnmergedCommits = %d, want 1", n)
+	}
+}
+
+// TestAddAllExcludesStateDir pins the demo finding: an antakarsa invocation
+// inside a child worktree creates .ak/antakarsa.db there, and the child
+// checkout's .gitignore (the append is uncommitted in the main worktree by
+// design) does not ignore it, so staging must exclude .ak/ itself.
+func TestAddAllExcludesStateDir(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-statedir")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/statedir", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, ".ak", "antakarsa.db"), "not really sqlite")
+
+	// Dirt only under .ak/ must stage nothing.
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	staged, err := wt.HasStagedChanges(ctx)
+	if err != nil {
+		t.Fatalf("HasStagedChanges: %v", err)
+	}
+	if staged {
+		t.Fatal("AddAll staged .ak/ state; want nothing staged")
+	}
+
+	// Real work stages normally, and .ak/ still does not.
+	writeFile(t, filepath.Join(wtPath, "feature.txt"), "feature\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	names := runOut(t, wtPath, "diff", "--cached", "--name-only")
+	if !strings.Contains(names, "feature.txt") {
+		t.Errorf("staged = %q, want feature.txt staged", names)
+	}
+	if strings.Contains(names, ".ak") {
+		t.Errorf("staged = %q, want no .ak/ path staged", names)
+	}
+	if _, err := wt.Commit(ctx, "add feature"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	tree := runOut(t, wtPath, "ls-tree", "-r", "--name-only", "HEAD")
+	if strings.Contains(tree, ".ak/") {
+		t.Errorf("HEAD tree contains .ak/: %q", tree)
 	}
 }
 
