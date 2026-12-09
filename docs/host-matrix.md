@@ -22,7 +22,7 @@ including completion rules and how to add an agent with a data file, are in
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Needs a Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
-| Gemini CLI | unverified | unverified | Adapter still to be written. |
+| Gemini CLI | unverified | unverified | Built-in adapter exists (`docs/agents/adapters.md`); not yet run end to end. |
 | Copilot CLI | unverified | unverified | Adapter still to be written. |
 | Others | unsupported | generic adapter | Add through a data file, no Go change. |
 
@@ -193,6 +193,40 @@ Consequence: `attach` is technically reachable for OpenCode v2 through
 `session.move` (from a hook or a tool), but no write guard that also covers
 subagents has been demonstrated, so `attach` stays unverified and `launch`
 stays the default.
+
+### Issue #8 demo, opencode-only (2026-12-09)
+
+WSL2 Ubuntu-24.04, `antakarsa` @7c7eb54 built with `CGO_ENABLED=0`,
+`opencode v2.4.3`, scratch repo `~/ak-demo`. The planned claude/omo/gemini
+children did not run: there is no paid account for claude or omo here
+(Gemini's free AI Studio key path exists but was not used). Both tasks got
+the prompt `use antakarsa, ulw add auth` verbatim — `ulw` loaded the
+ultrawork skill in both child logs, so the prompt was not stripped.
+
+- **Generic adapter (data-file `opencode-data` twin): full loop observed.**
+  The child completed `clean_exit` (exit 0), Antakarsa committed its
+  worktree, `check-conflicts` was clean and `merge-task` merged it
+  (merge commit `32b35da` in the scratch repo). The child read "add auth"
+  as narrowing `opencode-data.json`'s sandbox profile to a credential
+  boundary and documented it in `agents/opencode-data.auth.md`.
+- **Wart:** the child's `.ak/antakarsa.db` (created inside its worktree)
+  was swept into Antakarsa's completion commit. Root cause: the base
+  branch's `.gitignore` has no `.ak/` rule — the first-create append is an
+  uncommitted edit in the main worktree by design — so `.ak/` inside a
+  child worktree is not ignored. Antakarsa's staging should exclude `.ak/`
+  (follow-up; scratch repo only here).
+- **Built-in `opencode` adapter: started, then stalled.** The child worked
+  in its worktree (loaded ultrawork, inspected the sibling task through the
+  CLI), then its headless shell commands were backgrounded by opencode and
+  never reported back. The process exited a few minutes later, but the task
+  stayed `running` past its 1800 s timeout and `kill-task` failed with
+  "no such process". Nothing was written or merged. Completion handling
+  for a child that exits while backgrounded shells are still open needs
+  investigation (follow-up); built-in-adapter completion is therefore not
+  proven by this run, only by the earlier ones noted in the table above.
+- **Detection:** `doctor` in the demo repo detects claude 2.1.337, omo
+  5.1.101, opencode v2.4.3 and agentbox 0.1.0 (installed for the originally
+  planned demo; omo was then skipped).
 
 ## Indicators from the event stream
 
