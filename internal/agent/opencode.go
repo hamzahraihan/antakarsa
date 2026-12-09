@@ -132,5 +132,10 @@ func (o *opencodeAdapter) SandboxProfile() Profile {
 			filepath.Join(home, ".local", "state", "opencode"),
 			filepath.Join(home, ".cache", "opencode"),
 		},
+		// opencode.ai serves the model catalog and the built-in providers'
+		// models; a run that names its model needs little else. Custom
+		// providers configured by the user keep their own hosts, which a
+		// shipped profile cannot know — those belong in a data-file profile.
+		NetworkHosts: []string{"opencode.ai"},
 	}
 }

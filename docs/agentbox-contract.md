@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 2.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 3.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -29,6 +29,16 @@ not publish; no Antakarsa release ships an `agentbox` binary, and version 1
 has not been exercised against a real one. Version 2 describes the interface
 `agentbox` actually documents: `run --project ... --json ...`.
 
+**Version 3 maps home-relative profile paths onto the sandbox `HOME`.**
+agentbox publishes no flag for extra writable or read-only paths and no
+environment passthrough, so Antakarsa translates instead of asking: a
+writable path under the host home is accepted because the sandbox `HOME` is
+writable at the same home-relative location (ephemerally — writes there are
+discarded when the run ends), and a read-only *file* under the host home is
+staged host-side and copied into the sandbox `HOME` by a bootstrap wrapper
+before the agent starts. The argv layout, event stream and violation shape
+are unchanged from version 2; only the profile-mapping rules narrow.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -55,7 +65,14 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   `limits.memory_bytes` → `--memory-limit`, `limits.wall_clock_seconds` →
   `--timeout`. A zero limit is not passed and keeps agentbox's default.
 - **`--`** ends agentbox's flags. Every argument after it is the child argv,
-  passed verbatim.
+  passed verbatim — with one version 3 exception: when the profile has
+  read-only files under the host home to seed, the child argv is
+  `/bin/sh -c <seed-script> sh <staging-dir> <agent-path> <agent-args...>`.
+  The script copies each staged file into the sandbox `HOME` at its
+  home-relative path, then `exec`s the agent, so the prompt, streams and exit
+  code are the agent's own. The staging directory is host-side (mode 0700,
+  files 0600, under `/var/tmp` on Unix so the child's private `/tmp` cannot
+  hide it) and removed when the run ends.
 - **Working directory, stdin, stdout, stderr and exit status belong to the
   child.** agentbox must not inject framing, prefixes, timing lines or progress
   chatter into the child's streams. agentbox's own messages go to its stderr.
@@ -71,8 +88,10 @@ agentbox starts the child with an empty environment plus a fixed allowlist:
 `TERM`. Antakarsa therefore cannot ask for any other variable, and does not
 try: an env name outside that set is refused before launch. Credentials enter
 through agentbox's credential proxy, or through a config file the host provides
-for the agent to read — committed in the worktree, or at a host path the child
-can read. They never arrive through inherited environment variables.
+for the agent to read — committed in the worktree, at a host path the child can
+read, or seeded into the sandbox `HOME` from a read-only profile file under
+the host home (see Paths). They never arrive through inherited environment
+variables.
 
 ## Paths
 
@@ -86,14 +105,17 @@ Run ends.
 | `common_git_dir` | readable, never writable | the host root is mounted read-only, so no flag is needed |
 | `main_tree` | never writable | read-only by the same mount |
 | `home` | never writable; credentials mounted read-only, one file at a time | read-only by the same mount; the child's `HOME` is agentbox's sandbox directory, and agentbox hides host credential directories |
-| `read_only_paths` | readable, never writable | read-only by the same mount |
-| `writable_paths` | extra writable directories | accepted only inside the worktree |
+| `read_only_paths` | readable, never writable | outside the home: read-only by the same mount; a regular file under the home (≤ 16 MiB): staged host-side and copied into the sandbox `HOME` at the same home-relative path before the agent starts |
+| `writable_paths` | extra writable directories | accepted inside the worktree, or under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral) |
 
 Because those paths are read-only only while they stay outside the worktree,
 Antakarsa refuses `common_git_dir`, `main_tree`, `home` or a read-only path that
 resolves inside the worktree: inside it, they would be writable. A writable path
-outside the worktree is refused too, because agentbox grants writes nowhere
-else.
+outside both the worktree and the home is refused too, because agentbox grants
+writes nowhere else. A read-only path under the home that is missing, not a
+regular file, or over the 16 MiB staging cap is refused before launch rather
+than silently skipped: seeding is how the file reaches the sandbox, so a file
+that cannot be seeded is a profile agentbox cannot honour.
 
 ## The JSON event stream
 
@@ -173,7 +195,9 @@ Antakarsa refuses to start the task, with an error and no child process, when:
 - the worktree is empty,
 - the command's directory resolves outside the worktree,
 - the profile names an environment variable agentbox cannot keep,
-- a writable path lies outside the worktree,
+- a writable path lies outside both the worktree and the host home,
+- a read-only path under the host home cannot be staged (missing, not a
+  regular file, over the 16 MiB cap, or a name that cannot be quoted safely),
 - a read-only path (including `common_git_dir`, `main_tree` or `home`) lies
   inside the worktree.
 
@@ -210,6 +234,10 @@ Windows is not covered yet: agentbox has no native Windows backend, so on
 Windows Antakarsa reports the sandbox as unavailable and refuses a sandboxed
 task instead of running it unconfined.
 
-Open questions: whether agentbox should expose extra read-only and writable
-paths and an environment allowlist, which would let more of the original profile
-map; and whether `doctor` should report the binary's contract version.
+Open questions: whether agentbox should expose an environment allowlist or
+credential-proxy config generation, which would let env-keyed credentials
+(Claude Code's `ANTHROPIC_API_KEY`) map instead of refusing; whether the
+sandbox `HOME` should persist across runs, which would let agent state
+survive instead of being discarded; whether agentbox should expose extra
+read-only and writable paths outside the home; and whether `doctor` should
+report the binary's contract version.

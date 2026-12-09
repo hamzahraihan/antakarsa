@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -232,41 +233,301 @@ func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 	}
 }
 
-// TestAgentboxRefusesBuiltInAgentProfiles pins the boundary as it is: the
-// built-in adapters' profiles were written for the Direct runner, so they keep
-// state directories and a credential in the environment that a headless
-// agentbox cannot honour. Asking for --sandbox with one of them must fail
-// before anything starts; refusing is the fail-closed behaviour the contract
-// requires, and silently narrowing the profile would hide it. Making these
-// agents work under the sandbox is design work (a writable sandbox state
-// directory or proxy-injected credentials), not a test change.
-func TestAgentboxRefusesBuiltInAgentProfiles(t *testing.T) {
+// seedDirOf extracts the staging directory Build passed to the bootstrap
+// wrapper: argv is [..., "--", "/bin/sh", "-c", script, "sh", seedDir, ...].
+func seedDirOf(t *testing.T, args []string) string {
+	t.Helper()
+	for i, arg := range args {
+		if arg == "-c" && i+3 < len(args) {
+			return args[i+3]
+		}
+	}
+	t.Fatalf("args %v carry no bootstrap -c wrapper", args)
+	return ""
+}
+
+// TestAgentboxStagesHomeReadOnlyFiles pins contract v3 seeding: a read-only
+// profile file under the host home is copied into a private staging
+// directory (0600) and the agent is wrapped in a bootstrap shell that copies
+// it into the sandbox HOME before exec'ing the agent argv unchanged. Cleanup
+// removes both the staging directory and any proxy config directory.
+func TestAgentboxStagesHomeReadOnlyFiles(t *testing.T) {
+	home := t.TempDir()
+	worktree := t.TempDir()
+	cfg := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte(`{"model":"from-host"}`)
+	if err := os.WriteFile(cfg, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profile := agent.Profile{
+		ReadOnlyPaths: []string{cfg},
+		WritablePaths: []string{
+			filepath.Join(home, ".local", "share", "opencode"),
+			filepath.Join(worktree, "state"),
+		},
+		NetworkHosts: []string{"api.example.com"},
+	}
+	spec := SandboxSpec{Worktree: worktree, Home: home}
+	sbx := agentboxCLI{binary: "agentbox"}
+	wrapped, err := sbx.Build(agent.Command{Path: "true", Args: []string{"--flag"}}, profile, spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	seedDir := seedDirOf(t, wrapped.Args)
+	// The wrapper sits exactly where the agent argv was; the agent and its
+	// own arguments follow it unchanged.
+	at := indexOf(wrapped.Args, "/bin/sh")
+	if at < 0 || at+4 >= len(wrapped.Args) {
+		t.Fatalf("args = %v, want a /bin/sh bootstrap wrapper", wrapped.Args)
+	}
+	wantScript := `set -eu; mkdir -p "$HOME/.config/opencode"; cp "$1/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json"; shift; exec "$@"`
+	if got := wrapped.Args[at+2]; got != wantScript {
+		t.Errorf("bootstrap script = %q, want %q", got, wantScript)
+	}
+	if wrapped.Args[at+3] != "sh" || wrapped.Args[at+4] != seedDir ||
+		wrapped.Args[at+5] != "true" || wrapped.Args[at+6] != "--flag" {
+		t.Errorf("wrapper argv = %v, want sh <seedDir> true --flag after the script", wrapped.Args[at:])
+	}
+	staged := filepath.Join(seedDir, ".config", "opencode", "opencode.json")
+	data, err := os.ReadFile(staged)
+	if err != nil {
+		t.Fatalf("read staged file: %v", err)
+	}
+	if string(data) != string(content) {
+		t.Errorf("staged content = %q, want the host file %q", data, content)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(staged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("staged file mode = %o, want 0600", perm)
+		}
+	}
+	// On Unix the staging directory must not sit under the host /tmp: the
+	// sandbox child's private /tmp would hide it (see seedStagingParent).
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat("/var/tmp"); err == nil && info.IsDir() {
+			if !strings.HasPrefix(seedDir, "/var/tmp/") {
+				t.Errorf("seed directory = %q, want it under /var/tmp", seedDir)
+			}
+		}
+	}
+	configAt := indexOf(wrapped.Args, "--config")
+	if configAt < 0 || configAt+1 >= len(wrapped.Args) {
+		t.Fatalf("args = %v, want a proxy --config", wrapped.Args)
+	}
+	proxyConfig := wrapped.Args[configAt+1]
+
+	if wrapped.Cleanup == nil {
+		t.Fatal("Cleanup is nil when staging and proxy files were written")
+	}
+	if err := wrapped.Cleanup(); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if _, err := os.Stat(seedDir); !os.IsNotExist(err) {
+		t.Errorf("seed directory still present after Cleanup")
+	}
+	if _, err := os.Stat(filepath.Dir(proxyConfig)); !os.IsNotExist(err) {
+		t.Errorf("proxy config directory still present after Cleanup")
+	}
+}
+
+// TestSeedScriptExecutesAgentArgv runs the bootstrap wrapper for real: it
+// must copy the staged file into the sandbox HOME and then exec exactly the
+// agent argv (binary first, then its arguments), propagating the exit code.
+// Regression test: `shift 2` once also dropped the agent binary, so the
+// wrapper tried to exec the agent's first argument ("run: not found") —
+// caught by the real sandboxed opencode demo, not by the argv-shape test.
+func TestSeedScriptExecutesAgentArgv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bootstrap wrapper is a POSIX sh script")
+	}
+	seedDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(seedDir, ".config", "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged := []byte(`{"model":"seeded"}`)
+	if err := os.WriteFile(filepath.Join(seedDir, ".config", "opencode", "opencode.json"), staged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgent := filepath.Join(t.TempDir(), "fake-agent")
+	script := "#!/bin/sh\n" +
+		"printf 'args:'; for a in \"$@\"; do printf ' <%s>' \"$a\"; done; echo\n" +
+		"cat \"$HOME/.config/opencode/opencode.json\"; echo\n" +
+		"exit 7\n"
+	if err := os.WriteFile(fakeAgent, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sandboxHome := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c",
+		seedScript([]string{".config/opencode/opencode.json"}),
+		"sh", seedDir, fakeAgent, "run", "--flag", "prompt text")
+	cmd.Env = []string{"HOME=" + sandboxHome, "PATH=" + os.Getenv("PATH")}
+	out, err := cmd.Output()
+	if err == nil {
+		t.Fatal("fake agent exit 7 was not propagated through exec")
+	}
+	if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 7 {
+		t.Fatalf("run wrapper: err = %v, want exit code 7", err)
+	}
+	got := string(out)
+	if !strings.Contains(got, "args: <run> <--flag> <prompt text>") {
+		t.Errorf("wrapper output = %q, want the agent argv unchanged after the binary", got)
+	}
+	if !strings.Contains(got, string(staged)) {
+		t.Errorf("wrapper output = %q, want the seeded file visible under the sandbox HOME", got)
+	}
+	if _, err := os.Stat(filepath.Join(sandboxHome, ".config", "opencode", "opencode.json")); err != nil {
+		t.Errorf("seeded file not copied into sandbox HOME: %v", err)
+	}
+}
+
+// TestAgentboxRefusesUnstageableHomeFiles pins the fail-closed side of
+// seeding: a home read-only path that cannot be staged (missing, a
+// directory, or over the size cap) refuses the launch naming the path, and a
+// writable path outside both the worktree and the home is still refused.
+func TestAgentboxRefusesUnstageableHomeFiles(t *testing.T) {
+	home := t.TempDir()
+	worktree := t.TempDir()
+	spec := SandboxSpec{Worktree: worktree, Home: home}
+	sbx := agentboxCLI{binary: "agentbox"}
+
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oversized := filepath.Join(home, "big.json")
+	f, err := os.OpenFile(oversized, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxStagedFileBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	cases := []struct {
+		name    string
+		profile agent.Profile
+		want    string
+	}{
+		{
+			name:    "missing read-only file under home",
+			profile: agent.Profile{ReadOnlyPaths: []string{filepath.Join(home, ".config", "nope.json")}},
+			want:    "cannot stage",
+		},
+		{
+			name:    "directory as read-only path under home",
+			profile: agent.Profile{ReadOnlyPaths: []string{filepath.Join(home, ".config")}},
+			want:    "not a regular file",
+		},
+		{
+			name:    "oversized read-only file under home",
+			profile: agent.Profile{ReadOnlyPaths: []string{oversized}},
+			want:    "exceeds the",
+		},
+		{
+			name:    "writable path outside worktree and home",
+			profile: agent.Profile{WritablePaths: []string{"/elsewhere/state"}},
+			want:    "sandbox HOME",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped, err := sbx.Build(agent.Command{Path: "true"}, tc.profile, spec)
+			if err == nil {
+				t.Fatalf("Build accepted the profile: %v", wrapped.Args)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to mention %q", err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// TestAgentboxBuiltInAgentProfileBoundary pins where contract v3 leaves the
+// built-in adapters: claude is still refused before anything starts because
+// its profile keeps API-key environment variables agentbox cannot pass
+// (credentials must come from a file or the credential proxy, not inherited
+// env); gemini's profile is writable paths under the home only, which the
+// sandbox HOME satisfies; opencode's read-only config file is staged when it
+// exists on the host and named as the refusal when it does not. The
+// fabricated-home staging behaviour itself is pinned by
+// TestAgentboxStagesHomeReadOnlyFiles, which does not depend on the host.
+func TestAgentboxBuiltInAgentProfileBoundary(t *testing.T) {
 	dir := t.TempDir()
+	realHome, err := os.UserHomeDir()
+	if err != nil || realHome == "" {
+		t.Skip("no home directory to map profiles against")
+	}
 	registry, err := agent.LoadRegistry(dir)
 	if err != nil {
 		t.Fatalf("load registry: %v", err)
 	}
-	for _, name := range []string{"claude", "gemini", "opencode"} {
-		t.Run(name, func(t *testing.T) {
-			a, ok := registry.Get(name)
-			if !ok {
-				t.Skipf("%s is not available on this host", name)
+	spec := SandboxSpec{Worktree: dir, Home: realHome}
+	sbx := agentboxCLI{binary: "agentbox"}
+
+	t.Run("claude refused on env", func(t *testing.T) {
+		a, ok := registry.Get("claude")
+		if !ok {
+			t.Skip("claude is not available on this host")
+		}
+		if _, err := sbx.Build(agent.Command{Path: "true"}, a.SandboxProfile(), spec); err == nil {
+			t.Fatal("Build accepted the claude profile, want a refusal on its env vars")
+		} else if !strings.Contains(err.Error(), "cannot keep environment variable") {
+			t.Errorf("error = %q, want the env refusal", err)
+		}
+	})
+
+	t.Run("gemini accepted via sandbox HOME", func(t *testing.T) {
+		a, ok := registry.Get("gemini")
+		if !ok {
+			t.Skip("gemini is not available on this host")
+		}
+		wrapped, err := sbx.Build(agent.Command{Path: "true"}, a.SandboxProfile(), spec)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if indexOf(wrapped.Args, "/bin/sh") >= 0 {
+			t.Errorf("args = %v, want no bootstrap wrapper when nothing is staged", wrapped.Args)
+		}
+	})
+
+	t.Run("opencode staged or named missing", func(t *testing.T) {
+		a, ok := registry.Get("opencode")
+		if !ok {
+			t.Skip("opencode is not available on this host")
+		}
+		profile := a.SandboxProfile()
+		if len(profile.ReadOnlyPaths) == 0 {
+			t.Skip("opencode reports no read-only paths to stage")
+		}
+		wrapped, err := sbx.Build(agent.Command{Path: "true"}, profile, spec)
+		if _, statErr := os.Stat(profile.ReadOnlyPaths[0]); statErr == nil {
+			if err != nil {
+				t.Fatalf("Build with the host config present: %v", err)
 			}
-			profile := a.SandboxProfile()
-			if len(profile.ReadOnlyPaths) == 0 && len(profile.WritablePaths) == 0 &&
-				len(profile.Env) == 0 && len(profile.NetworkHosts) == 0 {
-				t.Skipf("%s reports an empty sandbox profile", name)
+			if indexOf(wrapped.Args, "/bin/sh") < 0 {
+				t.Errorf("args = %v, want the bootstrap wrapper", wrapped.Args)
 			}
-			sbx := agentboxCLI{binary: "agentbox"}
-			wrapped, err := sbx.Build(agent.Command{Path: "true"}, profile, SandboxSpec{Worktree: dir})
-			if err == nil {
-				t.Fatalf("Build accepted the %s profile: %v", name, wrapped.Args)
+			if wrapped.Cleanup != nil {
+				if err := wrapped.Cleanup(); err != nil {
+					t.Errorf("Cleanup: %v", err)
+				}
 			}
-			if !strings.Contains(err.Error(), "runner: agentbox:") {
-				t.Errorf("error = %q, want it to name the runner", err)
-			}
-		})
-	}
+			return
+		}
+		if err == nil {
+			t.Fatalf("Build accepted the profile with its config file missing: %v", wrapped.Args)
+		}
+		if !strings.Contains(err.Error(), "cannot stage") {
+			t.Errorf("error = %q, want the staging refusal naming the missing file", err)
+		}
+	})
 }
 
 // TestWithinWorktreeResolvesSymlinkedRoots pins the macOS case: t.TempDir and

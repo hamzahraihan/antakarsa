@@ -338,8 +338,11 @@ func TestOpenCodeSandboxProfile(t *testing.T) {
 	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
 		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
 	}
-	if len(p.Env) != 0 || len(p.NetworkHosts) != 0 {
-		t.Fatalf("profile adds env or hosts: %v %v", p.Env, p.NetworkHosts)
+	if len(p.Env) != 0 {
+		t.Fatalf("profile adds env: %v", p.Env)
+	}
+	if strings.Join(p.NetworkHosts, ",") != "opencode.ai" {
+		t.Fatalf("network_hosts = %v, want [opencode.ai]", p.NetworkHosts)
 	}
 }
 

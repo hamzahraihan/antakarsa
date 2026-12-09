@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -64,12 +66,22 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 	if err := checkAgentboxProfile(profile, spec); err != nil {
 		return agent.Command{}, err
 	}
+	// Read-only profile files under the host home are staged and copied into
+	// the sandbox HOME by a bootstrap wrapper (see stageHomeFiles). This runs
+	// after the profile check, so a refused profile never copies anything.
+	staged, seedDir, err := stageHomeFiles(profile, spec)
+	if err != nil {
+		return agent.Command{}, err
+	}
 
 	args := []string{"run", "--project", spec.Worktree, "--json"}
 	var temporary string
 	if len(profile.NetworkHosts) > 0 {
 		configFile, dir, err := writeProxyConfig(profile.NetworkHosts)
 		if err != nil {
+			if seedDir != "" {
+				os.RemoveAll(seedDir)
+			}
 			return agent.Command{}, err
 		}
 		temporary = dir
@@ -88,7 +100,15 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 	if spec.Limits.WallClockSeconds > 0 {
 		args = append(args, "--timeout", strconv.Itoa(spec.Limits.WallClockSeconds))
 	}
-	args = append(args, "--", cmd.Path)
+	if seedDir != "" {
+		// Bootstrap wrapper: copy the staged files into the sandbox HOME,
+		// then exec the real agent with its argv unchanged. The shell is
+		// agentbox's own child process, so the agent's prompt and exit code
+		// are preserved by the exec.
+		args = append(args, "--", "/bin/sh", "-c", seedScript(staged), "sh", seedDir, cmd.Path)
+	} else {
+		args = append(args, "--", cmd.Path)
+	}
 	args = append(args, cmd.Args...)
 
 	wrapped := agent.Command{
@@ -98,8 +118,23 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		Env:   cmd.Env,
 		Stdin: cmd.Stdin,
 	}
+	var cleanups []func() error
 	if temporary != "" {
-		wrapped.Cleanup = func() error { return os.RemoveAll(temporary) }
+		cleanups = append(cleanups, func() error { return os.RemoveAll(temporary) })
+	}
+	if seedDir != "" {
+		cleanups = append(cleanups, func() error { return os.RemoveAll(seedDir) })
+	}
+	if len(cleanups) > 0 {
+		wrapped.Cleanup = func() error {
+			var first error
+			for _, cleanup := range cleanups {
+				if err := cleanup(); err != nil && first == nil {
+					first = err
+				}
+			}
+			return first
+		}
 	}
 	return wrapped, nil
 }
@@ -107,8 +142,12 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // checkAgentboxProfile refuses what agentbox cannot enforce. agentbox makes
 // every path outside the project read-only and grants writes only inside the
 // project, its ephemeral HOME and /tmp; it starts the child with a fixed
-// environment allowlist. Silently narrowing the boundary is what the contract
-// forbids, so each unhonourable field is an error.
+// environment allowlist. Contract v3 maps the profile's home-relative paths
+// onto that sandbox HOME: a writable path under the host home is writable
+// there (ephemerally), and a read-only file under the host home is staged and
+// copied in by Build. Anything else outside the worktree is still refused:
+// silently narrowing the boundary is what the contract forbids, so each
+// unhonourable field is an error.
 func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 	for _, name := range profile.Env {
 		if name == "" || strings.ContainsRune(name, '=') {
@@ -122,15 +161,31 @@ func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 		}
 	}
 	for _, path := range profile.WritablePaths {
-		if !withinWorktree(spec.Worktree, path) {
+		if withinWorktree(spec.Worktree, path) {
+			continue
+		}
+		if _, ok := homeRelative(spec.Home, path); ok {
+			// The sandbox HOME is writable at the same home-relative
+			// location; writes are discarded when the run ends.
+			continue
+		}
+		return fmt.Errorf(
+			"runner: agentbox: cannot make %q writable; agentbox writes only inside the worktree and the sandbox HOME",
+			path,
+		)
+	}
+	for _, path := range profile.ReadOnlyPaths {
+		if withinWorktree(spec.Worktree, path) {
 			return fmt.Errorf(
-				"runner: agentbox: cannot make %q writable; agentbox writes only inside the worktree",
+				"runner: agentbox: cannot make %q read-only inside the writable worktree",
 				path,
 			)
 		}
+		// A read-only path under the host home is staged and copied into
+		// the sandbox HOME by Build; one anywhere else is readable through
+		// agentbox's read-only host mount. Either way it is honoured.
 	}
-	guarded := append([]string{spec.CommonGitDir, spec.MainTree, spec.Home}, profile.ReadOnlyPaths...)
-	for _, path := range guarded {
+	for _, path := range []string{spec.CommonGitDir, spec.MainTree, spec.Home} {
 		if path != "" && withinWorktree(spec.Worktree, path) {
 			return fmt.Errorf(
 				"runner: agentbox: cannot make %q read-only inside the writable worktree",
@@ -141,9 +196,141 @@ func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 	return nil
 }
 
+// maxStagedFileBytes caps one staged read-only file. Profile read-only paths
+// are config files; a larger file is a state database the caller probably
+// meant as writable, and copying it into a seed would import the host's
+// whole agent history (and every credential in it) into the sandbox.
+const maxStagedFileBytes = 16 << 20
+
+// stageHomeFiles copies each read-only profile file that lives under the
+// host home into a private staging directory and returns the home-relative
+// paths (slash-separated) plus the staging directory. Build wraps the agent
+// in a bootstrap shell that copies the staged files into the sandbox HOME
+// before exec'ing the agent, because agentbox owns that HOME and Antakarsa
+// cannot write into it from the host. The directory is mode 0700 (MkdirTemp's
+// default) and each file 0600; the caller removes the directory when the run
+// ends. A missing, non-regular or oversized source is an error naming the
+// path, never a silent skip.
+func stageHomeFiles(profile agent.Profile, spec SandboxSpec) ([]string, string, error) {
+	var rels []string
+	var dir string
+	fail := func(err error) ([]string, string, error) {
+		if dir != "" {
+			os.RemoveAll(dir)
+		}
+		return nil, "", err
+	}
+	for _, p := range profile.ReadOnlyPaths {
+		rel, ok := homeRelative(spec.Home, p)
+		if !ok {
+			continue
+		}
+		slash := filepath.ToSlash(rel)
+		if strings.ContainsAny(slash, "'\"`$\\\n\r") {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: its home-relative name %q cannot be quoted safely", p, slash))
+		}
+		source := resolvePath(p)
+		info, err := os.Stat(source)
+		if err != nil {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err))
+		}
+		if !info.Mode().IsRegular() {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: not a regular file", p))
+		}
+		if info.Size() > maxStagedFileBytes {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %d bytes exceeds the %d byte staging cap", p, info.Size(), maxStagedFileBytes))
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err))
+		}
+		if dir == "" {
+			dir, err = os.MkdirTemp(seedStagingParent(spec), "antakarsa-agentbox-seed-")
+			if err != nil {
+				return fail(fmt.Errorf("runner: agentbox: create seed directory: %w", err))
+			}
+		}
+		dest := filepath.Join(dir, filepath.FromSlash(slash))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return fail(fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err))
+		}
+		if err := os.WriteFile(dest, data, 0o600); err != nil {
+			return fail(fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err))
+		}
+		rels = append(rels, slash)
+	}
+	return rels, dir, nil
+}
+
+// seedStagingParent chooses where the staging directory is created. The
+// child reads it from inside the sandbox, so it must sit on a host path the
+// sandbox mounts read-only: agentbox's bubblewrap backend gives the child a
+// private /tmp, which hides the host /tmp entirely (the December 8 evidence
+// run seeded from /var/tmp for exactly this reason). /var/tmp is therefore
+// preferred on Unix; the host home (read-only mounted, except for hidden
+// credential directories) is the fallback, then the OS temp dir, which is
+// what non-Linux test hosts use, where no sandbox runs.
+func seedStagingParent(spec SandboxSpec) string {
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat("/var/tmp"); err == nil && info.IsDir() {
+			return "/var/tmp"
+		}
+	}
+	if spec.Home != "" {
+		return spec.Home
+	}
+	return ""
+}
+
+// seedScript is the POSIX shell the bootstrap wrapper runs inside the
+// sandbox: copy each staged file from $1 (the staging directory, passed as
+// the first argument after the script name) into the matching home-relative
+// location under the sandbox HOME, then replace the shell with the agent.
+// `shift` drops $1 (the staging directory; $0 is the placeholder script
+// name and is not shifted) so "$@" is exactly the agent argv.
+func seedScript(rels []string) string {
+	var b strings.Builder
+	b.WriteString("set -eu; ")
+	for _, rel := range rels {
+		if dir := path.Dir(rel); dir != "." {
+			fmt.Fprintf(&b, "mkdir -p \"$HOME/%s\"; ", dir)
+		}
+		fmt.Fprintf(&b, "cp \"$1/%s\" \"$HOME/%s\"; ", rel, rel)
+	}
+	b.WriteString("shift; exec \"$@\"")
+	return b.String()
+}
+
 // withinWorktree reports whether path resolves inside worktree.
 func withinWorktree(worktree, path string) bool {
-	root, err := filepath.Abs(worktree)
+	return pathWithin(worktree, path)
+}
+
+// homeRelative returns path made relative to home when path resolves inside
+// home (including home itself, "."). The home may be empty when the caller
+// has no host home to map against.
+func homeRelative(home, path string) (string, bool) {
+	if home == "" {
+		return "", false
+	}
+	root, err := filepath.Abs(home)
+	if err != nil {
+		return "", false
+	}
+	target, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(resolvePath(root), resolvePath(target))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}
+
+// pathWithin reports whether path resolves inside root.
+func pathWithin(root, path string) bool {
+	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return false
 	}
@@ -151,7 +338,7 @@ func withinWorktree(worktree, path string) bool {
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(resolvePath(root), resolvePath(target))
+	rel, err := filepath.Rel(resolvePath(rootAbs), resolvePath(target))
 	if err != nil {
 		return false
 	}
@@ -265,7 +452,7 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 // docs/agentbox-contract.md: the argv layout, the event translation and the
 // violation shape. It is not the Antakarsa tool contract, and it does not
 // appear in any --json output yet. Bump it here and in that document together.
-const AgentboxContractVersion = 2
+const AgentboxContractVersion = 3
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and

@@ -54,10 +54,16 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
 - **Releases.** Published artifacts carry SHA-256 checksums and the installer
   verifies them before writing anything; see [install.md](install.md).
 - **Sandbox runner.** The `Agentbox` runner refuses to start an agent with no
-  sandbox profile, refuses Kubernetes-style fields agentbox cannot honour
-  (env names outside `PATH`/`HOME`/`LANG`/`TERM`, writable paths outside the
-  worktree, read-only paths inside it), and confines the command directory to
-  the task worktree. It invokes agentbox's published CLI:
+  sandbox profile, refuses fields agentbox cannot honour
+  (env names outside `PATH`/`HOME`/`LANG`/`TERM`, writable paths outside both
+  the worktree and the host home, read-only paths inside the worktree), and
+  confines the command directory to the task worktree. Read-only profile
+  *files* under the host home are staged host-side (private temp directory,
+  mode 0600, ≤ 16 MiB each) and copied into the sandbox `HOME` by a bootstrap
+  wrapper before the agent starts; writable home-relative paths land in that
+  same sandbox `HOME` and are discarded when the run ends. A home read-only
+  file that is missing, not a regular file, or over the cap refuses the launch
+  rather than being skipped. It invokes agentbox's published CLI:
   `agentbox run --project <worktree> --json --net <off|proxy>
   [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout] --
   <agent> ...`. Antakarsa's half is frozen in
@@ -86,8 +92,9 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   or edit hooks, and it can reach the network. Antakarsa commits after the run,
   but it cannot stop a Direct child from committing too.
 - **What a sandboxed run still lacks.** Env-passed API keys and arbitrary paths
-  outside the worktree are refused rather than supported; credentials must come
-  from agentbox's credential proxy or files in the worktree. Denials are not a
+  outside the worktree and the host home are refused rather than supported;
+  credentials must come from agentbox's credential proxy, files in the
+  worktree, or a seeded home config file. Denials are not a
   complete ledger: headless agentbox reports no `denied` events, and its
   violation log stores limit hits only. Hard cgroup caps depend on a delegated
   subtree; where the host does not provide one, agentbox says on stderr that it
@@ -102,12 +109,16 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   alone sufficient) and a
   `--memory-limit` large enough for a Bun/JSC runtime, whose virtual reservation
   `RLIMIT_AS` counts
-  ([run](evidence/2026-12-08-agentbox-real-agent.md)). The built-in adapter
-  profiles are still refused before launch, because they ask for host state
-  directories and env-passed keys that agentbox cannot honour
-  ([attempt](evidence/2026-12-08-agentbox-real-agent-refused.md)); driving a real
-  agent today needs a data-file agent, a config file the host provides, and a
-  `network_hosts` allowlist.
+  ([run](evidence/2026-12-08-agentbox-real-agent.md)). As of the follow-up in
+  [the built-in evidence page](evidence/2026-12-09-agentbox-builtin-opencode.md),
+  contract v3 maps the built-in profiles' home-relative paths onto the sandbox
+  `HOME` (writable state) and seeds their read-only config files, so the
+  built-in `opencode` profile is no longer refused before launch
+  ([earlier attempt](evidence/2026-12-08-agentbox-real-agent-refused.md));
+  `claude` still is, because its profile keeps env-passed API keys agentbox
+  cannot pass. A custom provider's hostname is still not in any shipped
+  profile's network allowlist: driving such a provider needs a data-file
+  agent with its own `network_hosts`.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
