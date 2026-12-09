@@ -47,6 +47,17 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Printf("grandchild=%d\n", child.Process.Pid)
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "spawn-exit":
+		child := exec.Command(os.Args[0], "-test.run=TestHelperProcess", "--")
+		child.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "HELPER_MODE=hang")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "spawn: %v\n", err)
+			os.Exit(2)
+		}
+		fmt.Printf("grandchild=%d\n", child.Process.Pid)
+		os.Exit(0)
 	}
 	os.Exit(0)
 }
@@ -209,5 +220,52 @@ func TestDirectKillsGrandchildren(t *testing.T) {
 	// group was killed.
 	if elapsed > 4*time.Second {
 		t.Fatalf("Run took %s; the grandchild was not killed with the group", elapsed)
+	}
+}
+
+// TestDirectChildExitGrandchildHoldsPipe pins the settling rule for a
+// child that exits while a grandchild keeps stdout/stderr open: Run
+// must settle from the child's exit code within the drain bound
+// instead of waiting for the grandchild to release the pipes. (The
+// 2026-12-09 demo hang initially looked like this shape, but turned
+// out to be the supervisor dying with its launching session; the
+// bounded drain stays as defence in depth — StdoutPipe's contract
+// warns that Wait may close the pipes, so EOF after Wait is
+// best-effort, never a precondition for settling.)
+func TestDirectChildExitGrandchildHoldsPipe(t *testing.T) {
+	var mu sync.Mutex
+	grandchildPID := 0
+	start := time.Now()
+	res, err := (Direct{}).Run(context.Background(), helperCommand("spawn-exit"), Hooks{
+		OnLine: func(_ Stream, line []byte) {
+			if strings.HasPrefix(string(line), "grandchild=") {
+				var pid int
+				if _, err := fmt.Sscanf(string(line), "grandchild=%d", &pid); err == nil {
+					mu.Lock()
+					grandchildPID = pid
+					mu.Unlock()
+				}
+			}
+		},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Success() {
+		t.Fatalf("result = %+v, want clean success from the child's exit 0", res)
+	}
+	// Run must not wait out the grandchild's 30s sleep. The drain
+	// bound is waitDelay (5s); allow generous slack.
+	if elapsed > 15*time.Second {
+		t.Fatalf("Run took %s; pipe drain was not bounded", elapsed)
+	}
+	mu.Lock()
+	pid := grandchildPID
+	mu.Unlock()
+	if pid > 0 {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill() // best effort; the drain-expiry group kill usually got it
+		}
 	}
 }

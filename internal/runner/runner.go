@@ -24,8 +24,11 @@ const (
 	StreamStderr Stream = "stderr"
 )
 
-// waitDelay bounds how long Wait waits for output pipes after the context is
-// done, so a grandchild holding a pipe cannot hang the task forever.
+// waitDelay bounds two waits: how long os/exec waits for its output
+// copying after the context is done, and how long Run drains the output
+// pipes after the process exits. The drain bound is what settles a task
+// whose child exited but left a grandchild holding the pipes: the exit
+// code is already known, so pipe EOF is best-effort, never mandatory.
 const waitDelay = 5 * time.Second
 
 // Hooks receive lifecycle callbacks while the process runs. Both are optional.
@@ -151,8 +154,25 @@ func (Direct) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Result, 
 	}()
 
 	waitErr := c.Wait()
-	<-done
-	<-done
+	// The exit outcome is known now. Pipe EOF is best-effort from here: a
+	// grandchild that inherited the pipes (for example a backgrounded
+	// shell moved out of the process group) can hold them open forever,
+	// and the task must still settle. Drain for up to waitDelay, then
+	// kill the group on a best-effort basis and close our read ends so
+	// the line readers unblock and exit instead of leaking.
+	timer := time.NewTimer(waitDelay)
+	defer timer.Stop()
+	for remaining := 2; remaining > 0; {
+		select {
+		case <-done:
+			remaining--
+		case <-timer.C:
+			_ = group.kill()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			remaining = 0
+		}
+	}
 
 	res := Result{
 		PID:      pid,
