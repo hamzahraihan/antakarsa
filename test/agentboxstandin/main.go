@@ -104,6 +104,7 @@ func usage() string {
 		"--cpu-limit <seconds>",
 		"--memory-limit <bytes>",
 		"--timeout <seconds>",
+		"--home-dir <dir>",
 	}
 	omit := os.Getenv("AGENTBOX_STANDIN_HELP_OMIT")
 	kept := flags[:0]
@@ -130,7 +131,7 @@ func parse(args []string) (string, []string, error) {
 			i++
 			project = args[i]
 		case "--json":
-		case "--net", "--config", "--cpu-limit", "--memory-limit", "--timeout":
+		case "--net", "--config", "--cpu-limit", "--memory-limit", "--timeout", "--home-dir":
 			if i+1 >= len(args) {
 				return "", nil, fmt.Errorf("%s needs a value", args[i])
 			}

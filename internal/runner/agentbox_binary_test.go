@@ -139,6 +139,72 @@ func TestAgentboxCLIBuildsTheStableFlagLayout(t *testing.T) {
 	}
 }
 
+// TestAgentboxCLIPersistentHome pins the contract v6 home knob: --home-dir is
+// created (0700) and passed before `--` when Spec.PersistentHome is set, it is
+// absent when empty, Cleanup never removes it, and a persistent home inside
+// the worktree or equal to the host home refuses.
+func TestAgentboxCLIPersistentHome(t *testing.T) {
+	dir := t.TempDir()
+	wt := filepath.Join(dir, "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostHome := filepath.Join(dir, "host-home")
+	sbx := agentboxCLI{binary: "agentbox"}
+	profile := agent.Profile{}
+	cmd := agent.Command{Path: "true", Args: []string{"--flag"}, Dir: wt}
+
+	// Empty persistent home: no flag.
+	wrapped, err := sbx.Build(cmd, profile, SandboxSpec{Worktree: wt, Home: hostHome})
+	if err != nil {
+		t.Fatalf("Build without persistent home: %v", err)
+	}
+	if indexOf(wrapped.Args, "--home-dir") >= 0 {
+		t.Errorf("args = %v, want no --home-dir", wrapped.Args)
+	}
+	if wrapped.Cleanup != nil {
+		_ = wrapped.Cleanup()
+	}
+
+	ph := filepath.Join(dir, "persistent-home")
+	wrapped, err = sbx.Build(cmd, profile, SandboxSpec{Worktree: wt, Home: hostHome, PersistentHome: ph})
+	if err != nil {
+		t.Fatalf("Build with persistent home: %v", err)
+	}
+	at := indexOf(wrapped.Args, "--home-dir")
+	if at < 0 || at+1 >= len(wrapped.Args) || wrapped.Args[at+1] != ph {
+		t.Fatalf("args = %v, want --home-dir %s", wrapped.Args, ph)
+	}
+	if sep := indexOf(wrapped.Args, "--"); sep != at+2 {
+		t.Errorf("args = %v, want --home-dir immediately before --", wrapped.Args)
+	}
+	info, err := os.Stat(ph)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("persistent home not created: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("persistent home mode = %o, want 0700", info.Mode().Perm())
+	}
+	if wrapped.Cleanup != nil {
+		if err := wrapped.Cleanup(); err != nil {
+			t.Errorf("Cleanup: %v", err)
+		}
+	}
+	if _, err := os.Stat(ph); err != nil {
+		t.Errorf("Cleanup removed the persistent home: %v", err)
+	}
+
+	for name, bad := range map[string]string{
+		"inside worktree": filepath.Join(wt, "home"),
+		"is host home":    hostHome,
+	} {
+		_, err := sbx.Build(cmd, profile, SandboxSpec{Worktree: wt, Home: hostHome, PersistentHome: bad})
+		if err == nil || !strings.Contains(err.Error(), "persistent home") {
+			t.Errorf("%s: Build error = %v, want a persistent home refusal", name, err)
+		}
+	}
+}
+
 // TestAgentboxCLIWritesAProxyConfigForNetworkHosts pins that hosts become an
 // exact proxy allowlist in a private file outside the worktree, removed by
 // Cleanup.
@@ -962,11 +1028,11 @@ func TestIsViolationIsAnAliasForParseViolation(t *testing.T) {
 
 func TestMissingFlagsChecksTheFrozenSet(t *testing.T) {
 	full := "usage: agentbox run --project <PROJECT> --json --net <on|off|install|proxy> " +
-		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> -- <COMMAND>..."
+		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> --home-dir <DIR> -- <COMMAND>..."
 	if missing := MissingFlags(full); len(missing) != 0 {
 		t.Fatalf("MissingFlags = %v, want none", missing)
 	}
-	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit"}
+	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir"}
 	if got := MissingFlags("usage: agentbox run --project <PROJECT>"); !slicesEqual(got, want) {
 		t.Fatalf("MissingFlags = %v, want %v", got, want)
 	}

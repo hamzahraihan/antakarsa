@@ -62,6 +62,12 @@ type SandboxSpec struct {
 	MainTree string
 	// Home is never writable; credentials are mounted read-only by the sandbox.
 	Home string
+	// PersistentHome, when set, is passed to agentbox --home-dir: the
+	// sandbox HOME survives the run, so agent state under it (caches,
+	// sessions) persists across tasks. Empty means the ephemeral sandbox
+	// HOME. The directory is caller-owned: it lives outside the worktree
+	// and is never the host home itself.
+	PersistentHome string
 	// Limits are the resource ceilings the sandbox applies to this task.
 	Limits Limits
 }

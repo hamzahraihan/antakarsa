@@ -146,6 +146,9 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 	if err := checkAgentboxProfile(profile, spec); err != nil {
 		return agent.Command{}, err
 	}
+	if err := checkPersistentHome(spec); err != nil {
+		return agent.Command{}, err
+	}
 	// Read-only profile files under the host home are staged and copied into
 	// the sandbox HOME by a bootstrap wrapper (see stageHomeFiles), and the
 	// same wrapper exports profile-named environment variables that are set
@@ -181,6 +184,21 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 	}
 	if spec.Limits.WallClockSeconds > 0 {
 		args = append(args, "--timeout", strconv.Itoa(spec.Limits.WallClockSeconds))
+	}
+	if spec.PersistentHome != "" {
+		// Created with owner-only mode when missing; an existing directory
+		// keeps its mode. Cleanup below never removes it: persistence
+		// across runs is the point of the flag.
+		if err := os.MkdirAll(spec.PersistentHome, 0o700); err != nil {
+			if seedDir != "" {
+				os.RemoveAll(seedDir)
+			}
+			if temporary != "" {
+				os.RemoveAll(temporary)
+			}
+			return agent.Command{}, fmt.Errorf("runner: agentbox: create persistent home: %w", err)
+		}
+		args = append(args, "--home-dir", spec.PersistentHome)
 	}
 	if seedDir != "" {
 		// Bootstrap wrapper: copy the staged files into the sandbox HOME,
@@ -230,7 +248,10 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // home is staged and copied in by Build. Contract v5 maps profile env names
 // the same way: a name agentbox supplies itself needs nothing, and any
 // other valid name is honoured by the bootstrap wrapper exporting the host
-// value when one is set (an unset name is documented as skipped). Anything
+// value when one is set (an unset name is documented as skipped). Contract
+// v6: when Spec.PersistentHome is set, the sandbox HOME is a caller-owned
+// directory agentbox keeps, so the home-relative writes above persist
+// across runs instead of expiring with the run. Anything
 // else outside the worktree is still refused:
 // silently narrowing the boundary is what the contract forbids, so each
 // unhonourable field is an error.
@@ -571,6 +592,32 @@ func pathWithin(root, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// checkPersistentHome refuses target homes the contract cannot honour: a
+// directory inside the worktree would be task output, not agent state, and
+// the host home itself must stay outside the sandbox. An empty
+// PersistentHome is always fine (the ephemeral sandbox HOME).
+func checkPersistentHome(spec SandboxSpec) error {
+	if spec.PersistentHome == "" {
+		return nil
+	}
+	if withinWorktree(spec.Worktree, spec.PersistentHome) {
+		return fmt.Errorf("runner: agentbox: persistent home %q is inside the worktree %q; it must live outside the project", spec.PersistentHome, spec.Worktree)
+	}
+	if spec.Home != "" && resolvedPath(spec.PersistentHome) == resolvedPath(spec.Home) {
+		return fmt.Errorf("runner: agentbox: persistent home %q is the host home; the sandbox HOME must be its own directory", spec.PersistentHome)
+	}
+	return nil
+}
+
+// resolvedPath absolutizes path and resolves symlinks in the part that
+// exists, so two spellings of one directory compare equal.
+func resolvedPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return resolvePath(abs)
+	}
+	return resolvePath(path)
+}
+
 // resolvePath resolves symlinks in every prefix that exists and keeps the
 // remainder as given, so a path that is about to be created still compares
 // against a resolved root. macOS reports /var as /private/var, and the caller
@@ -679,14 +726,14 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 // violation shape. It is not the Antakarsa tool contract; `doctor` reports
 // it as agentbox.contract_version. Bump it here and in that document
 // together.
-const AgentboxContractVersion = 5
+const AgentboxContractVersion = 6
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and
 // doctor checks them against the installed binary's help text so an upstream
 // rename is visible before a task runs.
 var requiredFlags = []string{
-	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit",
+	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir",
 }
 
 // MissingFlags reports which required flags do not appear in a `run --help`

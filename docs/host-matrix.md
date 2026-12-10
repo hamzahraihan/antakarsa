@@ -26,6 +26,11 @@ seed file, so that profile is no longer refused before launch; a real
 `claude` run under the sandbox still has not been done (no paid key on the
 demo host). See
 [evidence/2026-12-10-agentbox-env-injection.md](evidence/2026-12-10-agentbox-env-injection.md).
+Contract v6 (2026-12-10) persists the sandbox `HOME` per agent through
+agentbox `--home-dir`: Antakarsa wires `<worktree-root>/sandbox-home/<agent>`,
+created mode 0700 and never removed by task cleanup, so agent state
+survives across that agent's sandboxed runs. See
+[evidence/2026-12-10-agentbox-home-persistence.md](evidence/2026-12-10-agentbox-home-persistence.md).
 Neither mode moves a host session into the worktree, so they change
 no cell in this table: `launch` works through the CLI and MCP surfaces, and
 `attach` stays unverified everywhere. Adapter details,

@@ -299,18 +299,41 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 			return runner.RefusingRunner{Reason: "sandbox requested but ANTAKARSA_AGENTBOX_EXTRA_HOSTS is invalid: " + err.Error()}
 		}
 		profile.NetworkHosts = mergeNetworkHosts(profile.NetworkHosts, extraHosts)
+		persistentHome, err := sandboxPersistentHome(worktree, a.Name())
+		if err != nil {
+			// Without a trustworthy home path the launch would silently
+			// run with an ephemeral HOME; refuse instead, like above.
+			return runner.RefusingRunner{Reason: "sandbox requested but the agent name cannot name a persistent sandbox home: " + err.Error()}
+		}
 		return runner.Agentbox{
 			Sandbox: sb,
 			Profile: profile,
 			Spec: runner.SandboxSpec{
-				Worktree:     worktree,
-				CommonGitDir: commonGitDir(repoRoot),
-				MainTree:     repoRoot,
-				Home:         homeDir(),
-				Limits:       limits,
+				Worktree:       worktree,
+				CommonGitDir:   commonGitDir(repoRoot),
+				MainTree:       repoRoot,
+				Home:           homeDir(),
+				PersistentHome: persistentHome,
+				Limits:         limits,
 			},
 		}
 	}
+}
+
+// sandboxPersistentHome derives the persistent sandbox HOME for an agent:
+// a per-agent directory beside the worktree (<root>/sandbox-home/<agent>),
+// so sequential tasks of the same agent keep their sandbox state while the
+// directory stays under the same ignore-checked root as the worktree. The
+// home is per agent, not per task: a per-task home could never be read
+// back. It is never removed by task cleanup — persistence is its point;
+// the user reclaims space by removing .ak. The agent name must be a
+// single path element, or a crafted name could escape the sandbox-home
+// root.
+func sandboxPersistentHome(worktree, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || name != filepath.Base(name) {
+		return "", fmt.Errorf("%q is not a plain agent name", name)
+	}
+	return filepath.Join(filepath.Dir(worktree), "sandbox-home", name), nil
 }
 
 // sandboxExtraHosts parses ANTAKARSA_AGENTBOX_EXTRA_HOSTS, a comma-separated

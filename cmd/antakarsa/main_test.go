@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,24 @@ func TestMergeNetworkHosts(t *testing.T) {
 	}
 	if got := mergeNetworkHosts(nil, nil); len(got) != 0 {
 		t.Errorf("mergeNetworkHosts(nil, nil) = %v, want empty", got)
+	}
+}
+
+// TestSandboxPersistentHome pins the per-agent derivation: <root>/sandbox-home/<agent>
+// beside the worktree, with path-ish names refused.
+func TestSandboxPersistentHome(t *testing.T) {
+	wt := filepath.Join("repo", ".ak", "worktree-opencode")
+	want := filepath.Join("repo", ".ak", "sandbox-home", "opencode")
+	got, err := sandboxPersistentHome(wt, "opencode")
+	if err != nil {
+		t.Fatalf("sandboxPersistentHome: %v", err)
+	}
+	if got != want {
+		t.Errorf("persistent home = %q, want %q", got, want)
+	}
+	for _, name := range []string{"", ".", "..", "a/b"} {
+		if _, err := sandboxPersistentHome(wt, name); err == nil {
+			t.Errorf("sandboxPersistentHome(%q): want an error", name)
+		}
 	}
 }

@@ -63,8 +63,12 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   before the agent starts: a named file is capped at ≤ 16 MiB, a directory
   tree (such as a plugin cache) at ≤ 64 MiB per file and ≤ 512 MiB staged in
   total, with symlinks inside a tree not followed or reproduced. Writable
-  home-relative paths land in that same sandbox `HOME` and are discarded
-  when the run ends. A home read-only path that is missing, not a regular
+  home-relative paths land in that same sandbox `HOME`; by default they are
+  discarded when the run ends, but Antakarsa wires a per-agent persistent
+  home (contract v6, `--home-dir` under `<worktree-root>/sandbox-home/<agent>`,
+  created mode 0700, caller-owned and never removed by task cleanup, so
+  agent state survives across that agent's runs; concurrent tasks of the
+  same agent share the one home). A home read-only path that is missing, not a regular
   file or directory, or over its cap refuses the launch rather than being
   skipped. `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (comma-separated plain
   hostnames) widens a sandboxed profile's network allowlist for
@@ -72,8 +76,8 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   endpoints in the user's own agent configuration; an invalid value
   refuses the launch. It invokes agentbox's published CLI:
   `agentbox run --project <worktree> --json --net <off|proxy>
-  [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout] --
-  <agent> ...`. Antakarsa's half is frozen in
+  [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout]
+  [--home-dir <dir>] -- <agent> ...`. Antakarsa's half is frozen in
   [docs/agentbox-contract.md](agentbox-contract.md); the stand-in tests prove
   that half, not the sandbox's. The real binary is not shipped, so no default
   install enforces a sandbox. One real run is recorded in the evidence page; an
@@ -103,7 +107,8 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   are supported since contract v5: a profile env value set on the host is
   staged into a 0600 seed file (removed when the run ends) and exported by
   the bootstrap wrapper inside the sandbox, and a name unset on the host is
-  skipped; credentials can still also come from agentbox's credential proxy,
+  skipped; sandbox `HOME` state persists per agent since contract v6 when
+  the runner wires `--home-dir` (see the sandbox runner bullet); credentials can still also come from agentbox's credential proxy,
   files in the worktree, or a seeded home config file. Denials are not a
   complete ledger: headless agentbox reports no `denied` events, and its
   violation log stores limit hits only. Hard cgroup caps depend on a delegated

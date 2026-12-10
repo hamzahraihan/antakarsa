@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 5.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 6.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -69,6 +69,18 @@ unchanged, and agentbox itself still sees only its fixed environment — the
 export happens inside the sandbox, by the wrapper, into the agent's own
 process.
 
+**Version 6 gives agentbox a home it may keep: `--home-dir <dir>`.** Until now
+the sandbox `HOME` was created per run and deleted afterwards, so every
+home-relative write a profile permits (version 3) expired with the run. When
+Antakarsa sets `SandboxSpec.PersistentHome`, it passes `--home-dir <dir>`:
+agentbox uses that caller-owned directory as the sandbox `HOME`, creating it
+if missing and never deleting it, so agent state under the home survives
+across runs. Antakarsa derives the directory per agent beside the worktree —
+`<worktree-root>/sandbox-home/<agent>` — under the same ignore-checked root
+as the worktree, refuses a persistent home inside the worktree or equal to
+the host home, and creates it mode 0700 when missing. The child argv, event
+stream and violation shape are unchanged.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -76,7 +88,7 @@ Antakarsa starts exactly this argv, never through a shell:
 ```
 agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   [--cpu-limit <seconds>] [--memory-limit <bytes>] [--timeout <seconds>] \
-  -- <agent-path> <agent-args...>
+  [--home-dir <dir>] -- <agent-path> <agent-args...>
 ```
 
 - **`run`** is the only subcommand Antakarsa uses.
@@ -98,6 +110,9 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
 - **limits** map one to one: `limits.cpu_seconds` → `--cpu-limit`,
   `limits.memory_bytes` → `--memory-limit`, `limits.wall_clock_seconds` →
   `--timeout`. A zero limit is not passed and keeps agentbox's default.
+- **`--home-dir <dir>`** (version 6) names the caller-owned sandbox `HOME`:
+  agentbox creates it if missing and never deletes it, so home-relative
+  writes persist across runs. Omitted means the ephemeral per-run home.
 - **`--`** ends agentbox's flags. Every argument after it is the child argv,
   passed verbatim — with one version 3 exception: when the profile has
   read-only files under the host home to seed, or host-set env values to
@@ -143,7 +158,7 @@ process.
 
 The worktree is the only durable writable directory; agentbox also gives the
 child a writable sandbox `HOME` and a private `/tmp`, both discarded when the
-Run ends.
+Run ends, except a `--home-dir` home, which its owner keeps.
 
 | Path | Antakarsa's intent | Under agentbox |
 |---|---|---|
@@ -152,7 +167,7 @@ Run ends.
 | `main_tree` | never writable | read-only by the same mount |
 | `home` | never writable; credentials mounted read-only, one file at a time | read-only by the same mount; the child's `HOME` is agentbox's sandbox directory, and agentbox hides host credential directories |
 | `read_only_paths` | readable, never writable | outside the home: read-only by the same mount; under the home: a regular file (≤ 16 MiB) or a directory tree (regular files ≤ 64 MiB each, ≤ 512 MiB staged in total, symlinks not reproduced) staged host-side and copied into the sandbox `HOME` at the same home-relative path before the agent starts |
-| `writable_paths` | extra writable directories | accepted inside the worktree, or under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral) |
+| `writable_paths` | extra writable directories | accepted inside the worktree, or under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral unless `--home-dir` persists the sandbox `HOME`) |
 
 Because those paths are read-only only while they stay outside the worktree,
 Antakarsa refuses `common_git_dir`, `main_tree`, `home` or a read-only path that
@@ -251,7 +266,8 @@ Antakarsa refuses to start the task, with an error and no child process, when:
   per file and 512 MiB in total for a tree — the home itself, or a name
   that cannot be quoted safely),
 - a read-only path (including `common_git_dir`, `main_tree` or `home`) lies
-  inside the worktree.
+  inside the worktree,
+- a persistent home lies inside the worktree or is the host home.
 
 agentbox must likewise exit non-zero and start no child when it cannot enforce
 a requested limit or layer. Falling back to an unconfined launch is a contract
@@ -287,9 +303,10 @@ Windows is not covered yet: agentbox has no native Windows backend, so on
 Windows Antakarsa reports the sandbox as unavailable and refuses a sandboxed
 task instead of running it unconfined.
 
-Open questions: whether the sandbox `HOME` should persist across runs, which
-would let agent state survive instead of being discarded; and whether agentbox
-should expose extra read-only and writable paths outside the home. (Resolved:
+Open questions: whether agentbox should expose extra read-only and writable
+paths outside the home. (Resolved agentbox-side: `--home-dir` (version 6)
+lets a caller-owned directory serve as the sandbox `HOME` and survive runs;
+Antakarsa wires it per agent. Resolved:
 `doctor` reports Antakarsa's expected contract version; the binary exposes
 none of its own, so `flags_ok` remains the compatibility signal — see the
 `--version` bullet. Resolved Antakarsa-side: profile env names are honoured
