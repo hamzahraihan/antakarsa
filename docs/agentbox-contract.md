@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 4.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 5.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -54,6 +54,21 @@ the argv layout, event stream and violation shape are unchanged. Staging
 a cache now costs a host-side copy of the tree on every sandboxed launch,
 which profiles should weigh before naming large directories.
 
+**Version 5 honours profile env names by staging their values.** Versions 1–4
+refused any profile env name outside agentbox's fixed child allowlist, which
+left env-keyed agents (Claude Code's `ANTHROPIC_API_KEY`) refused outright:
+the key could not ride the credential proxy, which rewrites only plain-HTTP
+requests. The values now travel the same bootstrap path as seeded files: for
+each profile env name that is set in the host environment, Antakarsa writes an
+`export NAME='value'` line (single-quoted, so quotes and newlines survive) to a
+0600 `.antakarsa-env.sh` in the staging directory, and the wrapper sources it
+after the file copies and before `exec`. A name that is unset on the host is
+skipped rather than failing the launch; a name that is not a valid variable
+name is refused. The child argv, event stream and violation shape are
+unchanged, and agentbox itself still sees only its fixed environment — the
+export happens inside the sandbox, by the wrapper, into the agent's own
+process.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -85,13 +100,15 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   `--timeout`. A zero limit is not passed and keeps agentbox's default.
 - **`--`** ends agentbox's flags. Every argument after it is the child argv,
   passed verbatim — with one version 3 exception: when the profile has
-  read-only files under the host home to seed, the child argv is
+  read-only files under the host home to seed, or host-set env values to
+  stage (version 5), the child argv is
   `/bin/sh -c <seed-script> sh <staging-dir> <agent-path> <agent-args...>`.
   The script copies each staged file into the sandbox `HOME` at its
-  home-relative path, then `exec`s the agent, so the prompt, streams and exit
-  code are the agent's own. The staging directory is host-side (mode 0700,
-  files 0600, under `/var/tmp` on Unix so the child's private `/tmp` cannot
-  hide it) and removed when the run ends.
+  home-relative path, sources the staged env file if there is one, then
+  `exec`s the agent, so the prompt, streams and exit code are the agent's
+  own. The staging directory is host-side (mode 0700, files 0600, under
+  `/var/tmp` on Unix so the child's private `/tmp` cannot hide it) and
+  removed when the run ends.
 - **Working directory, stdin, stdout, stderr and exit status belong to the
   child.** agentbox must not inject framing, prefixes, timing lines or progress
   chatter into the child's streams. agentbox's own messages go to its stderr.
@@ -108,13 +125,19 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
 
 agentbox starts the child with an empty environment plus a fixed allowlist:
 `PATH`, `HOME` (a sandbox-local directory, not the host home), `LANG` and
-`TERM`. Antakarsa therefore cannot ask for any other variable, and does not
-try: an env name outside that set is refused before launch. Credentials enter
-through agentbox's credential proxy, or through a config file the host provides
-for the agent to read — committed in the worktree, at a host path the child can
-read, or seeded into the sandbox `HOME` from a read-only profile file under
-the host home (see Paths). They never arrive through inherited environment
-variables.
+`TERM`. Antakarsa therefore cannot ask agentbox for any other variable. Since
+version 5 it does not need to: a profile env name outside that set whose value
+is set in the host environment is staged host-side and exported by the
+bootstrap wrapper inside the sandbox (see Version 5 above), while a name
+that is unset on the host is skipped. A profile env entry that is not a valid
+variable name is refused before launch. Credentials enter through that staged
+env file, through agentbox's credential proxy, or through a config file the
+host provides for the agent to read — committed in the worktree, at a host
+path the child can read, or seeded into the sandbox `HOME` from a read-only
+profile file under the host home (see Paths). They never arrive through the
+child's inherited environment: agentbox fixes that environment, and any
+export happens inside the sandbox, by the wrapper, into the agent's own
+process.
 
 ## Paths
 
@@ -221,7 +244,7 @@ Antakarsa refuses to start the task, with an error and no child process, when:
 - there is no sandbox,
 - the worktree is empty,
 - the command's directory resolves outside the worktree,
-- the profile names an environment variable agentbox cannot keep,
+- the profile names an env entry that is not a valid variable name,
 - a writable path lies outside both the worktree and the host home,
 - a read-only path under the host home cannot be staged (missing, not a
   regular file or directory, over its cap — 16 MiB for a named file, 64 MiB
@@ -264,11 +287,13 @@ Windows is not covered yet: agentbox has no native Windows backend, so on
 Windows Antakarsa reports the sandbox as unavailable and refuses a sandboxed
 task instead of running it unconfined.
 
-Open questions: whether agentbox should expose an environment allowlist or
-credential-proxy config generation, which would let env-keyed credentials
-(Claude Code's `ANTHROPIC_API_KEY`) map instead of refusing; whether the
-sandbox `HOME` should persist across runs, which would let agent state
-survive instead of being discarded; and whether agentbox should expose extra
-read-only and writable paths outside the home. (Resolved: `doctor` reports
-Antakarsa's expected contract version; the binary exposes none of its own, so
-`flags_ok` remains the compatibility signal — see the `--version` bullet.)
+Open questions: whether the sandbox `HOME` should persist across runs, which
+would let agent state survive instead of being discarded; and whether agentbox
+should expose extra read-only and writable paths outside the home. (Resolved:
+`doctor` reports Antakarsa's expected contract version; the binary exposes
+none of its own, so `flags_ok` remains the compatibility signal — see the
+`--version` bullet. Resolved Antakarsa-side: profile env names are honoured
+by staging their values into the bootstrap seed (version 5), so env-keyed
+credentials such as Claude Code's `ANTHROPIC_API_KEY` no longer refuse; an
+agentbox-side allowlist or TLS-aware credential-proxy generation remains a
+possible future simplification, not a prerequisite.)

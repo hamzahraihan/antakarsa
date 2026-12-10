@@ -50,14 +50,92 @@ func NewAgentboxCLI(binaryPath string) (Sandbox, error) {
 // Name implements Sandbox.
 func (s agentboxCLI) Name() string { return "agentbox" }
 
-// agentboxKeptEnv is the child environment agentbox constructs: an empty
-// environment plus this allowlist. Inherited API keys are deliberately never
-// passed, so a profile naming one cannot be honoured.
+// agentboxKeptEnv is the child environment agentbox itself constructs: an
+// empty environment plus this allowlist. Agentbox never passes inherited
+// variables beyond it. A profile may still name other variables (contract
+// v5): Build stages the named values that are set in the host environment
+// into the seed directory (0600, removed at run end) and the bootstrap
+// wrapper exports them before exec'ing the agent, because that wrapper is
+// agentbox's own child process and the variables become part of the
+// child's environment from inside the sandbox. A named variable that is
+// not set on the host is skipped, never invented.
 var agentboxKeptEnv = map[string]bool{
 	"PATH": true,
 	"HOME": true,
 	"LANG": true,
 	"TERM": true,
+}
+
+// validEnvName reports whether name is a plain environment variable name:
+// a letter or underscore followed by letters, digits or underscores. A
+// profile names variables, never assignments, so anything else (including
+// an embedded '=') is refused rather than quoted into the seed.
+func validEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r == '_', 'A' <= r && r <= 'Z', 'a' <= r && r <= 'z':
+		case i > 0 && '0' <= r && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// profileEnvAssignments resolves a profile's env names against the host
+// environment the command would inherit: the first occurrence of a name in
+// environ wins (the same values the child would see unconfined). Names
+// agentbox itself supplies are skipped — the sandbox supplies them — as
+// are names absent from environ. A nil environ means the real host
+// environment, matching how a nil Command.Env inherits.
+func profileEnvAssignments(profile agent.Profile, environ []string) [][2]string {
+	if environ == nil {
+		environ = os.Environ()
+	}
+	values := map[string]string{}
+	for _, entry := range environ {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if _, seen := values[name]; !seen {
+			values[name] = value
+		}
+	}
+	var assignments [][2]string
+	seen := map[string]bool{}
+	for _, name := range profile.Env {
+		if seen[name] || agentboxKeptEnv[name] {
+			continue
+		}
+		seen[name] = true
+		if value, ok := values[name]; ok {
+			assignments = append(assignments, [2]string{name, value})
+		}
+	}
+	return assignments
+}
+
+// seedEnvFileName is the staged file (at the staging directory's root, not
+// under the sandbox HOME) holding the exported profile variables the
+// bootstrap wrapper sources before exec. It shares the seed directory's
+// 0700/0600 discipline and lifetime, so a secret staged here lives exactly
+// as long as a seeded config file would.
+const seedEnvFileName = ".antakarsa-env.sh"
+
+// seedEnvScript renders assignments as export lines with single-quote
+// escaping, so any value without a NUL — quotes, dollar signs, backticks,
+// newlines — reaches the child byte for byte.
+func seedEnvScript(assignments [][2]string) string {
+	var b strings.Builder
+	for _, assignment := range assignments {
+		escaped := strings.ReplaceAll(assignment[1], "'", `'\''`)
+		fmt.Fprintf(&b, "export %s='%s'\n", assignment[0], escaped)
+	}
+	return b.String()
 }
 
 // Build implements Sandbox.
@@ -69,9 +147,11 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		return agent.Command{}, err
 	}
 	// Read-only profile files under the host home are staged and copied into
-	// the sandbox HOME by a bootstrap wrapper (see stageHomeFiles). This runs
-	// after the profile check, so a refused profile never copies anything.
-	stagedFiles, stagedDirs, seedDir, err := stageHomeFiles(profile, spec)
+	// the sandbox HOME by a bootstrap wrapper (see stageHomeFiles), and the
+	// same wrapper exports profile-named environment variables that are set
+	// on the host. This runs after the profile check, so a refused profile
+	// never copies or stages anything.
+	stagedFiles, stagedDirs, envStaged, seedDir, err := stageHomeFiles(profile, spec, profileEnvAssignments(profile, cmd.Env))
 	if err != nil {
 		return agent.Command{}, err
 	}
@@ -107,7 +187,7 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		// then exec the real agent with its argv unchanged. The shell is
 		// agentbox's own child process, so the agent's prompt and exit code
 		// are preserved by the exec.
-		args = append(args, "--", "/bin/sh", "-c", seedScript(stagedFiles, stagedDirs), "sh", seedDir, cmd.Path)
+		args = append(args, "--", "/bin/sh", "-c", seedScript(stagedFiles, stagedDirs, envStaged), "sh", seedDir, cmd.Path)
 	} else {
 		args = append(args, "--", cmd.Path)
 	}
@@ -147,20 +227,17 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // environment allowlist. Contract v4 maps the profile's home-relative paths
 // onto that sandbox HOME: a writable path under the host home is writable
 // there (ephemerally), and a read-only file or directory tree under the host
-// home is staged and copied in by Build. Anything else outside the worktree
-// is still refused:
+// home is staged and copied in by Build. Contract v5 maps profile env names
+// the same way: a name agentbox supplies itself needs nothing, and any
+// other valid name is honoured by the bootstrap wrapper exporting the host
+// value when one is set (an unset name is documented as skipped). Anything
+// else outside the worktree is still refused:
 // silently narrowing the boundary is what the contract forbids, so each
 // unhonourable field is an error.
 func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 	for _, name := range profile.Env {
-		if name == "" || strings.ContainsRune(name, '=') {
+		if !validEnvName(name) {
 			return fmt.Errorf("runner: agentbox: profile env entry %q is not a variable name", name)
-		}
-		if !agentboxKeptEnv[name] {
-			return fmt.Errorf(
-				"runner: agentbox: cannot keep environment variable %q; agentbox starts the child with only PATH, HOME, LANG and TERM, and credentials must come from its credential proxy or files",
-				name,
-			)
 		}
 	}
 	for _, path := range profile.WritablePaths {
@@ -220,8 +297,11 @@ var (
 
 // stageHomeFiles copies each read-only profile path that lives under the
 // host home into a private staging directory and returns the staged files'
-// and directory trees' home-relative paths (slash-separated) plus the
-// staging directory. A path
+// and directory trees' home-relative paths (slash-separated), whether a
+// staged env file is present, plus the staging directory. envAssign holds
+// the profile-named environment variables to stage alongside the files
+// (contract v5): when non-empty they are written to seedEnvFileName at the
+// staging root, mode 0600, for the bootstrap wrapper to source. A path
 // may name a regular file (capped by maxStagedFileBytes) or a directory
 // tree (capped per file and in total; symlinks inside a tree are not
 // followed or reproduced, and empty directories are not recreated). Build
@@ -234,22 +314,29 @@ var (
 // stated exception: symlinks inside a staged tree are skipped, because
 // following one could import files from outside the tree the profile
 // named.
-func stageHomeFiles(profile agent.Profile, spec SandboxSpec) (files []string, dirs []string, dir string, err error) {
+func stageHomeFiles(profile agent.Profile, spec SandboxSpec, envAssign [][2]string) (files []string, dirs []string, envStaged bool, dir string, err error) {
 	seen := map[string]bool{}
 	var total int64
-	fail := func(err error) ([]string, []string, string, error) {
+	fail := func(err error) ([]string, []string, bool, string, error) {
 		if dir != "" {
 			os.RemoveAll(dir)
 		}
-		return nil, nil, "", err
+		return nil, nil, false, "", err
+	}
+	ensureDir := func() error {
+		if dir != "" {
+			return nil
+		}
+		var err error
+		dir, err = os.MkdirTemp(seedStagingParent(spec), "antakarsa-agentbox-seed-")
+		if err != nil {
+			return fmt.Errorf("create seed directory: %w", err)
+		}
+		return nil
 	}
 	copyIntoStaging := func(source, slash string) error {
-		if dir == "" {
-			var err error
-			dir, err = os.MkdirTemp(seedStagingParent(spec), "antakarsa-agentbox-seed-")
-			if err != nil {
-				return fmt.Errorf("create seed directory: %w", err)
-			}
+		if err := ensureDir(); err != nil {
+			return err
 		}
 		dest := filepath.Join(dir, filepath.FromSlash(slash))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
@@ -366,7 +453,26 @@ func stageHomeFiles(profile agent.Profile, spec SandboxSpec) (files []string, di
 			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: not a regular file or directory", p))
 		}
 	}
-	return files, dirs, dir, nil
+	if len(envAssign) > 0 {
+		// The env file sits at the staging root beside the home-relative
+		// tree; a profile that seeds a path of the same name would collide
+		// with it, so refuse rather than overwrite either side.
+		collides := seen[seedEnvFileName]
+		for _, d := range dirs {
+			collides = collides || d == seedEnvFileName
+		}
+		if collides {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage profile environment: seed file %q collides with a staged read-only path", seedEnvFileName))
+		}
+		if err := ensureDir(); err != nil {
+			return fail(fmt.Errorf("runner: agentbox: stage profile environment: %w", err))
+		}
+		if err := os.WriteFile(filepath.Join(dir, seedEnvFileName), []byte(seedEnvScript(envAssign)), 0o600); err != nil {
+			return fail(fmt.Errorf("runner: agentbox: stage profile environment: %w", err))
+		}
+		envStaged = true
+	}
+	return files, dirs, envStaged, dir, nil
 }
 
 // seedStagingParent chooses where the staging directory is created. The
@@ -392,13 +498,14 @@ func seedStagingParent(spec SandboxSpec) string {
 // seedScript is the POSIX shell the bootstrap wrapper runs inside the
 // sandbox: copy each staged file from $1 (the staging directory, passed as
 // the first argument after the script name) into the matching home-relative
-// location under the sandbox HOME, then replace the shell with the agent.
+// location under the sandbox HOME, source the staged env file when one is
+// present (contract v5), then replace the shell with the agent.
 // Staged directory trees are copied with one cp -R each rather than a line
 // per member file: a plugin cache holds tens of thousands of files, and a
 // per-file script would exceed the OS limit on a single argument.
 // `shift` drops $1 (the staging directory; $0 is the placeholder script
 // name and is not shifted) so "$@" is exactly the agent argv.
-func seedScript(files, dirs []string) string {
+func seedScript(files, dirs []string, envStaged bool) string {
 	var b strings.Builder
 	b.WriteString("set -eu; ")
 	for _, rel := range files {
@@ -412,6 +519,9 @@ func seedScript(files, dirs []string) string {
 			fmt.Fprintf(&b, "mkdir -p \"$HOME/%s\"; ", dir)
 		}
 		fmt.Fprintf(&b, "cp -R \"$1/%s\" \"$HOME/%s\"; ", rel, rel)
+	}
+	if envStaged {
+		fmt.Fprintf(&b, ". \"$1/%s\"; ", seedEnvFileName)
 	}
 	b.WriteString("shift; exec \"$@\"")
 	return b.String()
@@ -566,9 +676,10 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 
 // AgentboxContractVersion is the version of the interface in
 // docs/agentbox-contract.md: the argv layout, the event translation and the
-// violation shape. It is not the Antakarsa tool contract, and it does not
-// appear in any --json output yet. Bump it here and in that document together.
-const AgentboxContractVersion = 4
+// violation shape. It is not the Antakarsa tool contract; `doctor` reports
+// it as agentbox.contract_version. Bump it here and in that document
+// together.
+const AgentboxContractVersion = 5
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and

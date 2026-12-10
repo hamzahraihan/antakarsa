@@ -112,8 +112,16 @@ func (c *claudeAdapter) SandboxProfile() Profile {
 	if home == "" {
 		return Profile{}
 	}
+	var readOnly []string
+	// The config file is seeded into the sandbox HOME when present. The
+	// check here, rather than a refusal at launch, because a host that has
+	// never run Claude Code has no config yet and must not be refused for
+	// it — the API key arrives through the profile's env names instead.
+	if info, err := os.Stat(filepath.Join(home, ".claude.json")); err == nil && !info.IsDir() {
+		readOnly = append(readOnly, filepath.Join(home, ".claude.json"))
+	}
 	return Profile{
-		ReadOnlyPaths: []string{filepath.Join(home, ".claude.json")},
+		ReadOnlyPaths: readOnly,
 		WritablePaths: []string{filepath.Join(home, ".claude"), filepath.Join(home, ".cache", "claude")},
 		Env:           []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"},
 		NetworkHosts:  []string{"api.anthropic.com"},

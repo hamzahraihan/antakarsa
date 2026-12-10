@@ -13,13 +13,20 @@ worktree (plus the profile's paths under the sandbox `HOME`); on 2026-12-09 a
 built-in `opencode` task ran end to end under `--sandbox` with its shipped
 profile — see
 [evidence/2026-12-09-agentbox-builtin-opencode.md](evidence/2026-12-09-agentbox-builtin-opencode.md)
-for what that does and does not prove (`claude` remains refused on its
-environment keys). Contract v4 (2026-12-10) additionally seeds read-only
+for what that does and does not prove (at that date `claude` remained refused
+on its environment keys). Contract v4 (2026-12-10) additionally seeds read-only
 directory trees into the sandbox `HOME` — the shipped `opencode` profile now
 seeds its npm plugin cache when one exists — and
 `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` can widen a profile's egress allowlist at
 launch; see
-[evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md](evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md). Neither mode moves a host session into the worktree, so they change
+[evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md](evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md).
+Contract v5 (2026-12-10) stages profile env values set on the host (for
+example `claude`'s `ANTHROPIC_API_KEY`) into the sandbox through the bootstrap
+seed file, so that profile is no longer refused before launch; a real
+`claude` run under the sandbox still has not been done (no paid key on the
+demo host). See
+[evidence/2026-12-10-agentbox-env-injection.md](evidence/2026-12-10-agentbox-env-injection.md).
+Neither mode moves a host session into the worktree, so they change
 no cell in this table: `launch` works through the CLI and MCP surfaces, and
 `attach` stays unverified everywhere. Adapter details,
 including completion rules and how to add an agent with a data file, are in

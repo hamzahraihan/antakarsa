@@ -98,10 +98,13 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   access. It can write the repository's git directory, commit, change branches
   or edit hooks, and it can reach the network. Antakarsa commits after the run,
   but it cannot stop a Direct child from committing too.
-- **What a sandboxed run still lacks.** Env-passed API keys and arbitrary paths
-  outside the worktree and the host home are refused rather than supported;
-  credentials must come from agentbox's credential proxy, files in the
-  worktree, or a seeded home config file. Denials are not a
+- **What a sandboxed run still lacks.** Arbitrary paths outside the worktree
+  and the host home are refused rather than supported. Env-passed credentials
+  are supported since contract v5: a profile env value set on the host is
+  staged into a 0600 seed file (removed when the run ends) and exported by
+  the bootstrap wrapper inside the sandbox, and a name unset on the host is
+  skipped; credentials can still also come from agentbox's credential proxy,
+  files in the worktree, or a seeded home config file. Denials are not a
   complete ledger: headless agentbox reports no `denied` events, and its
   violation log stores limit hits only. Hard cgroup caps depend on a delegated
   subtree; where the host does not provide one, agentbox says on stderr that it
@@ -126,11 +129,19 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   names one — the shipped `opencode` profile seeds its npm plugin cache
   when one exists on the host — and `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` can
   widen the egress allowlist for a custom provider's hostname without a
-  data-file agent. `claude` still is refused, because its profile keeps
-  env-passed API keys agentbox cannot pass (its credential proxy rewrites
-  only plain-HTTP requests, not the TLS traffic Claude Code makes). See
+  data-file agent.
+  Contract v5 additionally stages profile env values — for example `claude`'s
+  `ANTHROPIC_API_KEY` when it is set on the host — through the bootstrap seed
+  file, so the `claude` profile is no longer refused before launch for its env
+  keys (agentbox's credential proxy alone could not do this: it rewrites only
+  plain-HTTP requests, not the TLS traffic Claude Code makes). A real
+  `claude` run under the sandbox was not done — the demo host has no paid key —
+  so that leg is proven by the staged-env mechanism and unit tests, not by a
+  completed Claude task. See
   [the contract v4 evidence](evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md)
-  for the directory-seeding and extra-hosts run and its stated limits.
+  for the directory-seeding and extra-hosts run and its stated limits, and
+  [the contract v5 evidence](evidence/2026-12-10-agentbox-env-injection.md)
+  for the env-injection run.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.

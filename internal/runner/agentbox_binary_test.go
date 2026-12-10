@@ -190,10 +190,16 @@ func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "env name agentbox cannot keep",
-			profile: agent.Profile{Env: []string{"ANTHROPIC_API_KEY"}},
+			name:    "env name starting with a digit",
+			profile: agent.Profile{Env: []string{"1TOKEN"}},
 			spec:    SandboxSpec{Worktree: dir},
-			want:    "credential proxy",
+			want:    "not a variable name",
+		},
+		{
+			name:    "env name with a dash",
+			profile: agent.Profile{Env: []string{"MY-TOKEN"}},
+			spec:    SandboxSpec{Worktree: dir},
+			want:    "not a variable name",
 		},
 		{
 			name:    "env assignment",
@@ -361,18 +367,23 @@ func TestSeedScriptExecutesAgentArgv(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seedDir, ".cache", "pkg", "code.js"), []byte("tree-code"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The staged env file the wrapper sources (contract v5) before exec.
+	if err := os.WriteFile(filepath.Join(seedDir, seedEnvFileName), []byte("export DEMO_TOKEN='s3cr3t'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	fakeAgent := filepath.Join(t.TempDir(), "fake-agent")
 	script := "#!/bin/sh\n" +
 		"printf 'args:'; for a in \"$@\"; do printf ' <%s>' \"$a\"; done; echo\n" +
 		"cat \"$HOME/.config/opencode/opencode.json\"; echo\n" +
 		"cat \"$HOME/.cache/pkg/code.js\"; echo\n" +
+		"printf 'token=<%s>\\n' \"$DEMO_TOKEN\"\n" +
 		"exit 7\n"
 	if err := os.WriteFile(fakeAgent, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	sandboxHome := t.TempDir()
 	cmd := exec.Command("/bin/sh", "-c",
-		seedScript([]string{".config/opencode/opencode.json"}, []string{".cache/pkg"}),
+		seedScript([]string{".config/opencode/opencode.json"}, []string{".cache/pkg"}, true),
 		"sh", seedDir, fakeAgent, "run", "--flag", "prompt text")
 	cmd.Env = []string{"HOME=" + sandboxHome, "PATH=" + os.Getenv("PATH")}
 	out, err := cmd.Output()
@@ -398,6 +409,80 @@ func TestSeedScriptExecutesAgentArgv(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sandboxHome, ".cache", "pkg", "code.js")); err != nil {
 		t.Errorf("seeded tree file not copied into sandbox HOME: %v", err)
 	}
+	// DEMO_TOKEN is not in the wrapper process's own environment, so it can
+	// only appear if the wrapper sourced the staged env file before exec.
+	if !strings.Contains(got, "token=<s3cr3t>") {
+		t.Errorf("wrapper output = %q, want the staged env var exported for the agent", got)
+	}
+}
+
+// TestAgentboxInjectsProfileEnv pins contract v5 env mapping: a profile
+// env name set in the host environment is staged as a 0600 env file the
+// bootstrap wrapper sources — single-quote-escaped, so quotes and newlines
+// in a value survive byte for byte — while a name agentbox supplies itself
+// and a name that is unset on the host are both skipped. With nothing set
+// and nothing staged there is no wrapper at all.
+func TestAgentboxInjectsProfileEnv(t *testing.T) {
+	home := t.TempDir()
+	worktree := t.TempDir()
+	sbx := agentboxCLI{binary: "agentbox"}
+	profile := agent.Profile{
+		Env: []string{"DEMO_TOKEN", "OPTIONAL_MISSING", "PATH"},
+	}
+	spec := SandboxSpec{Worktree: worktree, Home: home}
+	cmd := agent.Command{
+		Path: "true",
+		Env:  []string{"DEMO_TOKEN=va'lue\nsecond line", "PATH=/usr/bin"},
+	}
+	wrapped, err := sbx.Build(cmd, profile, spec)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	seedDir := seedDirOf(t, wrapped.Args)
+	data, err := os.ReadFile(filepath.Join(seedDir, seedEnvFileName))
+	if err != nil {
+		t.Fatalf("read staged env file: %v", err)
+	}
+	want := "export DEMO_TOKEN='va'\\''lue\nsecond line'\n"
+	if string(data) != want {
+		t.Errorf("staged env = %q, want %q", data, want)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(seedDir, seedEnvFileName))
+		if err != nil {
+			t.Fatalf("stat staged env file: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("staged env mode = %o, want 0600", info.Mode().Perm())
+		}
+	}
+	scriptAt := indexOf(wrapped.Args, "-c")
+	if scriptAt < 0 || !strings.Contains(wrapped.Args[scriptAt+1], ". \"$1/"+seedEnvFileName+"\"; ") {
+		t.Errorf("args = %v, want the wrapper to source the staged env file", wrapped.Args)
+	}
+	if wrapped.Cleanup == nil {
+		t.Fatal("Cleanup is nil with a staged env file")
+	}
+	if err := wrapped.Cleanup(); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if _, err := os.Stat(seedDir); !os.IsNotExist(err) {
+		t.Errorf("seed directory still present after Cleanup: %v", err)
+	}
+
+	t.Run("nothing set means no wrapper", func(t *testing.T) {
+		wrapped, err := sbx.Build(
+			agent.Command{Path: "true", Env: []string{}},
+			agent.Profile{Env: []string{"OPTIONAL_MISSING"}},
+			spec,
+		)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if indexOf(wrapped.Args, "/bin/sh") >= 0 {
+			t.Errorf("args = %v, want no bootstrap wrapper when no env is staged", wrapped.Args)
+		}
+	})
 }
 
 // TestAgentboxStagesHomeReadOnlyDirectories pins contract v4 directory
@@ -600,15 +685,15 @@ func TestAgentboxRefusesUnstageableHomeFiles(t *testing.T) {
 	}
 }
 
-// TestAgentboxBuiltInAgentProfileBoundary pins where contract v4 leaves the
-// built-in adapters: claude is still refused before anything starts because
-// its profile keeps API-key environment variables agentbox cannot pass
-// (credentials must come from a file or the credential proxy, not inherited
-// env); gemini's profile is writable paths under the home only, which the
-// sandbox HOME satisfies; opencode's shipped profile shape (config file
-// plus npm plugin cache) is accepted against a fabricated home. The
-// staging behaviour itself is pinned by the fabricated-home tests above,
-// which do not depend on the host.
+// TestAgentboxBuiltInAgentProfileBoundary pins where contract v5 leaves the
+// built-in adapters: claude's profile is accepted now that its API-key
+// environment variables are staged into the sandbox by the bootstrap
+// wrapper (contract v5), instead of being refused; gemini's profile is
+// writable paths under the home only, which the sandbox HOME satisfies;
+// opencode's shipped profile shape (config file plus npm plugin cache) is
+// accepted against a fabricated home. The staging and injection behaviour
+// itself is pinned by the fabricated-home tests above, which do not depend
+// on the host.
 func TestAgentboxBuiltInAgentProfileBoundary(t *testing.T) {
 	dir := t.TempDir()
 	realHome, err := os.UserHomeDir()
@@ -622,15 +707,47 @@ func TestAgentboxBuiltInAgentProfileBoundary(t *testing.T) {
 	spec := SandboxSpec{Worktree: dir, Home: realHome}
 	sbx := agentboxCLI{binary: "agentbox"}
 
-	t.Run("claude refused on env", func(t *testing.T) {
+	t.Run("claude accepted via env injection", func(t *testing.T) {
 		a, ok := registry.Get("claude")
 		if !ok {
 			t.Skip("claude is not available on this host")
 		}
-		if _, err := sbx.Build(agent.Command{Path: "true"}, a.SandboxProfile(), spec); err == nil {
-			t.Fatal("Build accepted the claude profile, want a refusal on its env vars")
-		} else if !strings.Contains(err.Error(), "cannot keep environment variable") {
-			t.Errorf("error = %q, want the env refusal", err)
+		// Re-root onto a fabricated home so staging never touches the
+		// host's real ~/.claude.json, and supply a dummy API key: the
+		// profile's env names are accepted under contract v5 and staged
+		// into the sandbox by the bootstrap wrapper.
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		profile := a.SandboxProfile()
+		reroot := func(paths []string) []string {
+			out := append([]string(nil), paths...)
+			for i, p := range out {
+				rel, err := filepath.Rel(realHome, p)
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					out[i] = filepath.Join(home, rel)
+				}
+			}
+			return out
+		}
+		profile.ReadOnlyPaths = reroot(profile.ReadOnlyPaths)
+		profile.WritablePaths = reroot(profile.WritablePaths)
+		cmd := agent.Command{
+			Path: "true",
+			Env:  []string{"ANTHROPIC_API_KEY=dummy-for-test"},
+		}
+		wrapped, err := sbx.Build(cmd, profile, SandboxSpec{Worktree: dir, Home: home})
+		if err != nil {
+			t.Fatalf("Build refused the claude profile, want acceptance via env injection: %v", err)
+		}
+		if indexOf(wrapped.Args, "/bin/sh") < 0 {
+			t.Errorf("args = %v, want the bootstrap wrapper (staged env)", wrapped.Args)
+		}
+		if wrapped.Cleanup != nil {
+			if err := wrapped.Cleanup(); err != nil {
+				t.Errorf("Cleanup: %v", err)
+			}
 		}
 	})
 
