@@ -364,4 +364,6 @@ task (`t_bc27058296836685a935ee42`) completed and the sidebar showed
 `crashed in slot` text), having been empty before the event — so the claim is
 reactive as well as rendered. Both surfaces are now observed; whether a toast
 or a sidebar entry is the right surface is still undecided, and `attach`
-remains untested.
+remains unverified (round 3 in `docs/host-matrix.md`: a `tool.transform`
+guard does intercept subagent file-tool calls, but the shell tool defeats
+it).
