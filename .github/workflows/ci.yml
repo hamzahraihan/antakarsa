@@ -53,6 +53,12 @@ jobs:
         run: npm run gen-types
       - name: Generated types are current
         run: git diff --exit-code -- packages/types/src/generated.ts
+      # Root `node --test` discovers the package tests too, and importing
+      # src/tui.ts resolves its @opentui/solid dependency — install the
+      # package's dependencies before the root test step runs.
+      - name: Install opencode-v2-plugin dependencies
+        run: npm install --no-audit --no-fund
+        working-directory: packages/opencode-v2-plugin
       - name: Root typecheck and test
         run: npm run typecheck && npm run lint && npm test
       - name: Install and check opencode-v2-plugin
