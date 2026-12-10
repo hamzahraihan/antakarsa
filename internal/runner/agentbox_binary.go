@@ -200,6 +200,21 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		}
 		args = append(args, "--home-dir", spec.PersistentHome)
 	}
+	for _, path := range extraWritablePaths(profile, spec) {
+		// Extra writable binds (contract v7): created with owner-only
+		// mode when missing, like the persistent home; an existing
+		// directory keeps its mode. Cleanup never removes them.
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			if seedDir != "" {
+				os.RemoveAll(seedDir)
+			}
+			if temporary != "" {
+				os.RemoveAll(temporary)
+			}
+			return agent.Command{}, fmt.Errorf("runner: agentbox: create writable path %q: %w", path, err)
+		}
+		args = append(args, "--writable-path", path)
+	}
 	if seedDir != "" {
 		// Bootstrap wrapper: copy the staged files into the sandbox HOME,
 		// then exec the real agent with its argv unchanged. The shell is
@@ -251,10 +266,13 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // value when one is set (an unset name is documented as skipped). Contract
 // v6: when Spec.PersistentHome is set, the sandbox HOME is a caller-owned
 // directory agentbox keeps, so the home-relative writes above persist
-// across runs instead of expiring with the run. Anything
-// else outside the worktree is still refused:
-// silently narrowing the boundary is what the contract forbids, so each
-// unhonourable field is an error.
+// across runs instead of expiring with the run. Contract v7: a writable
+// path outside both the worktree and the host home is bound writable at its
+// real path with --writable-path (created if missing, caller-owned, never
+// deleted), except the filesystem root, the host home itself, the main
+// working tree, the common git directory and the host's hidden credential
+// subtrees, which are refused below. Silently narrowing the boundary is
+// what the contract forbids, so each unhonourable field is an error.
 func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 	for _, name := range profile.Env {
 		if !validEnvName(name) {
@@ -265,15 +283,44 @@ func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 		if withinWorktree(spec.Worktree, path) {
 			continue
 		}
+		if spec.Home != "" && resolvedPath(path) == resolvedPath(spec.Home) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; it is the host home, and the sandbox HOME must be its own directory",
+				path,
+			)
+		}
+		if hiddenHomePath(spec.Home, path) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; it is inside a hidden credential subtree of the host home",
+				path,
+			)
+		}
 		if _, ok := homeRelative(spec.Home, path); ok {
 			// The sandbox HOME is writable at the same home-relative
-			// location; writes are discarded when the run ends.
+			// location; writes are discarded when the run ends (unless a
+			// persistent home keeps them, contract v6).
 			continue
 		}
-		return fmt.Errorf(
-			"runner: agentbox: cannot make %q writable; agentbox writes only inside the worktree and the sandbox HOME",
-			path,
-		)
+		// Anything else is bound writable at its real path (contract v7),
+		// except the locations a profile must never unlock.
+		if resolved := resolvedPath(path); filepath.Dir(resolved) == resolved {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; it is the filesystem root",
+				path,
+			)
+		}
+		if spec.CommonGitDir != "" && pathWithin(spec.CommonGitDir, path) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; it is inside the common git directory",
+				path,
+			)
+		}
+		if spec.MainTree != "" && pathWithin(spec.MainTree, path) {
+			return fmt.Errorf(
+				"runner: agentbox: cannot make %q writable; it is inside the main working tree",
+				path,
+			)
+		}
 	}
 	for _, path := range profile.ReadOnlyPaths {
 		if withinWorktree(spec.Worktree, path) {
@@ -592,6 +639,53 @@ func pathWithin(root, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// hiddenHomeSubtrees mirrors agentbox's HOST_SECRET_HOME_SUBPATHS: the
+// credential directories agentbox hides inside the sandbox even though the
+// host root is otherwise readable. A writable profile path under one of
+// them is refused outright below rather than honoured through either the
+// sandbox-HOME mapping or an extra bind.
+var hiddenHomeSubtrees = []string{".ssh", ".aws", ".gnupg", filepath.Join(".config", "gh")}
+
+// hiddenHomePath reports whether path resolves inside one of the host
+// home's hidden credential subtrees.
+func hiddenHomePath(home, path string) bool {
+	if home == "" {
+		return false
+	}
+	for _, sub := range hiddenHomeSubtrees {
+		if pathWithin(filepath.Join(home, sub), path) {
+			return true
+		}
+	}
+	return false
+}
+
+// extraWritablePaths returns the resolved writable profile paths that need
+// an explicit --writable-path bind: neither inside the worktree (already
+// writable through the project bind) nor under the host home (writable
+// through the sandbox HOME). checkAgentboxProfile has already refused the
+// ones the contract cannot honour, so every path returned here is passed
+// through. Duplicates by resolved spelling collapse to the first.
+func extraWritablePaths(profile agent.Profile, spec SandboxSpec) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, path := range profile.WritablePaths {
+		if withinWorktree(spec.Worktree, path) {
+			continue
+		}
+		if _, ok := homeRelative(spec.Home, path); ok {
+			continue
+		}
+		resolved := resolvedPath(path)
+		if seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		paths = append(paths, resolved)
+	}
+	return paths
+}
+
 // checkPersistentHome refuses target homes the contract cannot honour: a
 // directory inside the worktree would be task output, not agent state, and
 // the host home itself must stay outside the sandbox. An empty
@@ -726,14 +820,14 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 // violation shape. It is not the Antakarsa tool contract; `doctor` reports
 // it as agentbox.contract_version. Bump it here and in that document
 // together.
-const AgentboxContractVersion = 6
+const AgentboxContractVersion = 7
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and
 // doctor checks them against the installed binary's help text so an upstream
 // rename is visible before a task runs.
 var requiredFlags = []string{
-	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir",
+	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path",
 }
 
 // MissingFlags reports which required flags do not appear in a `run --help`

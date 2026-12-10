@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 6.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 7.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -81,6 +81,26 @@ as the worktree, refuses a persistent home inside the worktree or equal to
 the host home, and creates it mode 0700 when missing. The child argv, event
 stream and violation shape are unchanged.
 
+**Version 7 binds extra writable directories at their real paths:
+`--writable-path <dir>` (repeatable).** Until now a writable profile path
+outside the worktree and the host home was refused, because agentbox granted
+writes nowhere else — an agent whose state must live at a fixed absolute path
+(an application server's data directory, a shared tool cache) could not be
+sandboxed without widening the profile's intent. Each `--writable-path` names
+a caller-owned directory agentbox binds writable at the same absolute path
+inside the sandbox, creating it if missing and never deleting it, like
+`--home-dir`. Agentbox refuses the filesystem root itself, and its protected
+mounts (read-only binds and hidden credential subtrees) are applied after the
+extra binds, so they still win over a wider writable path. Antakarsa passes
+only writable profile paths that are outside both the worktree and the host
+home — resolved absolute, created mode 0700 when missing — and refuses a
+writable path that is the filesystem root or the host home, lies inside the
+main working tree or the common git directory, or sits inside a hidden
+credential subtree of the host home. Read-only paths need no equivalent flag:
+the host root is already mounted read-only at its real paths, hidden
+credential subtrees aside. The child argv (one repeated flag per extra path),
+event stream and violation shape are otherwise unchanged.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -88,7 +108,7 @@ Antakarsa starts exactly this argv, never through a shell:
 ```
 agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   [--cpu-limit <seconds>] [--memory-limit <bytes>] [--timeout <seconds>] \
-  [--home-dir <dir>] -- <agent-path> <agent-args...>
+  [--home-dir <dir>] [--writable-path <dir>]... -- <agent-path> <agent-args...>
 ```
 
 - **`run`** is the only subcommand Antakarsa uses.
@@ -113,6 +133,10 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
 - **`--home-dir <dir>`** (version 6) names the caller-owned sandbox `HOME`:
   agentbox creates it if missing and never deletes it, so home-relative
   writes persist across runs. Omitted means the ephemeral per-run home.
+- **`--writable-path <dir>`** (version 7, repeatable) binds one caller-owned
+  directory writable at its real absolute path. Agentbox creates it if
+  missing and never deletes it. Omitted, a directory outside the worktree,
+  the sandbox `HOME` and the extra binds stays on the read-only root mount.
 - **`--`** ends agentbox's flags. Every argument after it is the child argv,
   passed verbatim — with one version 3 exception: when the profile has
   read-only files under the host home to seed, or host-set env values to
@@ -156,24 +180,28 @@ process.
 
 ## Paths
 
-The worktree is the only durable writable directory; agentbox also gives the
-child a writable sandbox `HOME` and a private `/tmp`, both discarded when the
-Run ends, except a `--home-dir` home, which its owner keeps.
+The worktree is the primary durable writable directory; agentbox also gives
+the child a writable sandbox `HOME` and a private `/tmp`, both discarded when
+the Run ends, except a `--home-dir` home, which its owner keeps, and any
+`--writable-path` directories (version 7), which are caller-owned and kept.
 
 | Path | Antakarsa's intent | Under agentbox |
 |---|---|---|
-| `worktree` | the only writable directory | `--project` |
+| `worktree` | the primary writable directory | `--project` |
 | `common_git_dir` | readable, never writable | the host root is mounted read-only, so no flag is needed |
 | `main_tree` | never writable | read-only by the same mount |
 | `home` | never writable; credentials mounted read-only, one file at a time | read-only by the same mount; the child's `HOME` is agentbox's sandbox directory, and agentbox hides host credential directories |
 | `read_only_paths` | readable, never writable | outside the home: read-only by the same mount; under the home: a regular file (≤ 16 MiB) or a directory tree (regular files ≤ 64 MiB each, ≤ 512 MiB staged in total, symlinks not reproduced) staged host-side and copied into the sandbox `HOME` at the same home-relative path before the agent starts |
-| `writable_paths` | extra writable directories | accepted inside the worktree, or under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral unless `--home-dir` persists the sandbox `HOME`) |
+| `writable_paths` | extra writable directories | accepted inside the worktree; under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral unless `--home-dir` persists the sandbox `HOME`); anywhere else bound writable at its real absolute path via `--writable-path` (version 7) |
 
 Because those paths are read-only only while they stay outside the worktree,
 Antakarsa refuses `common_git_dir`, `main_tree`, `home` or a read-only path that
 resolves inside the worktree: inside it, they would be writable. A writable path
-outside both the worktree and the home is refused too, because agentbox grants
-writes nowhere else. A read-only path under the home that is missing, not a
+outside both the worktree and the home is bound writable at its real path
+(version 7), except the filesystem root, the host home itself, a path inside
+the main working tree or the common git directory, and a path inside a hidden
+credential subtree of the host home, which Antakarsa refuses. A read-only
+path under the home that is missing, not a
 regular file or directory, over its staging cap (16 MiB for a named file,
 64 MiB per file and 512 MiB in total for a directory tree), quote-unsafe,
 or the home directory itself is refused before launch rather than silently
@@ -260,7 +288,9 @@ Antakarsa refuses to start the task, with an error and no child process, when:
 - the worktree is empty,
 - the command's directory resolves outside the worktree,
 - the profile names an env entry that is not a valid variable name,
-- a writable path lies outside both the worktree and the host home,
+- a writable path is the filesystem root or the host home, lies inside the
+  main working tree or the common git directory, or sits inside a hidden
+  credential subtree of the host home,
 - a read-only path under the host home cannot be staged (missing, not a
   regular file or directory, over its cap — 16 MiB for a named file, 64 MiB
   per file and 512 MiB in total for a tree — the home itself, or a name
@@ -303,8 +333,11 @@ Windows is not covered yet: agentbox has no native Windows backend, so on
 Windows Antakarsa reports the sandbox as unavailable and refuses a sandboxed
 task instead of running it unconfined.
 
-Open questions: whether agentbox should expose extra read-only and writable
-paths outside the home. (Resolved agentbox-side: `--home-dir` (version 6)
+Open questions: none outstanding on extra paths. (Resolved: extra writable
+paths outside the home bind at their real paths via `--writable-path`
+(version 7); extra read-only paths outside the home need no flag because the
+host root is already mounted read-only at its real paths, hidden credential
+subtrees aside. Resolved agentbox-side: `--home-dir` (version 6)
 lets a caller-owned directory serve as the sandbox `HOME` and survive runs;
 Antakarsa wires it per agent. Resolved:
 `doctor` reports Antakarsa's expected contract version; the binary exposes

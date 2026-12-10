@@ -31,6 +31,13 @@ agentbox `--home-dir`: Antakarsa wires `<worktree-root>/sandbox-home/<agent>`,
 created mode 0700 and never removed by task cleanup, so agent state
 survives across that agent's sandboxed runs. See
 [evidence/2026-12-10-agentbox-home-persistence.md](evidence/2026-12-10-agentbox-home-persistence.md).
+Contract v7 (2026-12-10) binds writable profile paths outside the
+worktree and home at their real absolute paths through repeated agentbox
+`--writable-path` flags: caller-owned directories Antakarsa creates mode
+0700 and never removes, with the filesystem root, host home, main
+working tree, common git directory and hidden credential subtrees
+refused. See
+[evidence/2026-12-10-agentbox-writable-paths.md](evidence/2026-12-10-agentbox-writable-paths.md).
 Neither mode moves a host session into the worktree, so they change
 no cell in this table: `launch` works through the CLI and MCP surfaces, and
 `attach` stays unverified everywhere. Adapter details,

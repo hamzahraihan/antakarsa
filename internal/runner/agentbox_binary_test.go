@@ -205,6 +205,88 @@ func TestAgentboxCLIPersistentHome(t *testing.T) {
 	}
 }
 
+// TestAgentboxCLIWritablePaths pins the contract v7 extra writable binds:
+// a profile writable path outside the worktree and the host home is created
+// (0700) and passed as --writable-path before `--`, Cleanup never removes it,
+// and the filesystem root, the host home itself, a hidden credential subtree
+// of the host home, the main tree and the common git directory refuse.
+func TestAgentboxCLIWritablePaths(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	repo := filepath.Join(base, "repo")
+	wt := filepath.Join(repo, ".ak", "worktree")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := SandboxSpec{
+		Worktree:     wt,
+		MainTree:     repo,
+		Home:         home,
+		CommonGitDir: filepath.Join(repo, ".git"),
+	}
+	sbx := agentboxCLI{binary: "agentbox"}
+	cmd := agent.Command{Path: "true", Args: []string{"--flag"}, Dir: wt}
+
+	// No extra path: no flag.
+	wrapped, err := sbx.Build(cmd, agent.Profile{}, spec)
+	if err != nil {
+		t.Fatalf("Build without extra writable paths: %v", err)
+	}
+	if indexOf(wrapped.Args, "--writable-path") >= 0 {
+		t.Errorf("args = %v, want no --writable-path", wrapped.Args)
+	}
+	if wrapped.Cleanup != nil {
+		_ = wrapped.Cleanup()
+	}
+
+	// Extra path outside worktree, home and main tree: bound writable.
+	extra := filepath.Join(t.TempDir(), "state")
+	profile := agent.Profile{WritablePaths: []string{extra}}
+	wrapped, err = sbx.Build(cmd, profile, spec)
+	if err != nil {
+		t.Fatalf("Build with extra writable path: %v", err)
+	}
+	at := indexOf(wrapped.Args, "--writable-path")
+	if at < 0 || at+1 >= len(wrapped.Args) || wrapped.Args[at+1] != resolvedPath(extra) {
+		t.Fatalf("args = %v, want --writable-path %s", wrapped.Args, resolvedPath(extra))
+	}
+	if sep := indexOf(wrapped.Args, "--"); sep != at+2 {
+		t.Errorf("args = %v, want --writable-path immediately before --", wrapped.Args)
+	}
+	info, err := os.Stat(extra)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("extra writable path not created: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("extra writable path mode = %o, want 0700", info.Mode().Perm())
+	}
+	if wrapped.Cleanup != nil {
+		if err := wrapped.Cleanup(); err != nil {
+			t.Errorf("Cleanup: %v", err)
+		}
+	}
+	if _, err := os.Stat(extra); err != nil {
+		t.Errorf("Cleanup removed the extra writable path: %v", err)
+	}
+
+	root := filepath.VolumeName(extra) + string(filepath.Separator)
+	for name, tc := range map[string]struct {
+		path string
+		want string
+	}{
+		"filesystem root":       {root, "filesystem root"},
+		"host home itself":      {home, "host home"},
+		"hidden credential dir": {filepath.Join(home, ".ssh", "state"), "hidden credential"},
+		"main tree":             {filepath.Join(repo, "state"), "main working tree"},
+		"common git directory":  {filepath.Join(repo, ".git", "state"), "common git directory"},
+	} {
+		_, err := sbx.Build(cmd, agent.Profile{WritablePaths: []string{tc.path}}, spec)
+		if err == nil || !strings.Contains(err.Error(), "writable") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Build error = %v, want a writable-path refusal mentioning %q", name, err, tc.want)
+		}
+	}
+}
+
 // TestAgentboxCLIWritesAProxyConfigForNetworkHosts pins that hosts become an
 // exact proxy allowlist in a private file outside the worktree, removed by
 // Cleanup.
@@ -272,12 +354,6 @@ func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 			profile: agent.Profile{Env: []string{"ANTHROPIC_API_KEY=sk-x"}},
 			spec:    SandboxSpec{Worktree: dir},
 			want:    "not a variable name",
-		},
-		{
-			name:    "writable path outside the worktree",
-			profile: agent.Profile{WritablePaths: []string{"/home/u/.claude"}},
-			spec:    SandboxSpec{Worktree: dir},
-			want:    "writes only inside the worktree",
 		},
 		{
 			name:    "read-only path inside the worktree",
@@ -660,8 +736,7 @@ func TestAgentboxRefusesStagedTreeOverTotalCap(t *testing.T) {
 // TestAgentboxRefusesUnstageableHomeFiles pins the fail-closed side of
 // seeding: a home read-only path that cannot be staged (missing, over a
 // size cap, quote-unsafe, or the home itself) refuses the launch naming
-// the path, and a writable path outside both the worktree and the home is
-// still refused.
+// the path.
 func TestAgentboxRefusesUnstageableHomeFiles(t *testing.T) {
 	home := t.TempDir()
 	worktree := t.TempDir()
@@ -731,11 +806,6 @@ func TestAgentboxRefusesUnstageableHomeFiles(t *testing.T) {
 			name:    "quote-unsafe file inside a read-only directory",
 			profile: agent.Profile{ReadOnlyPaths: []string{badTree}},
 			want:    "cannot be quoted safely",
-		},
-		{
-			name:    "writable path outside worktree and home",
-			profile: agent.Profile{WritablePaths: []string{"/elsewhere/state"}},
-			want:    "sandbox HOME",
 		},
 	}
 	for _, tc := range cases {
@@ -1028,11 +1098,11 @@ func TestIsViolationIsAnAliasForParseViolation(t *testing.T) {
 
 func TestMissingFlagsChecksTheFrozenSet(t *testing.T) {
 	full := "usage: agentbox run --project <PROJECT> --json --net <on|off|install|proxy> " +
-		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> --home-dir <DIR> -- <COMMAND>..."
+		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> --home-dir <DIR> --writable-path <DIR> -- <COMMAND>..."
 	if missing := MissingFlags(full); len(missing) != 0 {
 		t.Fatalf("MissingFlags = %v, want none", missing)
 	}
-	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir"}
+	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path"}
 	if got := MissingFlags("usage: agentbox run --project <PROJECT>"); !slicesEqual(got, want) {
 		t.Fatalf("MissingFlags = %v, want %v", got, want)
 	}

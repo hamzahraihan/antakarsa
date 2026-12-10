@@ -55,8 +55,10 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   verifies them before writing anything; see [install.md](install.md).
 - **Sandbox runner.** The `Agentbox` runner refuses to start an agent with no
   sandbox profile, refuses fields agentbox cannot honour
-  (env names outside `PATH`/`HOME`/`LANG`/`TERM`, writable paths outside both
-  the worktree and the host home, read-only paths inside the worktree), and
+  (environment entries that are not valid variable names, read-only paths
+  inside the worktree, and writable paths that are the filesystem root or
+  the host home, inside the main working tree or the common git directory,
+  or inside a hidden credential subtree of the host home), and
   confines the command directory to the task worktree. Read-only profile
   paths under the host home are staged host-side (private temp directory,
   mode 0600) and copied into the sandbox `HOME` by a bootstrap wrapper
@@ -68,7 +70,12 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   home (contract v6, `--home-dir` under `<worktree-root>/sandbox-home/<agent>`,
   created mode 0700, caller-owned and never removed by task cleanup, so
   agent state survives across that agent's runs; concurrent tasks of the
-  same agent share the one home). A home read-only path that is missing, not a regular
+  same agent share the one home). Writable profile paths outside both are
+  bound writable at their real absolute paths through agentbox
+  `--writable-path` (contract v7, repeatable): caller-owned directories
+  Antakarsa creates mode 0700 if missing and never removes by task cleanup,
+  so state there also persists across runs; agentbox's protected mounts
+  still win over an extra bind. A home read-only path that is missing, not a regular
   file or directory, or over its cap refuses the launch rather than being
   skipped. `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (comma-separated plain
   hostnames) widens a sandboxed profile's network allowlist for
@@ -77,7 +84,7 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   refuses the launch. It invokes agentbox's published CLI:
   `agentbox run --project <worktree> --json --net <off|proxy>
   [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout]
-  [--home-dir <dir>] -- <agent> ...`. Antakarsa's half is frozen in
+  [--home-dir <dir>] [--writable-path <dir>]... -- <agent> ...`. Antakarsa's half is frozen in
   [docs/agentbox-contract.md](agentbox-contract.md); the stand-in tests prove
   that half, not the sandbox's. The real binary is not shipped, so no default
   install enforces a sandbox. One real run is recorded in the evidence page; an
@@ -102,8 +109,11 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   access. It can write the repository's git directory, commit, change branches
   or edit hooks, and it can reach the network. Antakarsa commits after the run,
   but it cannot stop a Direct child from committing too.
-- **What a sandboxed run still lacks.** Arbitrary paths outside the worktree
-  and the host home are refused rather than supported. Env-passed credentials
+- **What a sandboxed run still lacks.** Writable paths outside the worktree
+  and host home are supported since contract v7 as `--writable-path` binds
+  at their real paths (with the refusals in the sandbox bullet); read-only
+  paths outside the home ride the host root's read-only mount, hidden
+  credential subtrees aside. Env-passed credentials
   are supported since contract v5: a profile env value set on the host is
   staged into a 0600 seed file (removed when the run ends) and exported by
   the bootstrap wrapper inside the sandbox, and a name unset on the host is
