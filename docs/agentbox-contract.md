@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 3.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 4.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -39,6 +39,21 @@ staged host-side and copied into the sandbox `HOME` by a bootstrap wrapper
 before the agent starts. The argv layout, event stream and violation shape
 are unchanged from version 2; only the profile-mapping rules narrow.
 
+**Version 4 lets a read-only home path name a directory.** Version 3 could
+seed only a single regular file under the home, which left downloaded
+plugin caches behind: an agent that resolves its plugins from a cache
+directory under the home found an empty sandbox cache and had to reach
+the network — or quietly run without its plugins. A directory tree under
+the home is now walked host-side and its regular files staged under the
+same caps-by-kind as files: at most 64 MiB per file inside a tree and
+512 MiB staged in total for one launch. Symlinks inside a tree are not
+followed or reproduced (following one could import files from outside the
+tree the profile named), and empty directories are not recreated. The
+bootstrap therefore copies more files through the same per-file script;
+the argv layout, event stream and violation shape are unchanged. Staging
+a cache now costs a host-side copy of the tree on every sandboxed launch,
+which profiles should weigh before naming large directories.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -60,7 +75,11 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   plus a `--config` file holding the exact allowlist. That file has a `[proxy]`
   table and no `[credentials.*]` entries: an agent that holds its own key (over
   TLS) runs under the allowlist as a pure hostname filter, and everything else
-  is refused at the tunnel.
+  is refused at the tunnel. Before the allowlist is generated, Antakarsa may
+  widen the profile's hosts with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (plain
+  hostnames, comma-separated; an invalid value refuses the launch), for
+  destinations a shipped profile cannot know such as a user's custom provider
+  endpoints. Agentbox sees only the resulting allowlist.
 - **limits** map one to one: `limits.cpu_seconds` → `--cpu-limit`,
   `limits.memory_bytes` → `--memory-limit`, `limits.wall_clock_seconds` →
   `--timeout`. A zero limit is not passed and keeps agentbox's default.
@@ -105,7 +124,7 @@ Run ends.
 | `common_git_dir` | readable, never writable | the host root is mounted read-only, so no flag is needed |
 | `main_tree` | never writable | read-only by the same mount |
 | `home` | never writable; credentials mounted read-only, one file at a time | read-only by the same mount; the child's `HOME` is agentbox's sandbox directory, and agentbox hides host credential directories |
-| `read_only_paths` | readable, never writable | outside the home: read-only by the same mount; a regular file under the home (≤ 16 MiB): staged host-side and copied into the sandbox `HOME` at the same home-relative path before the agent starts |
+| `read_only_paths` | readable, never writable | outside the home: read-only by the same mount; under the home: a regular file (≤ 16 MiB) or a directory tree (regular files ≤ 64 MiB each, ≤ 512 MiB staged in total, symlinks not reproduced) staged host-side and copied into the sandbox `HOME` at the same home-relative path before the agent starts |
 | `writable_paths` | extra writable directories | accepted inside the worktree, or under the host home at the same home-relative location in the writable sandbox `HOME` (ephemeral) |
 
 Because those paths are read-only only while they stay outside the worktree,
@@ -113,9 +132,13 @@ Antakarsa refuses `common_git_dir`, `main_tree`, `home` or a read-only path that
 resolves inside the worktree: inside it, they would be writable. A writable path
 outside both the worktree and the home is refused too, because agentbox grants
 writes nowhere else. A read-only path under the home that is missing, not a
-regular file, or over the 16 MiB staging cap is refused before launch rather
-than silently skipped: seeding is how the file reaches the sandbox, so a file
-that cannot be seeded is a profile agentbox cannot honour.
+regular file or directory, over its staging cap (16 MiB for a named file,
+64 MiB per file and 512 MiB in total for a directory tree), quote-unsafe,
+or the home directory itself is refused before launch rather than silently
+skipped: seeding is how the path reaches the sandbox, so a path that
+cannot be seeded is a profile agentbox cannot honour. The one stated
+exception is inside a directory tree: symlinks are skipped rather than
+followed, and empty directories are not recreated.
 
 ## The JSON event stream
 
@@ -197,7 +220,9 @@ Antakarsa refuses to start the task, with an error and no child process, when:
 - the profile names an environment variable agentbox cannot keep,
 - a writable path lies outside both the worktree and the host home,
 - a read-only path under the host home cannot be staged (missing, not a
-  regular file, over the 16 MiB cap, or a name that cannot be quoted safely),
+  regular file or directory, over its cap — 16 MiB for a named file, 64 MiB
+  per file and 512 MiB in total for a tree — the home itself, or a name
+  that cannot be quoted safely),
 - a read-only path (including `common_git_dir`, `main_tree` or `home`) lies
   inside the worktree.
 

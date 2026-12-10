@@ -290,9 +290,18 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 			// the same error, but surfacing it here names the cause.
 			return runner.RefusingRunner{Reason: "sandbox requested but agentbox is unavailable: " + err.Error()}
 		}
+		profile := a.SandboxProfile()
+		extraHosts, err := sandboxExtraHosts()
+		if err != nil {
+			// A mistyped allowlist must refuse the launch, never fall
+			// back to the profile's hosts alone: the user asked for
+			// those destinations to be reachable and they are not.
+			return runner.RefusingRunner{Reason: "sandbox requested but ANTAKARSA_AGENTBOX_EXTRA_HOSTS is invalid: " + err.Error()}
+		}
+		profile.NetworkHosts = mergeNetworkHosts(profile.NetworkHosts, extraHosts)
 		return runner.Agentbox{
 			Sandbox: sb,
-			Profile: a.SandboxProfile(),
+			Profile: profile,
 			Spec: runner.SandboxSpec{
 				Worktree:     worktree,
 				CommonGitDir: commonGitDir(repoRoot),
@@ -302,6 +311,68 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 			},
 		}
 	}
+}
+
+// sandboxExtraHosts parses ANTAKARSA_AGENTBOX_EXTRA_HOSTS, a comma-separated
+// list of plain hostnames added to every sandboxed profile's network hosts
+// for the launch. It exists for hosts a shipped profile cannot know — the
+// custom provider endpoints in a user's own agent configuration. An empty
+// entry or anything that is not a plain hostname (scheme, port, path) is an
+// error: the value is operator configuration, and guessing at a mistyped
+// allowlist would silently run with the wrong egress policy.
+func sandboxExtraHosts() ([]string, error) {
+	raw := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_EXTRA_HOSTS"))
+	if raw == "" {
+		return nil, nil
+	}
+	var hosts []string
+	for _, part := range strings.Split(raw, ",") {
+		host := strings.TrimSpace(part)
+		if host == "" {
+			return nil, fmt.Errorf("empty entry in %q", raw)
+		}
+		if !validExtraHost(host) {
+			return nil, fmt.Errorf("%q is not a plain hostname (no scheme, port or path)", host)
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, nil
+}
+
+// mergeNetworkHosts returns base followed by any extra hosts not already
+// present, compared case-insensitively because DNS names are.
+func mergeNetworkHosts(base, extra []string) []string {
+	out := append([]string(nil), base...)
+	seen := make(map[string]bool, len(out)+len(extra))
+	for _, host := range out {
+		seen[strings.ToLower(host)] = true
+	}
+	for _, host := range extra {
+		key := strings.ToLower(host)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, host)
+		}
+	}
+	return out
+}
+
+// validExtraHost mirrors the runner's proxy-config host rule: agentbox
+// matches exact hostnames, and the value must not be able to break out of
+// the generated config quoting.
+func validExtraHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func sandboxEnabled() bool {

@@ -14,7 +14,12 @@ built-in `opencode` task ran end to end under `--sandbox` with its shipped
 profile — see
 [evidence/2026-12-09-agentbox-builtin-opencode.md](evidence/2026-12-09-agentbox-builtin-opencode.md)
 for what that does and does not prove (`claude` remains refused on its
-environment keys). Neither mode moves a host session into the worktree, so they change
+environment keys). Contract v4 (2026-12-10) additionally seeds read-only
+directory trees into the sandbox `HOME` — the shipped `opencode` profile now
+seeds its npm plugin cache when one exists — and
+`ANTAKARSA_AGENTBOX_EXTRA_HOSTS` can widen a profile's egress allowlist at
+launch; see
+[evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md](evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md). Neither mode moves a host session into the worktree, so they change
 no cell in this table: `launch` works through the CLI and MCP surfaces, and
 `attach` stays unverified everywhere. Adapter details,
 including completion rules and how to add an agent with a data file, are in

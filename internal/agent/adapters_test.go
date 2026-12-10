@@ -326,8 +326,14 @@ func TestOpenCodeSandboxProfile(t *testing.T) {
 		t.Skip("no home directory to expand ~")
 	}
 	p := NewOpenCode(stubBinary(t)).SandboxProfile()
-	if len(p.ReadOnlyPaths) != 1 || p.ReadOnlyPaths[0] != filepath.Join(home, ".config", "opencode", "opencode.json") {
-		t.Fatalf("read_only_paths = %v, want the global config file", p.ReadOnlyPaths)
+	wantReadOnly := []string{filepath.Join(home, ".config", "opencode", "opencode.json")}
+	// The npm plugin cache joins the read-only paths only where one exists
+	// on this host; a fresh install has none and must not be refused.
+	if info, err := os.Stat(filepath.Join(home, ".cache", "opencode", "npm")); err == nil && info.IsDir() {
+		wantReadOnly = append(wantReadOnly, filepath.Join(home, ".cache", "opencode", "npm"))
+	}
+	if strings.Join(p.ReadOnlyPaths, ",") != strings.Join(wantReadOnly, ",") {
+		t.Fatalf("read_only_paths = %v, want %v", p.ReadOnlyPaths, wantReadOnly)
 	}
 	want := []string{
 		filepath.Join(home, ".config", "opencode"),

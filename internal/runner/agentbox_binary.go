@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -69,7 +71,7 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 	// Read-only profile files under the host home are staged and copied into
 	// the sandbox HOME by a bootstrap wrapper (see stageHomeFiles). This runs
 	// after the profile check, so a refused profile never copies anything.
-	staged, seedDir, err := stageHomeFiles(profile, spec)
+	stagedFiles, stagedDirs, seedDir, err := stageHomeFiles(profile, spec)
 	if err != nil {
 		return agent.Command{}, err
 	}
@@ -105,7 +107,7 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		// then exec the real agent with its argv unchanged. The shell is
 		// agentbox's own child process, so the agent's prompt and exit code
 		// are preserved by the exec.
-		args = append(args, "--", "/bin/sh", "-c", seedScript(staged), "sh", seedDir, cmd.Path)
+		args = append(args, "--", "/bin/sh", "-c", seedScript(stagedFiles, stagedDirs), "sh", seedDir, cmd.Path)
 	} else {
 		args = append(args, "--", cmd.Path)
 	}
@@ -142,10 +144,11 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 // checkAgentboxProfile refuses what agentbox cannot enforce. agentbox makes
 // every path outside the project read-only and grants writes only inside the
 // project, its ephemeral HOME and /tmp; it starts the child with a fixed
-// environment allowlist. Contract v3 maps the profile's home-relative paths
+// environment allowlist. Contract v4 maps the profile's home-relative paths
 // onto that sandbox HOME: a writable path under the host home is writable
-// there (ephemerally), and a read-only file under the host home is staged and
-// copied in by Build. Anything else outside the worktree is still refused:
+// there (ephemerally), and a read-only file or directory tree under the host
+// home is staged and copied in by Build. Anything else outside the worktree
+// is still refused:
 // silently narrowing the boundary is what the contract forbids, so each
 // unhonourable field is an error.
 func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
@@ -196,29 +199,81 @@ func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 	return nil
 }
 
-// maxStagedFileBytes caps one staged read-only file. Profile read-only paths
-// are config files; a larger file is a state database the caller probably
-// meant as writable, and copying it into a seed would import the host's
-// whole agent history (and every credential in it) into the sandbox.
+// maxStagedFileBytes caps one staged read-only file named directly by a
+// profile. Profile read-only files are config files; a larger file is a
+// state database the caller probably meant as writable, and copying it
+// into a seed would import the host's whole agent history (and every
+// credential in it) into the sandbox.
 const maxStagedFileBytes = 16 << 20
 
-// stageHomeFiles copies each read-only profile file that lives under the
-// host home into a private staging directory and returns the home-relative
-// paths (slash-separated) plus the staging directory. Build wraps the agent
-// in a bootstrap shell that copies the staged files into the sandbox HOME
-// before exec'ing the agent, because agentbox owns that HOME and Antakarsa
-// cannot write into it from the host. The directory is mode 0700 (MkdirTemp's
-// default) and each file 0600; the caller removes the directory when the run
-// ends. A missing, non-regular or oversized source is an error naming the
-// path, never a silent skip.
-func stageHomeFiles(profile agent.Profile, spec SandboxSpec) ([]string, string, error) {
-	var rels []string
-	var dir string
-	fail := func(err error) ([]string, string, error) {
+// maxStagedTreeFileBytes caps one file inside a staged read-only directory
+// tree, and maxStagedTotalBytes caps everything staged for one launch.
+// Directory trees are caches (downloaded plugin packages and their native
+// binaries), whose member files legitimately exceed the config-file cap;
+// the total cap is the resource bound that keeps a cache tree from filling
+// the staging filesystem. Both are variables so tests can shrink them
+// instead of staging hundreds of megabytes.
+var (
+	maxStagedTreeFileBytes int64 = 64 << 20
+	maxStagedTotalBytes    int64 = 512 << 20
+)
+
+// stageHomeFiles copies each read-only profile path that lives under the
+// host home into a private staging directory and returns the staged files'
+// and directory trees' home-relative paths (slash-separated) plus the
+// staging directory. A path
+// may name a regular file (capped by maxStagedFileBytes) or a directory
+// tree (capped per file and in total; symlinks inside a tree are not
+// followed or reproduced, and empty directories are not recreated). Build
+// wraps the agent in a bootstrap shell that copies the staged files into
+// the sandbox HOME before exec'ing the agent, because agentbox owns that
+// HOME and Antakarsa cannot write into it from the host. The directory is
+// mode 0700 (MkdirTemp's default) and each file 0600; the caller removes
+// the directory when the run ends. A missing, unstageable or oversized
+// source is an error naming the path, never a silent skip — with one
+// stated exception: symlinks inside a staged tree are skipped, because
+// following one could import files from outside the tree the profile
+// named.
+func stageHomeFiles(profile agent.Profile, spec SandboxSpec) (files []string, dirs []string, dir string, err error) {
+	seen := map[string]bool{}
+	var total int64
+	fail := func(err error) ([]string, []string, string, error) {
 		if dir != "" {
 			os.RemoveAll(dir)
 		}
-		return nil, "", err
+		return nil, nil, "", err
+	}
+	copyIntoStaging := func(source, slash string) error {
+		if dir == "" {
+			var err error
+			dir, err = os.MkdirTemp(seedStagingParent(spec), "antakarsa-agentbox-seed-")
+			if err != nil {
+				return fmt.Errorf("create seed directory: %w", err)
+			}
+		}
+		dest := filepath.Join(dir, filepath.FromSlash(slash))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		src, err := os.Open(source)
+		if err != nil {
+			return err
+		}
+		dst, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			src.Close()
+			return err
+		}
+		_, copyErr := io.Copy(dst, src)
+		closeErr := dst.Close()
+		src.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	quotable := func(slash string) bool {
+		return !strings.ContainsAny(slash, "'\"`$\\\n\r")
 	}
 	for _, p := range profile.ReadOnlyPaths {
 		rel, ok := homeRelative(spec.Home, p)
@@ -226,7 +281,10 @@ func stageHomeFiles(profile agent.Profile, spec SandboxSpec) ([]string, string, 
 			continue
 		}
 		slash := filepath.ToSlash(rel)
-		if strings.ContainsAny(slash, "'\"`$\\\n\r") {
+		if slash == "." {
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: the host home itself cannot be seeded into the sandbox HOME", p))
+		}
+		if !quotable(slash) {
 			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: its home-relative name %q cannot be quoted safely", p, slash))
 		}
 		source := resolvePath(p)
@@ -234,32 +292,81 @@ func stageHomeFiles(profile agent.Profile, spec SandboxSpec) ([]string, string, 
 		if err != nil {
 			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err))
 		}
-		if !info.Mode().IsRegular() {
-			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: not a regular file", p))
-		}
-		if info.Size() > maxStagedFileBytes {
-			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %d bytes exceeds the %d byte staging cap", p, info.Size(), maxStagedFileBytes))
-		}
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err))
-		}
-		if dir == "" {
-			dir, err = os.MkdirTemp(seedStagingParent(spec), "antakarsa-agentbox-seed-")
+		switch {
+		case info.IsDir():
+			stagedAny := false
+			err = filepath.WalkDir(source, func(wp string, entry fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, walkErr)
+				}
+				if wp == source || entry.IsDir() {
+					return nil
+				}
+				if entry.Type()&fs.ModeSymlink != 0 {
+					return nil
+				}
+				if !entry.Type().IsRegular() {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %q is not a regular file", p, wp)
+				}
+				memberRel, err := filepath.Rel(source, wp)
+				if err != nil {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err)
+				}
+				memberSlash := slash + "/" + filepath.ToSlash(memberRel)
+				if !quotable(memberSlash) {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: its home-relative name %q cannot be quoted safely", p, memberSlash)
+				}
+				if seen[memberSlash] {
+					return nil
+				}
+				memberInfo, err := entry.Info()
+				if err != nil {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %w", p, err)
+				}
+				if memberInfo.Size() > maxStagedTreeFileBytes {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %q (%d bytes) exceeds the %d byte staging cap", p, wp, memberInfo.Size(), maxStagedTreeFileBytes)
+				}
+				total += memberInfo.Size()
+				if total > maxStagedTotalBytes {
+					return fmt.Errorf("runner: agentbox: cannot stage read-only path %q: staged files exceed the %d byte total staging cap", p, maxStagedTotalBytes)
+				}
+				if err := copyIntoStaging(wp, memberSlash); err != nil {
+					return fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err)
+				}
+				seen[memberSlash] = true
+				stagedAny = true
+				return nil
+			})
 			if err != nil {
-				return fail(fmt.Errorf("runner: agentbox: create seed directory: %w", err))
+				return fail(err)
 			}
+			// The bootstrap copies the whole staged tree with one cp -R,
+			// so a tree only joins the script when at least one file was
+			// staged into it; an empty tree seeds nothing.
+			if stagedAny {
+				dirs = append(dirs, slash)
+			}
+		case info.Mode().IsRegular():
+			if seen[slash] {
+				continue
+			}
+			if info.Size() > maxStagedFileBytes {
+				return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: %d bytes exceeds the %d byte staging cap", p, info.Size(), maxStagedFileBytes))
+			}
+			total += info.Size()
+			if total > maxStagedTotalBytes {
+				return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: staged files exceed the %d byte total staging cap", p, maxStagedTotalBytes))
+			}
+			if err := copyIntoStaging(source, slash); err != nil {
+				return fail(fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err))
+			}
+			seen[slash] = true
+			files = append(files, slash)
+		default:
+			return fail(fmt.Errorf("runner: agentbox: cannot stage read-only path %q: not a regular file or directory", p))
 		}
-		dest := filepath.Join(dir, filepath.FromSlash(slash))
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			return fail(fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err))
-		}
-		if err := os.WriteFile(dest, data, 0o600); err != nil {
-			return fail(fmt.Errorf("runner: agentbox: stage read-only path %q: %w", p, err))
-		}
-		rels = append(rels, slash)
 	}
-	return rels, dir, nil
+	return files, dirs, dir, nil
 }
 
 // seedStagingParent chooses where the staging directory is created. The
@@ -286,16 +393,25 @@ func seedStagingParent(spec SandboxSpec) string {
 // sandbox: copy each staged file from $1 (the staging directory, passed as
 // the first argument after the script name) into the matching home-relative
 // location under the sandbox HOME, then replace the shell with the agent.
+// Staged directory trees are copied with one cp -R each rather than a line
+// per member file: a plugin cache holds tens of thousands of files, and a
+// per-file script would exceed the OS limit on a single argument.
 // `shift` drops $1 (the staging directory; $0 is the placeholder script
 // name and is not shifted) so "$@" is exactly the agent argv.
-func seedScript(rels []string) string {
+func seedScript(files, dirs []string) string {
 	var b strings.Builder
 	b.WriteString("set -eu; ")
-	for _, rel := range rels {
+	for _, rel := range files {
 		if dir := path.Dir(rel); dir != "." {
 			fmt.Fprintf(&b, "mkdir -p \"$HOME/%s\"; ", dir)
 		}
 		fmt.Fprintf(&b, "cp \"$1/%s\" \"$HOME/%s\"; ", rel, rel)
+	}
+	for _, rel := range dirs {
+		if dir := path.Dir(rel); dir != "." {
+			fmt.Fprintf(&b, "mkdir -p \"$HOME/%s\"; ", dir)
+		}
+		fmt.Fprintf(&b, "cp -R \"$1/%s\" \"$HOME/%s\"; ", rel, rel)
 	}
 	b.WriteString("shift; exec \"$@\"")
 	return b.String()
@@ -452,7 +568,7 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 // docs/agentbox-contract.md: the argv layout, the event translation and the
 // violation shape. It is not the Antakarsa tool contract, and it does not
 // appear in any --json output yet. Bump it here and in that document together.
-const AgentboxContractVersion = 3
+const AgentboxContractVersion = 4
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and

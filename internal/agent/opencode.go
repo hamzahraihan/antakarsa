@@ -124,8 +124,17 @@ func (o *opencodeAdapter) SandboxProfile() Profile {
 	if home == "" {
 		return Profile{}
 	}
+	readOnly := []string{filepath.Join(home, ".config", "opencode", "opencode.json")}
+	// Downloaded plugin packages are resolved from the npm cache. Seeding
+	// that directory into the sandbox HOME lets plugins load under the
+	// sandbox without network access to the npm registry. The check here,
+	// rather than a refusal at launch, because a host that has never run
+	// opencode has no cache yet and must not be refused for it.
+	if info, err := os.Stat(filepath.Join(home, ".cache", "opencode", "npm")); err == nil && info.IsDir() {
+		readOnly = append(readOnly, filepath.Join(home, ".cache", "opencode", "npm"))
+	}
 	return Profile{
-		ReadOnlyPaths: []string{filepath.Join(home, ".config", "opencode", "opencode.json")},
+		ReadOnlyPaths: readOnly,
 		WritablePaths: []string{
 			filepath.Join(home, ".config", "opencode"),
 			filepath.Join(home, ".local", "share", "opencode"),
@@ -135,7 +144,8 @@ func (o *opencodeAdapter) SandboxProfile() Profile {
 		// opencode.ai serves the model catalog and the built-in providers'
 		// models; a run that names its model needs little else. Custom
 		// providers configured by the user keep their own hosts, which a
-		// shipped profile cannot know — those belong in a data-file profile.
+		// shipped profile cannot know: add them for a sandboxed launch with
+		// ANTAKARSA_AGENTBOX_EXTRA_HOSTS, or put them in a data-file profile.
 		NetworkHosts: []string{"opencode.ai"},
 	}
 }

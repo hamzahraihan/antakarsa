@@ -58,12 +58,19 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   (env names outside `PATH`/`HOME`/`LANG`/`TERM`, writable paths outside both
   the worktree and the host home, read-only paths inside the worktree), and
   confines the command directory to the task worktree. Read-only profile
-  *files* under the host home are staged host-side (private temp directory,
-  mode 0600, ≤ 16 MiB each) and copied into the sandbox `HOME` by a bootstrap
-  wrapper before the agent starts; writable home-relative paths land in that
-  same sandbox `HOME` and are discarded when the run ends. A home read-only
-  file that is missing, not a regular file, or over the cap refuses the launch
-  rather than being skipped. It invokes agentbox's published CLI:
+  paths under the host home are staged host-side (private temp directory,
+  mode 0600) and copied into the sandbox `HOME` by a bootstrap wrapper
+  before the agent starts: a named file is capped at ≤ 16 MiB, a directory
+  tree (such as a plugin cache) at ≤ 64 MiB per file and ≤ 512 MiB staged in
+  total, with symlinks inside a tree not followed or reproduced. Writable
+  home-relative paths land in that same sandbox `HOME` and are discarded
+  when the run ends. A home read-only path that is missing, not a regular
+  file or directory, or over its cap refuses the launch rather than being
+  skipped. `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (comma-separated plain
+  hostnames) widens a sandboxed profile's network allowlist for
+  destinations a shipped profile cannot know, such as custom provider
+  endpoints in the user's own agent configuration; an invalid value
+  refuses the launch. It invokes agentbox's published CLI:
   `agentbox run --project <worktree> --json --net <off|proxy>
   [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout] --
   <agent> ...`. Antakarsa's half is frozen in
@@ -115,10 +122,15 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   `HOME` (writable state) and seeds their read-only config files, so the
   built-in `opencode` profile is no longer refused before launch
   ([earlier attempt](evidence/2026-12-08-agentbox-real-agent-refused.md));
-  `claude` still is, because its profile keeps env-passed API keys agentbox
-  cannot pass. A custom provider's hostname is still not in any shipped
-  profile's network allowlist: driving such a provider needs a data-file
-  agent with its own `network_hosts`.
+  contract v4 additionally seeds a read-only directory tree where a profile
+  names one — the shipped `opencode` profile seeds its npm plugin cache
+  when one exists on the host — and `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` can
+  widen the egress allowlist for a custom provider's hostname without a
+  data-file agent. `claude` still is refused, because its profile keeps
+  env-passed API keys agentbox cannot pass (its credential proxy rewrites
+  only plain-HTTP requests, not the TLS traffic Claude Code makes). See
+  [the contract v4 evidence](evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md)
+  for the directory-seeding and extra-hosts run and its stated limits.
 - **Hosts.** No host binding is verified, so a host session is not moved into
   the worktree and no host write guard is installed. See
   [host-matrix.md](host-matrix.md); until a binding is proven, use `launch`.
