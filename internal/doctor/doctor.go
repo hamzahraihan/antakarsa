@@ -31,10 +31,16 @@ type AgentInfo struct {
 
 // AgentboxInfo reports the sandbox binary doctor found, if any. The version is
 // whatever the binary prints for --version; doctor does not interpret it.
+// ContractVersion is Antakarsa's frozen agentbox contract version, the one
+// the runner will drive the binary with: the binary exposes no contract
+// version of its own, so flags_ok is the compatibility evidence and this
+// field merely names the expectation. It is reported even when no binary
+// was found.
 type AgentboxInfo struct {
-	Found   bool   `json:"found"`
-	Path    string `json:"path,omitempty"`
-	Version string `json:"version,omitempty"`
+	Found           bool   `json:"found"`
+	Path            string `json:"path,omitempty"`
+	Version         string `json:"version,omitempty"`
+	ContractVersion int    `json:"contract_version"`
 	// FlagsOK is true when the binary's `run --help` advertises every flag the
 	// frozen argv layout uses. A missing binary leaves it false.
 	FlagsOK bool `json:"flags_ok"`
@@ -186,7 +192,7 @@ func probeAgentbox(ctx context.Context, prober SandboxProber, flags FlagProber) 
 	binary := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_BIN"))
 	if prober != nil {
 		path, version, found := prober(ctx, binary)
-		info := AgentboxInfo{Found: found, Path: path, Version: version}
+		info := AgentboxInfo{Found: found, Path: path, Version: version, ContractVersion: runner.AgentboxContractVersion}
 		if found {
 			target := path
 			if target == "" {
@@ -196,7 +202,7 @@ func probeAgentbox(ctx context.Context, prober SandboxProber, flags FlagProber) 
 		}
 		return info
 	}
-	info := AgentboxInfo{}
+	info := AgentboxInfo{ContractVersion: runner.AgentboxContractVersion}
 	if binary == "" {
 		path, err := exec.LookPath("agentbox")
 		if err != nil {
@@ -274,6 +280,7 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "supported=%t\n", r.Supported)
 	fmt.Fprintf(&b, "cross_boundary=%t\n", r.CrossBoundary)
 	fmt.Fprintf(&b, "agentbox_found=%t\n", r.Agentbox.Found)
+	fmt.Fprintf(&b, "agentbox_contract_version=%d\n", r.Agentbox.ContractVersion)
 	if r.Agentbox.Path != "" {
 		fmt.Fprintf(&b, "agentbox_path=%s\n", r.Agentbox.Path)
 	}

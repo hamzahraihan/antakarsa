@@ -3,12 +3,14 @@ package doctor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/runner"
 )
 
 func fakeProber(ctx context.Context, name string) (string, bool) {
@@ -23,7 +25,7 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if report.BinaryVersion == "" || report.ContractVersion == "" || report.GoVersion == "" {
 		t.Fatalf("versions missing: %+v", report)
 	}
-	if report.ContractVersion != "1.10.0" {
+	if report.ContractVersion != contract.ContractVersion {
 		t.Fatalf("contract version: %s", report.ContractVersion)
 	}
 	if report.Platform == "" {
@@ -154,7 +156,7 @@ func TestBinaryLookupHonoursOverride(t *testing.T) {
 func TestTextContainsEveryField(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	text := report.Text()
-	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agentbox_found=", "agent=claude", "plugins_none="} {
+	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agentbox_found=", "agentbox_contract_version=", "agent=claude", "plugins_none="} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %s: %s", field, text)
 		}
@@ -182,8 +184,11 @@ func TestCollectReportsAgentbox(t *testing.T) {
 	if !report.Agentbox.FlagsOK || len(report.Agentbox.MissingFlags) != 0 {
 		t.Fatalf("agentbox flags = %+v, want all required flags advertised", report.Agentbox)
 	}
+	if report.Agentbox.ContractVersion != runner.AgentboxContractVersion {
+		t.Fatalf("agentbox contract version = %d, want the runner's %d", report.Agentbox.ContractVersion, runner.AgentboxContractVersion)
+	}
 	text := report.Text()
-	for _, field := range []string{"agentbox_found=true", "agentbox_path=/opt/agentbox", `agentbox_version="0.4.2"`, "agentbox_flags_ok=true"} {
+	for _, field := range []string{"agentbox_found=true", "agentbox_path=/opt/agentbox", `agentbox_version="0.4.2"`, "agentbox_flags_ok=true", fmt.Sprintf("agentbox_contract_version=%d", runner.AgentboxContractVersion)} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %q: %s", field, text)
 		}
@@ -230,6 +235,9 @@ func TestCollectReportsAMissingAgentbox(t *testing.T) {
 		func(context.Context, string) (string, string, bool) { return "", "", false }, nil)
 	if report.Agentbox.Found || report.Agentbox.Path != "" || report.Agentbox.Version != "" {
 		t.Fatalf("agentbox = %+v, want not found", report.Agentbox)
+	}
+	if report.Agentbox.ContractVersion != runner.AgentboxContractVersion {
+		t.Fatalf("agentbox contract version = %d, want %d even when not found", report.Agentbox.ContractVersion, runner.AgentboxContractVersion)
 	}
 	if text := report.Text(); !strings.Contains(text, "agentbox_found=false") {
 		t.Fatalf("text missing the agentbox line: %s", text)

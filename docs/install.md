@@ -28,8 +28,8 @@ directly. Add `--out <dir>` to write somewhere other than `dist/`.
 ## Verify an artifact set
 
 ```console
-$ node scripts/release.mjs --version 1.10.0 --verify dist/1.10.0
-checksums verified in dist/1.10.0
+$ node scripts/release.mjs --version 1.11.0 --verify dist/1.11.0
+checksums verified in dist/1.11.0
 ```
 
 Verification re-hashes every listed file and reports:
@@ -46,7 +46,7 @@ Any problem exits non-zero.
 ## Install
 
 ```console
-$ node scripts/install.mjs --from dist/1.10.0 --to ~/.local/antakarsa
+$ node scripts/install.mjs --from dist/1.11.0 --to ~/.local/antakarsa
 installed ~/.local/antakarsa/bin/linux-amd64/antakarsa
 ```
 
@@ -79,8 +79,11 @@ directory by itself.
 as `binary` and `binary_source` (`override`, `bundled`, `path` or `fallback`),
 alongside the binary and contract versions, git version, detected agents and
 the `agentbox` sandbox binary (`agentbox` object: `found`, `path`, `version`,
-`flags_ok`, `missing_flags`, `flags_error`). The version is whatever the binary
-prints for `--version`, unparsed. `flags_ok` says whether `run --help`
+`contract_version`, `flags_ok`, `missing_flags`, `flags_error`). The version is
+whatever the binary prints for `--version`, unparsed; `contract_version` is
+Antakarsa's frozen agentbox contract version it will drive the binary with (the
+binary exposes none of its own, so it is reported even when no binary was
+found). `flags_ok` says whether `run --help`
 advertises every flag the frozen argv layout uses, so an upstream rename is
 visible before a task is created; a missing binary is reported, not treated as
 an error, because the sandbox is opt-in.

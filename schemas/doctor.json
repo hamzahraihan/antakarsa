@@ -59,11 +59,15 @@
           "type": "object",
           "additionalProperties": false,
           "description": "The sandbox binary named by ANTAKARSA_AGENTBOX_BIN or found on PATH. Only a sandboxed launch uses it, so a missing binary is not an error.",
-          "required": ["found", "flags_ok"],
+          "required": ["found", "flags_ok", "contract_version"],
           "properties": {
             "found": { "type": "boolean" },
             "path": { "type": "string" },
             "version": { "type": "string", "description": "The first line printed by --version, unparsed." },
+            "contract_version": {
+              "type": "integer",
+              "description": "Antakarsa's frozen agentbox contract version, the one the runner will drive the binary with. The binary exposes no contract version of its own, so flags_ok is the compatibility evidence; this field names the expectation and is reported even when no binary was found."
+            },
             "flags_ok": {
               "type": "boolean",
               "description": "True when `run --help` advertises every flag the frozen argv layout uses. A missing binary, or one that cannot answer --help, leaves it false."

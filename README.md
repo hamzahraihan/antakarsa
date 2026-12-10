@@ -32,16 +32,17 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.10.0
-node scripts/release.mjs --version 1.10.0 --verify dist/1.10.0
-node scripts/install.mjs --from dist/1.10.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.11.0
+node scripts/release.mjs --version 1.11.0 --verify dist/1.11.0
+node scripts/install.mjs --from dist/1.11.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without
 leaving a partial package, and places a launcher next to the bundled platform
 binary. The binary is chosen from `ANTAKARSA_BIN`, then the bundled platform
 package, then `PATH`; `antakarsa doctor` reports which path won and why, whether
-an `agentbox` sandbox binary is available, and whether its `run --help` still
+an `agentbox` sandbox binary is available, which frozen agentbox contract
+version Antakarsa will drive it with, and whether its `run --help` still
 advertises the flags Antakarsa passes. See
 [docs/install.md](docs/install.md) for the layout and the version rules, and
 [docs/security.md](docs/security.md) for what the current runner does and does

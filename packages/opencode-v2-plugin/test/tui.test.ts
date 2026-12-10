@@ -55,7 +55,7 @@ function tuiContext(
 test("a finished task becomes a toast with its status", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
@@ -81,7 +81,7 @@ test("a finished task becomes a toast with its status", () => {
 test("the event stream starts at the end so history is not replayed", () => {
   let streamOptions: StreamOptions | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream(options) {
       streamOptions = options;
@@ -95,7 +95,7 @@ test("the event stream starts at the end so history is not replayed", () => {
 test("the sidebar shows the latest indicator and nothing before one", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
@@ -126,7 +126,7 @@ test("the sidebar shows the latest indicator and nothing before one", () => {
 test("task output is not a status change", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
@@ -144,7 +144,7 @@ test("task output is not a status change", () => {
 test("cleanup releases the sidebar claim and stops the stream it started", () => {
   let stops = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream() {
       return { stop: () => (stops += 1), done: Promise.resolve() };
@@ -162,7 +162,7 @@ test("cleanup releases the sidebar claim and stops the stream it started", () =>
 test("a v1 host is refused before a stream starts", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream() {
       starts += 1;
@@ -196,7 +196,7 @@ test("a contract mismatch is refused before a stream starts", () => {
 test("followEvents false starts no stream, and an unknown option is refused", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.10.0",
+    probeContractVersion: () => "1.11.0",
     createTextElement,
     startStream() {
       starts += 1;

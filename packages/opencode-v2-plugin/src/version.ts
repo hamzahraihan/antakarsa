@@ -3,7 +3,7 @@
 // A mismatch fails at startup with a message that names what was detected,
 // because a silent mismatch would register tools the host cannot call.
 
-export const SUPPORTED_CONTRACT_VERSIONS = ["1.10.0"] as const;
+export const SUPPORTED_CONTRACT_VERSIONS = ["1.11.0"] as const;
 
 export function checkContractVersion(detected: string): void {
   if ((SUPPORTED_CONTRACT_VERSIONS as readonly string[]).includes(detected)) {

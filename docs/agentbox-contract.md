@@ -98,7 +98,11 @@ agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
 - **`agentbox run --help`** must advertise every flag in `requiredFlags`.
   `antakarsa doctor` reads the help text and treats a missing flag as a
   configuration error visible before any task runs.
-- **`agentbox --version`** prints one line; `doctor` reports it verbatim.
+- **`agentbox --version`** prints one line; `doctor` reports it verbatim. The
+  binary exposes no contract version of its own, so `doctor` also reports
+  Antakarsa's expected contract version (`agentbox.contract_version`, always
+  present); `flags_ok` — not a version comparison — is the compatibility
+  evidence.
 
 ### Environment
 
@@ -246,7 +250,8 @@ conformance scenarios that need a real binary are:
 2. `common_git_dir` is readable but a commit fails;
 3. egress is limited to the listed hosts under `--net proxy`;
 4. an unsupported env name or profile field is refused with no child;
-5. `doctor` reports the binary, its version and `flags_ok`.
+5. `doctor` reports the binary, its version, Antakarsa's expected contract
+   version and `flags_ok`.
 
 ## Change control
 
@@ -263,6 +268,7 @@ Open questions: whether agentbox should expose an environment allowlist or
 credential-proxy config generation, which would let env-keyed credentials
 (Claude Code's `ANTHROPIC_API_KEY`) map instead of refusing; whether the
 sandbox `HOME` should persist across runs, which would let agent state
-survive instead of being discarded; whether agentbox should expose extra
-read-only and writable paths outside the home; and whether `doctor` should
-report the binary's contract version.
+survive instead of being discarded; and whether agentbox should expose extra
+read-only and writable paths outside the home. (Resolved: `doctor` reports
+Antakarsa's expected contract version; the binary exposes none of its own, so
+`flags_ok` remains the compatibility signal — see the `--version` bullet.)

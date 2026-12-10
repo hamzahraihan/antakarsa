@@ -40,7 +40,7 @@ test("setup registers a local MCP server and reloads", async () => {
     binary: "/opt/antakarsa",
     followEvents: false,
   });
-  await createPlugin({ probeContractVersion: () => "1.10.0" }).setup(context);
+  await createPlugin({ probeContractVersion: () => "1.11.0" }).setup(context);
 
   assert.equal(sets.length, 1);
   assert.equal(sets[0]?.name, "antakarsa");
@@ -61,7 +61,7 @@ test("setup refuses a contract mismatch before registering anything", async () =
 test("setup refuses an OpenCode v1 host", async () => {
   const { context, sets } = fakeContext("1.4.0", { binary: "/opt/antakarsa", followEvents: false });
   await assert.rejects(
-    createPlugin({ probeContractVersion: () => "1.10.0" }).setup(context),
+    createPlugin({ probeContractVersion: () => "1.11.0" }).setup(context),
     /v2 is required/,
   );
   assert.equal(sets.length, 0);
@@ -69,7 +69,7 @@ test("setup refuses an OpenCode v1 host", async () => {
 
 test("the cleanup disposes the registration and reloads", async () => {
   const { context, reloads } = fakeContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false });
-  const cleanup = await createPlugin({ probeContractVersion: () => "1.10.0" }).setup(context);
+  const cleanup = await createPlugin({ probeContractVersion: () => "1.11.0" }).setup(context);
   assert.equal(typeof cleanup, "function");
   await cleanup?.();
   assert.equal(reloads(), 2);

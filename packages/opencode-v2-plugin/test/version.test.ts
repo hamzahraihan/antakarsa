@@ -9,7 +9,7 @@ test("checkContractVersion accepts the shipped contract", () => {
 });
 
 test("checkContractVersion names both versions on a mismatch", () => {
-  assert.throws(() => checkContractVersion("1.9.0"), /1\.10\.0/);
+  assert.throws(() => checkContractVersion("1.9.0"), /1\.11\.0/);
   assert.throws(() => checkContractVersion("1.9.0"), /"1\.9\.0"/);
   assert.throws(() => checkContractVersion(""), /contract mismatch/);
 });
