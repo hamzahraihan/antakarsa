@@ -28,7 +28,7 @@ including completion rules and how to add an agent with a data file, are in
 | Host | `attach` | `launch` | Notes |
 |---|---|---|---|
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
-| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains unverified: the v2 plugin API does expose `session.move` and a live session was moved into a directory by a plugin (2026-12-08), but no write guard covering subagents has been demonstrated. |
+| OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains unverified: the v2 plugin API does expose `session.move` and a live session was moved into a directory by a plugin (2026-12-08). Round 3 (2026-12-10) found a guard shape that does cover subagents for structured file tools — wrapping native tool `execute` through `ctx.tool.transform` — but the shell tool defeats it (see round 3 below), so no complete write guard has been demonstrated. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
 | native omo | unverified | unverified | Needs a Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
@@ -49,7 +49,7 @@ which keeps only the host-binding principles.)
 | Host | `attach` candidate | `launch` | Open questions |
 |---|---|---|---|
 | Claude Code | Native `EnterWorktree` tool moves cwd, write access and project config; possibly limited to worktrees under `.claude/worktrees/`. Worktree-creation hooks may let Antakarsa create the tree. | `claude -p` (headless) | Can it enter a worktree Antakarsa created? Do subagents inherit it? |
-| OpenCode v2 | `ctx.session.move` moves a live session into a worktree (verified from a plugin tool). Write guards from config `permissions`, `session.update` rules and agent transforms confine the main session but not subagents, so `attach` stays unverified. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can any guard cover subagents? Does the TUI plugin load under headless `run`? Phase 0 observed: `launch` works in a linked worktree, a slow MCP server is not dropped, subagents inherit the working directory but not our MCP tools; attach probes are recorded below. |
+| OpenCode v2 | `ctx.session.move` moves a live session into a worktree (verified from a plugin tool). Write guards from config `permissions`, `session.update` rules and agent transforms confine the main session but not subagents; a round-3 `ctx.tool.transform` guard that wraps tool `execute` does intercept subagent file-tool calls, but not the shell tool, so `attach` stays unverified. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can any in-process guard also cover the shell tool? Does the TUI plugin load under headless `run`? Phase 0 observed: `launch` works in a linked worktree, a slow MCP server is not dropped, subagents inherit the working directory but not our MCP tools; attach probes are recorded below. |
 | Codex | Interactive `/cd` exists as a user command in recent versions, so the agent cannot call it. Default to `launch`. | `codex exec` with `--cd` | Does workspace-write keep `.git` read-only inside a linked worktree, and what does that do to Antakarsa's own commit step? |
 | omo (native) | None known. Default to `launch`. | `omo -p --mode json`, prompt on stdin (reported by third-party tooling, unverified) | Does it wait for its background agents and todos before exiting? Does it load our MCP server from `.omo/mcp.json` or `~/.omo/agent/mcp.json`, and can its subagents call it? Does `ulw` in the user's message to a host session also trigger ultrawork in the host? |
 | oh-my-pi (omp) | `/move` and `/wt` slash commands exist; unknown whether the agent can invoke them. Default to `launch`. | `omp -p` | Does omp load our MCP server natively, or only through `pi-plugin`? |
@@ -203,6 +203,52 @@ Consequence: `attach` is technically reachable for OpenCode v2 through
 `session.move` (from a hook or a tool), but no write guard that also covers
 subagents has been demonstrated, so `attach` stays unverified and `launch`
 stays the default.
+
+### opencode attach probe round 3: tool-transform guard (2026-12-10)
+
+Rounds 1–2 only tried permission rulesets, which never reached subagent
+sessions. Round 3 tried a different mechanism: a v2 server plugin
+(`{ id, setup }` — the host loader rejects the legacy function export) that
+uses `ctx.tool.transform`'s draft `update` to wrap the native tools'
+`execute` functions (`write`, `edit`, `patch`, `shell`) and block calls whose
+resolved target path falls outside an allowed worktree directory inside the
+scratch repo. Runs were headless `opencode run --standalone` in a throwaway
+repo (`~/ak-attach3`), so each run got a fresh plugin setup. (An allowed
+directory *outside* the project was auto-rejected by the host's
+`external_directory` permission before the guard was even consulted, which
+is why the worktree sat inside the repo for these probes.)
+
+- **Main session confined for file tools.** A write inside the worktree
+  succeeded; a write to the repo root was blocked
+  (`guardprobe: blocked write outside allowed dir`), and the file was
+  absent. An `edit` to the repo `README.md` was likewise blocked, leaving
+  the file unchanged.
+- **Subagent confined for file tools — new.** The main agent delegated to a
+  `fixer` subagent (session `ses_da1b51192ffe9iTFcRlWmuqZp4`): its write
+  inside the worktree succeeded and its write to the repo root was blocked
+  with no file created. This is the first guard shape observed intercepting
+  a subagent's tool calls, because the wrap is on the tool implementation
+  itself rather than on a per-session ruleset.
+- **`patch` wrapped but never invoked — unproven.** `patch` was wrapped at
+  registration, but the agent's tool-catalog search returned no patch tool,
+  so it never called one; no patch call was blocked or allowed. Patch
+  coverage is therefore not evidence either way.
+- **Shell defeats the guard.** With the shell tool only logged, a shell
+  redirect created a file in the repo root. With string matching enabled,
+  an absolute-path redirect was blocked once — and the agent immediately
+  retried with a relative path and an explicit `workdir`, which succeeded.
+  Command-string inspection is not confinement: relative paths, `cd`,
+  variables and interpreters all bypass it, and the agent adapts.
+
+Consequence: a `tool.transform` execute-wrap can confine the structured file
+tools (`write`, `edit` proven; `patch` untested) for the main session *and*
+its subagents — strictly stronger than the permission shapes of rounds 1–2.
+But `attach` also requires that subagents cannot write to the main tree by
+any means, and the shell tool is such a means. So `attach` remains
+**unverified** and `launch` remains the default for OpenCode v2. Untried
+surfaces (`ctx.tool.hook`, `ctx.session.hook`, `ctx.permission.hook`,
+`ctx.shell.hook`) are still in-process inspection, not OS-level confinement;
+none would change the shell verdict.
 
 ### Issue #8 demo, opencode-only (2026-12-09)
 
