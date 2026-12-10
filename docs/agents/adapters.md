@@ -341,8 +341,13 @@ The package also ships a TUI part (`src/tui.ts`, the `./tui` export). It
 follows the same task event stream, shows a task's terminal state as an
 OpenCode toast (`info` for a clean finish, `warning` for anything else), and
 keeps the latest indicator in a `sidebar.content` entry. The sidebar render
-returns a plain string and reads the host's own reactive `storage.memory`
-store, so it needs no JSX and no OpenTUI or solid peer dependency.
+reads the host's own reactive `storage.memory` store and returns a `<text>`
+element built with `@opentui/solid` (`createElement` + `insert`) — the
+package's only runtime dependency. A plain-string render was tried first and a
+real TUI rejected it (`crashed in slot sidebar.content: rendered bare text;
+wrap it in <text>`, 2026-12-10); probes against the real host confirmed only a
+real element renders, whether created directly or through the `@opentui/solid`
+JSX runtime.
 
 That part has been loaded by a real TUI, and a toast has been rendered. A
 hidden `opencode --standalone --print-logs --log-level debug` in a throwaway
@@ -352,8 +357,11 @@ and contract checks passed, the binary was found and the stream started. A task
 created while that TUI ran produced a captured screen frame containing the
 `Antakarsa` toast with `t_cff9fc completed (clean_exit)`, so the whole chain
 event → `indicatorFor` → `ui.toast.show` → rendered toast is observed, not just
-unit-tested. The sidebar claim is registered and unit-tested but has not been
-observed rendering: the host's home screen has no session sidebar, and a probe
-run where the TUI gave the plugin no location never started the stream at all.
-Whether a toast or a sidebar entry is the right surface is still undecided, and
-`attach` remains untested.
+unit-tested. The sidebar entry has since been observed rendering in a session
+view of a real TUI: after the bare-string crash above was fixed, a fake-agent
+task (`t_bc27058296836685a935ee42`) completed and the sidebar showed
+`Antakarsa: t_bc2705 completed (clean_exit)` (wrapped across two rows, no
+`crashed in slot` text), having been empty before the event — so the claim is
+reactive as well as rendered. Both surfaces are now observed; whether a toast
+or a sidebar entry is the right surface is still undecided, and `attach`
+remains untested.

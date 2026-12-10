@@ -3,13 +3,17 @@
 // It renders task status the same way the server part reports it: it follows
 // `antakarsa events --json --follow`, turns each lifecycle record into a
 // toast, and keeps the latest one in a sidebar entry. It decides nothing about
-// the tasks themselves and renders no JSX, so the package keeps no runtime
-// dependency and needs no OpenTUI peers: a slot render may return a string,
-// and the host's own storage store makes that string reactive.
+// the tasks themselves. The sidebar entry is a <text> element built with
+// `@opentui/solid` — the one runtime dependency the host plugin API requires,
+// because the host rejects a slot render that returns bare text (observed in
+// a real TUI on 2026-12-10: "crashed in slot sidebar.content: rendered bare
+// text; wrap it in <text>"). The host's own storage store makes the entry
+// reactive.
 //
 // The TUI is a separate process from the server, so this part spawns its own
 // stream instead of borrowing the server part's.
 
+import { createElement, insert } from "@opentui/solid";
 import { indicatorFor, startEventStream, type EventStream, type Indicator } from "./events.ts";
 import {
   locateBinary,
@@ -27,10 +31,14 @@ export interface ToastOptions {
   readonly duration?: number;
 }
 
-/** The subset of the v2 slot API this part uses. */
+/**
+ * The subset of the v2 slot API this part uses. The render must return null
+ * or a host element (see `createTextElement`): a bare string crashes the
+ * slot in the real host.
+ */
 export interface SlotClaim {
   readonly append: "sidebar.content";
-  readonly render: (input: { readonly sessionID: string }) => string | null;
+  readonly render: (input: { readonly sessionID: string }) => unknown;
 }
 
 /**
@@ -72,6 +80,8 @@ export interface TuiPlugin {
 export interface TuiDependencies {
   /** Reads the binary's reported contract version. */
   probeContractVersion(binary: string): string;
+  /** Builds the <text> element the sidebar slot render returns. */
+  createTextElement(content: string): unknown;
   /** Starts the task event stream. */
   startStream(options: {
     readonly binary: string;
@@ -111,7 +121,8 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       });
       const release = context.ui.slot({
         append: "sidebar.content",
-        render: () => (state.text === "" ? null : `Antakarsa: ${state.text}`),
+        render: () =>
+          state.text === "" ? null : deps.createTextElement(`Antakarsa: ${state.text}`),
       });
 
       let stream: EventStream | undefined;
@@ -141,4 +152,15 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
   };
 }
 
-export default createTuiPlugin({ probeContractVersion, startStream: startEventStream });
+/** Builds the <text> element the host slot expects, holding `content`. */
+function createTextElement(content: string): unknown {
+  const element: unknown = createElement("text");
+  insert(element, content);
+  return element;
+}
+
+export default createTuiPlugin({
+  probeContractVersion,
+  startStream: startEventStream,
+  createTextElement,
+});

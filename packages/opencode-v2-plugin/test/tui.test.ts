@@ -13,6 +13,11 @@ function lifecycle(taskId: string, message: string): TaskEvent {
   return { id: 1, task_id: taskId, seq: 1, at: "2026-12-07T00:00:00Z", kind: "lifecycle", message };
 }
 
+/** Stands in for the <text> element the real factory builds. */
+function createTextElement(content: string): unknown {
+  return { tag: "text", content };
+}
+
 interface Recorded {
   readonly toasts: ToastOptions[];
   readonly claims: SlotClaim[];
@@ -51,6 +56,7 @@ test("a finished task becomes a toast with its status", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
       return { stop() {}, done: Promise.resolve() };
@@ -76,6 +82,7 @@ test("the event stream starts at the end so history is not replayed", () => {
   let streamOptions: StreamOptions | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream(options) {
       streamOptions = options;
       return { stop() {}, done: Promise.resolve() };
@@ -89,6 +96,7 @@ test("the sidebar shows the latest indicator and nothing before one", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
       return { stop() {}, done: Promise.resolve() };
@@ -103,16 +111,23 @@ test("the sidebar shows the latest indicator and nothing before one", () => {
   assert.equal(claim.render({ sessionID: "ses_1" }), null);
 
   emit?.(lifecycle("t_1234567890", "finished status=completed outcome=clean_exit"));
-  assert.equal(claim.render({ sessionID: "ses_1" }), "Antakarsa: t_123456 completed (clean_exit)");
+  assert.deepEqual(claim.render({ sessionID: "ses_1" }), {
+    tag: "text",
+    content: "Antakarsa: t_123456 completed (clean_exit)",
+  });
 
   emit?.(lifecycle("t_1234567890", "finished status=failed outcome=crashed"));
-  assert.equal(claim.render({ sessionID: "ses_1" }), "Antakarsa: t_123456 failed (crashed)");
+  assert.deepEqual(claim.render({ sessionID: "ses_1" }), {
+    tag: "text",
+    content: "Antakarsa: t_123456 failed (crashed)",
+  });
 });
 
 test("task output is not a status change", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream({ onEvent }) {
       emit = onEvent;
       return { stop() {}, done: Promise.resolve() };
@@ -130,6 +145,7 @@ test("cleanup releases the sidebar claim and stops the stream it started", () =>
   let stops = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream() {
       return { stop: () => (stops += 1), done: Promise.resolve() };
     },
@@ -147,6 +163,7 @@ test("a v1 host is refused before a stream starts", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };
@@ -163,6 +180,7 @@ test("a contract mismatch is refused before a stream starts", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.9.0",
+    createTextElement,
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };
@@ -179,6 +197,7 @@ test("followEvents false starts no stream, and an unknown option is refused", ()
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.10.0",
+    createTextElement,
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };
