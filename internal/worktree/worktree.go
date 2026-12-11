@@ -19,6 +19,11 @@ type Options struct {
 	// HostRoot is a host-specific root requested by a binding. It takes effect
 	// only when RootOverride is empty.
 	HostRoot string
+	// DefaultRoot is the configured fallback root (ANTAKARSA_WORKTREE_ROOT).
+	// It takes effect only when RootOverride and HostRoot are both empty, and
+	// may point outside the repository; an outside root is never added to
+	// .gitignore. Relative values resolve against the repository root.
+	DefaultRoot string
 }
 
 // Result is the resolved location of a task worktree.
@@ -51,7 +56,7 @@ func Prepare(ctx context.Context, checker IgnoreChecker, opts Options) (Result, 
 		return Result{}, err
 	}
 
-	root, err := resolveRoot(repoRoot, opts.RootOverride, opts.HostRoot)
+	root, err := resolveRoot(repoRoot, opts.RootOverride, opts.HostRoot, opts.DefaultRoot)
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,24 +79,20 @@ func Prepare(ctx context.Context, checker IgnoreChecker, opts Options) (Result, 
 	}, nil
 }
 
-// resolveRoot picks the directory worktrees are created under.
-func resolveRoot(repoRoot, override, hostRoot string) (string, error) {
-	switch {
-	case override != "":
-		root := override
+// resolveRoot picks the directory worktrees are created under. Precedence:
+// per-call override, then host root, then the configured default, then the
+// in-repo .ak root. Relative roots resolve against the repository root.
+func resolveRoot(repoRoot, override, hostRoot, defaultRoot string) (string, error) {
+	for _, root := range []string{override, hostRoot, defaultRoot} {
+		if root == "" {
+			continue
+		}
 		if !filepath.IsAbs(root) {
 			root = filepath.Join(repoRoot, root)
 		}
 		return filepath.Abs(root)
-	case hostRoot != "":
-		root := hostRoot
-		if !filepath.IsAbs(root) {
-			root = filepath.Join(repoRoot, root)
-		}
-		return filepath.Abs(root)
-	default:
-		return filepath.Join(repoRoot, DefaultRoot), nil
 	}
+	return filepath.Join(repoRoot, DefaultRoot), nil
 }
 
 // EnsureRoot creates the directory worktrees live under, if it is missing.

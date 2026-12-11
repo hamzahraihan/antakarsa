@@ -26,8 +26,12 @@ type Config struct {
 	MaxConcurrent      int
 	MaxTasksPerSession int
 	DefaultTimeout     time.Duration
-	BaseBranch         string
-	SessionID          string
+	// WorktreeRootDefault is the fallback worktree root (from
+	// ANTAKARSA_WORKTREE_ROOT) used when a create call passes neither
+	// worktree_root nor host_root. Empty keeps the in-repo .ak default.
+	WorktreeRootDefault string
+	BaseBranch          string
+	SessionID           string
 	// LaunchSupervisor starts an out-of-process supervisor for a launched task.
 	// When nil the service supervises the agent in its own process.
 	LaunchSupervisor func(taskID string) error

@@ -21,6 +21,12 @@ exists, so an unknown name returns a tool error and leaves nothing behind.
 Without it, the server's `--agent` value, `ANTAKARSA_AGENT`, then the scripted
 `fake` agent apply, in that order.
 
+`ANTAKARSA_WORKTREE_ROOT` sets the default worktree root for new tasks when a
+`create_task` call passes neither `worktree_root` nor `host_root`. Precedence:
+`worktree_root` > `host_root` > `ANTAKARSA_WORKTREE_ROOT` > `<repo>/.ak`.
+Relative values resolve against the repository root; a root outside the
+repository is a caller choice and is never added to `.gitignore`.
+
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |

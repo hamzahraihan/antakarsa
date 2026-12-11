@@ -108,6 +108,36 @@ func TestCreateStoresPromptVerbatim(t *testing.T) {
 	}
 }
 
+func TestCreateUsesWorktreeRootDefault(t *testing.T) {
+	dir, st := newTestRepo(t)
+	externalDefault := t.TempDir()
+	perCall := t.TempDir()
+	svc := testService(dir, st, Config{WorktreeRootDefault: externalDefault})
+
+	res, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "outside-default", Prompt: "p", Mode: contract.ModeAttach,
+	})
+	if err != nil {
+		t.Fatalf("Create with default root: %v", err)
+	}
+	if !strings.HasPrefix(filepath.Clean(res.WorktreePath), filepath.Clean(externalDefault)) {
+		t.Errorf("worktree_path = %q, want under default root %q", res.WorktreePath, externalDefault)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, ".gitignore")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error(".gitignore must not be touched for an external default root")
+	}
+
+	res, err = svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "per-call-wins", Prompt: "p", Mode: contract.ModeAttach, WorktreeRoot: perCall,
+	})
+	if err != nil {
+		t.Fatalf("Create with per-call root: %v", err)
+	}
+	if !strings.HasPrefix(filepath.Clean(res.WorktreePath), filepath.Clean(perCall)) {
+		t.Errorf("worktree_path = %q, want under per-call root %q", res.WorktreePath, perCall)
+	}
+}
+
 func TestCreateRefusesRecursion(t *testing.T) {
 	dir, st := newTestRepo(t)
 	t.Setenv("ANTAKARSA_DEPTH", "1")

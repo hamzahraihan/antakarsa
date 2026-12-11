@@ -291,6 +291,55 @@ func TestPrepareOverrideOutsideRepo(t *testing.T) {
 	}
 }
 
+func TestPrepareDefaultRootOutsideRepo(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	external := t.TempDir()
+	res, err := Prepare(ctx, fakeChecker{ignored: map[string]bool{}}, Options{
+		RepoRoot:    repo,
+		Name:        "task",
+		DefaultRoot: external,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if !strings.HasPrefix(res.Path, external) {
+		t.Errorf("path = %q, want under %q", res.Path, external)
+	}
+	if _, statErr := os.Stat(filepath.Join(repo, ".gitignore")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error(".gitignore must not be touched for an external default root")
+	}
+}
+
+func TestPrepareRootPrecedence(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	override := t.TempDir()
+	host := t.TempDir()
+	def := t.TempDir()
+	checker := fakeChecker{ignored: map[string]bool{}}
+
+	res, err := Prepare(ctx, checker, Options{
+		RepoRoot: repo, Name: "a", RootOverride: override, HostRoot: host, DefaultRoot: def,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if filepath.Clean(res.Root) != filepath.Clean(override) {
+		t.Errorf("override+host+default: root = %q, want override %q", res.Root, override)
+	}
+
+	res, err = Prepare(ctx, checker, Options{
+		RepoRoot: repo, Name: "a", HostRoot: host, DefaultRoot: def,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if filepath.Clean(res.Root) != filepath.Clean(host) {
+		t.Errorf("host+default: root = %q, want host %q", res.Root, host)
+	}
+}
+
 func FuzzSlug(f *testing.F) {
 	for _, seed := range []string{"task", "a/b", "..", "-bad", "issue #42", strings.Repeat("x", 100)} {
 		f.Add(seed)

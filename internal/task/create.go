@@ -54,6 +54,7 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		Name:         args.Name,
 		RootOverride: args.WorktreeRoot,
 		HostRoot:     args.HostRoot,
+		DefaultRoot:  s.config.WorktreeRootDefault,
 	})
 	if err != nil {
 		return contract.CreateTaskResult{}, err

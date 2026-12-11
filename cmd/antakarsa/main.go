@@ -258,8 +258,9 @@ func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag boo
 	agentboxBin := os.Getenv("ANTAKARSA_AGENTBOX_BIN")
 
 	cfg := task.Config{
-		SessionID:     sessionID,
-		MaxConcurrent: maxConc,
+		SessionID:           sessionID,
+		MaxConcurrent:       maxConc,
+		WorktreeRootDefault: strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")),
 		ResolveAgent: func(name string) (agent.Agent, error) {
 			return lookupAgent(repoRoot, name)
 		},
