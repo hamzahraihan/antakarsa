@@ -6,15 +6,24 @@ work. The core is Go; host bindings are TypeScript shims under `packages/` and
 `claude-plugin/`.
 
 The core, the stdio MCP server, the host skills and the real-agent adapters are
-implemented and tested, and every launched agent runs through the `Direct`
-runner. The `claude`, `gemini`, native `omo` and `opencode` adapters are built in, and any
-other headless agent is added with a data file in `agents/`. The `Agentbox`
-runner and sandbox profiles exist behind a frozen interface contract, but no
-release ships the agentbox binary, so `--sandbox` works only with an `agentbox`
-the user installs; without one the merge gate is the safety boundary. The OpenCode v2 host plugin lives in
+implemented and tested. Every launched agent runs through the `Direct` runner
+by default; opting in with `--sandbox` (per task on the CLI, or `ANTAKARSA_SANDBOX=1`
+/ `--sandbox` on the MCP server) runs it through the `Agentbox` runner instead.
+The `claude`, `gemini`, native `omo` and `opencode` adapters are built in, and any
+other headless agent is added with a data file in `agents/`. The agentbox binary
+is **not** bundled with an Antakarsa release: install `agentbox` ≥ 0.5.0 separately
+(from the [agentbox releases](https://github.com/hamzahraihan/agentbox/releases))
+and `antakarsa doctor` verifies it against the frozen contract (v7) before the
+first sandboxed launch. The built-in `opencode` adapter has run end to end under
+`--sandbox` with its shipped profile
+([evidence](docs/evidence/2026-12-09-agentbox-builtin-opencode.md)); the `claude`
+profile is sandbox-accepted (its env keys are staged into the sandbox, contract
+v5) but a real paid Claude run has not been demonstrated yet. Without agentbox,
+the merge gate is the safety boundary. The OpenCode v2 host plugin lives in
 `packages/opencode-v2-plugin` and turns `antakarsa events` into toasts and a
 sidebar entry; `attach` is not enabled for any host. See
-[docs/agents/adapters.md](docs/agents/adapters.md).
+[docs/agents/adapters.md](docs/agents/adapters.md) and
+[docs/security.md](docs/security.md).
 
 ## Build
 
@@ -78,6 +87,44 @@ ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do
 ./antakarsa kill-task --task-id <id3> --confirm --force --json
 ```
 
+## Sandboxed run with a real agent (Linux / WSL2)
+
+`--sandbox` needs an `agentbox` ≥ 0.5.0 (see above); `doctor` fails the flag
+check loudly if the binary on `PATH` is too old, so check that first:
+
+```bash
+export ANTAKARSA_AGENTBOX_BIN=/path/to/agentbox        # or put agentbox >= 0.5.0 on PATH
+export ANTAKARSA_SANDBOX_MEMORY_MB=1048576             # opencode/Bun needs a large RLIMIT_AS in demos
+./antakarsa doctor --json   # expect agentbox.found=true, flags_ok=true, contract_version=7
+
+./antakarsa create-task --name add-auth --agent opencode --sandbox --timeout 1200 \
+  --prompt "ulw add auth: ..." --json
+./antakarsa wait --task-ids <id> --timeout 1200 --json
+./antakarsa get-status --task-id <id> --json   # outcome should be clean_exit; blocked actions land in violations[]
+./antakarsa get-diff --task-id <id> --json
+./antakarsa check-conflicts --task-id <id> --json
+./antakarsa merge-task --task-id <id> --confirm --refresh-base --json
+```
+
+Inside the sandbox the agent can write its worktree (and its profile's paths),
+read the host read-only, and cannot commit — Antakarsa commits from outside
+after a clean exit. A missing agentbox or an unusable profile refuses the
+launch; it never silently falls back to an unsandboxed run. Custom provider
+hostnames go in a data-file profile's `network_hosts`, or widen every profile
+at launch with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`.
+
+## From a host agent
+
+Register the MCP server with your host — command `antakarsa`, argument `mcp`
+(the OpenCode v2 plugin in `packages/opencode-v2-plugin` does this for you) —
+then prompt the host naturally, e.g. "use antakarsa, sandbox: add auth". The
+host model follows `skills/antakarsa/SKILL.md` and drives the eight MCP tools;
+Antakarsa itself parses no keywords, and the prompt reaches the child verbatim.
+Sandboxing is a **server-level** switch, not a per-prompt one: start the server
+with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment (the plugin
+registers a plain `antakarsa mcp`, so the env var is the switch there). Without
+MCP, any agent with shell access can run the CLI commands above directly.
+
 `create-task` also accepts `--mode attach`, which records the task without
 starting a process. An attached worktree may be a live session, so removing it
 always needs `--force`. Only `launch` mode can be sandboxed.
@@ -101,8 +148,9 @@ own subagents multiply cost and are not counted against the concurrency cap.
 To drive Antakarsa from an MCP host, register the server with command
 `antakarsa` and argument `mcp`, then follow `skills/antakarsa/SKILL.md`. The
 host-facing skills are `skills/antakarsa/SKILL.md` and
-`skills/opencode/SKILL.md`; the Claude Code plugin carries a byte-identical copy
-of the canonical skill. Task logs are MCP resources at
+`skills/opencode/SKILL.md`; the Claude Code plugin carries a copy of the
+canonical skill (`claude-plugin/skills/antakarsa/SKILL.md`, tool table
+abbreviated). Task logs are MCP resources at
 `antakarsa://task/<task_id>/log`.
 
 The fake agent writes a file named `result.txt` in its worktree. Antakarsa

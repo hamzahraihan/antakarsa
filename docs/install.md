@@ -65,6 +65,26 @@ host detection). The installer:
 The installer writes only under `--to`. It never installs into a system
 directory by itself.
 
+## The agentbox binary (optional, for `--sandbox`)
+
+An Antakarsa release does not bundle `agentbox`. Sandboxed launches
+(`create-task --sandbox`, or `ANTAKARSA_SANDBOX=1` / `--sandbox` on the MCP
+server) need a separately installed `agentbox` ≥ 0.5.0 — from the
+[agentbox releases](https://github.com/hamzahraihan/agentbox/releases) — on
+Linux or inside WSL2 (its bubblewrap/Landlock backends). Point Antakarsa at it
+with `ANTAKARSA_AGENTBOX_BIN`, or put it on `PATH`, then verify before the
+first sandboxed task:
+
+```console
+$ antakarsa doctor --json
+agentbox.contract_version = 7, flags_ok = true   (an older binary on PATH reports flags_ok=false with missing_flags)
+```
+
+A missing or too-old binary makes sandboxed launches refuse; Direct launches
+are unaffected. The frozen argv behind that check is
+[docs/agentbox-contract.md](agentbox-contract.md); the confinement boundary is
+[docs/security.md](security.md).
+
 ## Which binary runs
 
 `antakarsa` resolves its binary in this order, and never guesses silently:

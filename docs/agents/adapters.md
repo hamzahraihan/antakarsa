@@ -214,26 +214,48 @@ special cases.
 
 ### Running an agent under the sandbox
 
-A built-in adapter's profile asks for host state directories and env-passed
-keys, so `--sandbox` refuses it before launch. A data-file agent with a narrow
-`sandbox` profile is the supported way to run a real agent today:
+Built-in profiles are designed to run under `--sandbox`: the built-in `opencode`
+adapter ran end to end under its shipped profile on 2026-12-09
+([evidence](../evidence/2026-12-09-agentbox-builtin-opencode.md)), including a
+data-file variant (2026-12-08), and the sandbox refuses — before launch, never
+silently unsandboxed — profiles it cannot honour (no profile at all, an
+unstageable home file, an invalid env name, a writable path that is the
+filesystem root, the host home, inside the main tree or common git directory,
+or inside a hidden credential subtree). Contract v3–v7 mechanics:
 
-- `env` may only name `PATH`, `HOME`, `LANG` or `TERM`, and listing any of them
-  here means "this variable is allowed", not "copy its value". A key cannot be
-  passed this way.
+- `env` names variables whose host values are staged into the sandbox through a
+  `0600` seed file the bootstrap sources before `exec` (v5) — e.g. `claude`'s
+  `ANTHROPIC_API_KEY`. Unset variables are skipped; `PATH`, `HOME`, `LANG` and
+  `TERM` are provided by agentbox itself and never staged.
+- `read_only_paths` under the host home (a file ≤ 16 MiB, or a directory tree
+  within caps) is staged host-side and copied into the sandbox `HOME` before
+  the agent starts (v3 files, v4 trees incl. `opencode`'s npm cache when one
+  exists). Paths outside the home ride agentbox's read-only host mount; hidden
+  credential subtrees (`.ssh`, `.aws`, `.gnupg`, `.config/gh`) are excluded.
+- `writable_paths` inside the worktree are part of the worktree itself; paths
+  under the host home land in the sandbox `HOME`, which persists per agent
+  across runs (v6, `--home-dir` at `<worktree-root>/sandbox-home/<agent>`);
+  anywhere else is bound writable at its real absolute path via repeated
+  `--writable-path` (v7), caller-owned and never removed by task cleanup.
 - `network_hosts` becomes the proxy allowlist. Everything else is refused, and
   an agent that brings its own key over TLS works without any
-  `[credentials.NAME]` entry.
-- `writable_paths` must stay empty or inside the worktree. The agent's own state
-  belongs in the sandbox `HOME`, which is writable and fresh per task; a script
-  or a project file has to seed the config there.
+  `[credentials.NAME]` entry. The shipped `opencode` profile allows only
+  `opencode.ai`; custom provider hostnames belong in a data-file profile or in
+  `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (widens every profile, hostnames only).
 - Runtimes that reserve a large virtual address space (Bun/JSC, the JVM) need
   `ANTAKARSA_SANDBOX_MEMORY_MB` raised, because agentbox caps virtual memory with
   `RLIMIT_AS`. `opencode` needs about a terabyte of address space (a few hundred
   MB resident).
 
-[The recorded run](evidence/2026-12-08-agentbox-real-agent.md) shows each of those
-points working.
+Recorded runs: [2026-12-08 data-file agent](../evidence/2026-12-08-agentbox-real-agent.md),
+[2026-12-09 built-in opencode](../evidence/2026-12-09-agentbox-builtin-opencode.md),
+[2026-12-10 directory seeding + extra hosts](../evidence/2026-12-10-agentbox-dir-seeding-extra-hosts.md),
+[2026-12-10 env injection](../evidence/2026-12-10-agentbox-env-injection.md),
+[2026-12-10 home persistence](../evidence/2026-12-10-agentbox-home-persistence.md) and
+[2026-12-10 writable paths](../evidence/2026-12-10-agentbox-writable-paths.md).
+A real `claude` run under the sandbox has not been demonstrated yet (no paid key
+on the demo host); its profile is accepted at build time and env injection is
+proven with a scripted agent.
 
 ## Completion, timeouts and blocked actions
 

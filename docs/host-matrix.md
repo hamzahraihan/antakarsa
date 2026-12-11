@@ -1,9 +1,9 @@
 # Host matrix
 
-No host binding is verified yet. Phase 2 adds the MCP server and host-facing
-skills, but the host-specific checks in `ROADMAP.md` Phase 0 are still
-outstanding. All cells below are unverified. A demo on a real host shows that a
-workflow can run; it does not promote a host or orchestrator claim to verified.
+No `attach` binding is verified for any host. Cells below record only what was
+actually observed — `unverified` means no real-host check has proved that cell
+yet, and a demo on a real host does not promote a claim beyond what it showed.
+(OpenCode v2 `launch` is the one observed cell; see its row.)
 
 Phase 3 adds launch adapters for `opencode`, `claude` and native `omo`, plus data-file agents
 through the generic adapter. Those adapters run through the Direct

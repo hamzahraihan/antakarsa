@@ -23,6 +23,14 @@ Register the server with command `antakarsa` and argument `mcp`. `agent_plugins`
 defaults to `inherit`; `none` runs the child without host plugins and is rejected
 by adapters that cannot do it.
 
+Sandboxing is a server-level switch, not a per-task argument: start the server
+with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment and every
+launched task runs under agentbox (binary from `ANTAKARSA_AGENTBOX_BIN` or
+`PATH`; a missing or too-old binary refuses the launch, never downgrades to
+unsandboxed). The bundled plugin registers a plain `antakarsa mcp`, so the env
+var is the switch there. If the user asks for a sandbox but launches are not
+sandboxed, say so — never describe Direct work or `attach` as sandboxed.
+
 A launch uses the scripted `fake` agent unless `create_task` names an `agent`,
 the server is started with `--agent <name>`, or `ANTAKARSA_AGENT` is set. A
 per-task `agent` wins over the server default and is validated against the
@@ -62,9 +70,11 @@ as tool results with `isError: true` and an actionable message.
 
 ## Verification status and subagents
 
-Phase 0 checks are incomplete. The launch-with-orchestrator claim, the
-host-calls-MCP claim, subagent inheritance of the worktree, and `attach` support
-for any real host are **unverified**. Do not claim them as supported.
+`docs/host-matrix.md` is the record; claim only what it shows. Observed so far:
+OpenCode v2 `launch` through MCP works for the main agent, and subagents inherit
+the working directory but did not inherit our MCP tools in the Phase 0 checks.
+Still **unverified**: `attach` for every host, and `launch` from Claude Code or
+Pi hosts. Do not promote a demo into a support claim beyond what was observed.
 
 Reachability of MCP tools depends on which OpenCode agents the host permits to
 call MCP servers. Verify this per host; do not assume every background agent can
