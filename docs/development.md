@@ -56,7 +56,7 @@ Before reporting a task done, run every check that covers the files you changed.
 - The fake agent also covers a blocked commit followed by a retry loop, which must end in a timeout or a clear failed status rather than a hang.
 - The `Agentbox` runner refuses to start an agent that has no sandbox profile, and a test pins this.
 - A test adds a new agent through a data file only, with no Go code change, and runs it through the `generic` adapter.
-- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test. The root test suite also runs `scripts/check-contract-docs.mjs`, which diffs the tool tables in `docs/mcp-tools.md` and `skills/*/SKILL.md` (tool set, argument names, result fields, contract version) against `schemas/`.
+- CI runs the real TypeScript shims against the real compiled binary, so contract drift fails a test. The root test suite also runs `scripts/check-contract-docs.mjs`, which diffs the tool tables in `docs/mcp-tools.md`, `skills/antakarsa/SKILL.md` and `skills/opencode/SKILL.md` (tool set, argument names, result fields, contract version) against `schemas/`.
 
 ## TypeScript rules
 

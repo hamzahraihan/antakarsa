@@ -199,7 +199,9 @@ outcomes. This page is the readable version; the test is the guarantee.
 ## What this does not show
 
 The demo uses the scripted `fake` agent, so it proves the workflow and the merge
-gate, not any particular real agent. A real agent costs tokens, and every
-launched agent currently runs unconfined through the `Direct` runner; see
-[security.md](security.md). Host support is still unverified; see
-[host-matrix.md](host-matrix.md).
+gate, not any particular real agent. A real agent costs tokens and runs through
+the `Direct` runner by default; pass `--sandbox` on `create-task` to confine it
+with agentbox instead, as described in [security.md](security.md) and the
+README quickstart. Host support is only partly observed: OpenCode v2 `launch`
+has been run end to end against a real host, while `attach` remains unverified
+for every host; see [host-matrix.md](host-matrix.md).

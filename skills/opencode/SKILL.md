@@ -34,8 +34,8 @@ sandboxed, say so — never describe Direct work or `attach` as sandboxed.
 A launch uses the scripted `fake` agent unless `create_task` names an `agent`,
 the server is started with `--agent <name>`, or `ANTAKARSA_AGENT` is set. A
 per-task `agent` wins over the server default and is validated against the
-registry before a worktree exists. Built-in adapters are `claude`, `omo` and
-`opencode`; a JSON definition in `agents/` adds any other headless agent without a Go
+registry before a worktree exists. Built-in adapters are `claude`, `gemini`,
+`omo` and `opencode`; a JSON definition in `agents/` adds any other headless agent without a Go
 change. See `docs/agents/adapters.md`.
 
 ## Workflow
