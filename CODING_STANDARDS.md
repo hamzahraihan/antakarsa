@@ -57,6 +57,11 @@ sees:
 
 - One concern per change. Unrelated refactors, renames or clean-ups riding
   along are flagged, however small.
+- An edit counts as landed only when the new text is re-read or grepped in
+  the same turn that made it. Summaries are claims, not evidence: a change
+  the reviewer cannot find on disk blocks approval however green the checks
+  are (twice this session a summarized edit was absent from the file, and
+  each absence invalidated a full-suite result that had to be re-run).
 - A new dependency is justified in the commit message (per `AGENTS.md`);
   "the standard library could not do this" is the bar.
 - Docs that describe behaviour change in the same change as the behaviour.
