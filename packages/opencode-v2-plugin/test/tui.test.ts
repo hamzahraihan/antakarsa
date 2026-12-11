@@ -1,13 +1,49 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { StreamOptions, TaskEvent } from "../src/events.ts";
+import type { TaskRow } from "../src/tasks.ts";
 import {
   createTuiPlugin,
   toastFor,
+  type DialogApi,
+  type KeymapCommand,
   type SlotClaim,
   type ToastOptions,
   type TuiContext,
 } from "../src/tui.ts";
+
+const ROWS: TaskRow[] = [
+  {
+    taskId: "t_1",
+    name: "auth-fix",
+    mode: "attach",
+    status: "running",
+    branch: "ak/auth-fix",
+    worktreePath: "/repo/.ak/worktree-auth-fix",
+    baseBranch: "main",
+    createdAt: "2026-12-11T00:00:00Z",
+  },
+  {
+    taskId: "t_2",
+    name: "billing",
+    mode: "launch",
+    status: "completed",
+    branch: "ak/billing",
+    worktreePath: "/repo/.ak/worktree-billing",
+    baseBranch: "main",
+    createdAt: "2026-12-10T00:00:00Z",
+  },
+  {
+    taskId: "t_3",
+    name: "old",
+    mode: "launch",
+    status: "merged",
+    branch: "ak/old",
+    worktreePath: "/repo/.ak/worktree-old",
+    baseBranch: "main",
+    createdAt: "2026-12-09T00:00:00Z",
+  },
+];
 
 function lifecycle(taskId: string, message: string): TaskEvent {
   return { id: 1, task_id: taskId, seq: 1, at: "2026-12-07T00:00:00Z", kind: "lifecycle", message };
@@ -22,6 +58,10 @@ interface Recorded {
   readonly toasts: ToastOptions[];
   readonly claims: SlotClaim[];
   releases: number;
+  layerReleases: number;
+  readonly layers: { readonly commands: readonly KeymapCommand[] }[];
+  readonly dialogs: Parameters<DialogApi["select"]>[0][];
+  selectResult: string | undefined;
 }
 
 /** A TUI context that records toasts, slot claims and their releases. */
@@ -29,7 +69,15 @@ function tuiContext(
   version: string,
   options: Readonly<Record<string, unknown>>,
 ): { context: TuiContext; recorded: Recorded } {
-  const recorded: Recorded = { toasts: [], claims: [], releases: 0 };
+  const recorded: Recorded = {
+    toasts: [],
+    claims: [],
+    releases: 0,
+    layerReleases: 0,
+    layers: [],
+    dialogs: [],
+    selectResult: undefined,
+  };
   const context: TuiContext = {
     app: { version },
     location: { directory: "/repo" },
@@ -39,6 +87,14 @@ function tuiContext(
         return [initial, (mutation: (draft: Value) => void) => mutation(initial)];
       },
     },
+    keymap: {
+      layer: (factory) => {
+        recorded.layers.push(factory());
+        return () => {
+          recorded.layerReleases += 1;
+        };
+      },
+    },
     ui: {
       toast: { show: (toast) => recorded.toasts.push(toast) },
       slot: (claim) => {
@@ -46,6 +102,12 @@ function tuiContext(
         return () => {
           recorded.releases += 1;
         };
+      },
+      dialog: {
+        select: async (options) => {
+          recorded.dialogs.push(options);
+          return recorded.selectResult;
+        },
       },
     },
   };
@@ -57,6 +119,7 @@ test("a finished task becomes a toast with its status", () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream({ onEvent }) {
       emit = onEvent;
       return { stop() {}, done: Promise.resolve() };
@@ -83,6 +146,7 @@ test("the event stream starts at the end so history is not replayed", () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream(options) {
       streamOptions = options;
       return { stop() {}, done: Promise.resolve() };
@@ -92,13 +156,12 @@ test("the event stream starts at the end so history is not replayed", () => {
   assert.equal(streamOptions?.fromEnd, true);
 });
 
-test("the sidebar shows the latest indicator and nothing before one", () => {
-  let emit: ((event: TaskEvent) => void) | undefined;
+test("the sidebar shows the task summary from the list, and nothing before it loads", async () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
-    startStream({ onEvent }) {
-      emit = onEvent;
+    listTasks: async () => ROWS,
+    startStream() {
       return { stop() {}, done: Promise.resolve() };
     },
   });
@@ -110,17 +173,115 @@ test("the sidebar shows the latest indicator and nothing before one", () => {
   assert.equal(claim.append, "sidebar.content");
   assert.equal(claim.render({ sessionID: "ses_1" }), null);
 
-  emit?.(lifecycle("t_1234567890", "finished status=completed outcome=clean_exit"));
+  await new Promise((resolve) => setImmediate(resolve));
+  // The merged row is hidden: 1 active (running) of 2 displayable tasks.
   assert.deepEqual(claim.render({ sessionID: "ses_1" }), {
     tag: "text",
-    content: "Antakarsa: t_123456 completed (clean_exit)",
+    content: "Antakarsa: 1 active · 2 tasks — /antakarsa-tasks",
   });
+});
 
-  emit?.(lifecycle("t_1234567890", "finished status=failed outcome=crashed"));
-  assert.deepEqual(claim.render({ sessionID: "ses_1" }), {
-    tag: "text",
-    content: "Antakarsa: t_123456 failed (crashed)",
+test("the /antakarsa-tasks command registers for palette and slash, without a keybind", () => {
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.11.0",
+    createTextElement,
+    listTasks: async () => [],
+    startStream() {
+      return { stop() {}, done: Promise.resolve() };
+    },
   });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
+
+  const command = recorded.layers[0]?.commands[0];
+  assert.ok(command);
+  assert.equal(command.id, "antakarsa.tasks");
+  assert.equal(command.title, "Antakarsa: Tasks");
+  assert.equal(command.palette, true);
+  assert.deepEqual(command.slash, { name: "antakarsa-tasks", aliases: ["ak-tasks"] });
+  assert.equal("bind" in command, false);
+});
+
+test("the command opens a read-only picker and toasts the selected task's detail", async () => {
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.11.0",
+    createTextElement,
+    listTasks: async () => ROWS,
+    startStream() {
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
+  recorded.selectResult = "t_1";
+
+  const command = recorded.layers[0]?.commands[0];
+  assert.ok(command);
+  await command.run();
+
+  assert.deepEqual(recorded.dialogs, [
+    {
+      title: "Antakarsa tasks",
+      options: [
+        { title: "auth-fix", description: "running · attach · ak/auth-fix", value: "t_1" },
+        { title: "billing", description: "completed · launch · ak/billing", value: "t_2" },
+      ],
+    },
+  ]);
+  assert.deepEqual(recorded.toasts, [
+    {
+      title: "Antakarsa",
+      message: "auth-fix — running · attach · ak/auth-fix · /repo/.ak/worktree-auth-fix",
+      variant: "info",
+    },
+  ]);
+});
+
+test("the command toasts instead of opening an empty picker, and a cancel toasts nothing", async () => {
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.11.0",
+    createTextElement,
+    listTasks: async () => [],
+    startStream() {
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
+
+  const command = recorded.layers[0]?.commands[0];
+  assert.ok(command);
+  await command.run();
+  assert.deepEqual(recorded.dialogs, []);
+  assert.deepEqual(recorded.toasts, [
+    { title: "Antakarsa", message: "No tasks yet.", variant: "info" },
+  ]);
+});
+
+test("a lifecycle event refreshes the summary even when it has no toast indicator", async () => {
+  let emit: ((event: TaskEvent) => void) | undefined;
+  let listCalls = 0;
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.11.0",
+    createTextElement,
+    listTasks: async () => {
+      listCalls += 1;
+      return [];
+    },
+    startStream({ onEvent }) {
+      emit = onEvent;
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  plugin.setup(context);
+  assert.equal(listCalls, 1);
+
+  // "task created" has no indicator/toast, but the sidebar must still refresh.
+  emit?.(lifecycle("t_new", "task created"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(listCalls, 2);
+  assert.deepEqual(recorded.toasts, []);
 });
 
 test("task output is not a status change", () => {
@@ -128,6 +289,7 @@ test("task output is not a status change", () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream({ onEvent }) {
       emit = onEvent;
       return { stop() {}, done: Promise.resolve() };
@@ -141,11 +303,12 @@ test("task output is not a status change", () => {
   assert.equal(recorded.claims[0]?.render({ sessionID: "ses_1" }), null);
 });
 
-test("cleanup releases the sidebar claim and stops the stream it started", () => {
+test("cleanup releases the sidebar claim and keymap layer and stops the stream it started", () => {
   let stops = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream() {
       return { stop: () => (stops += 1), done: Promise.resolve() };
     },
@@ -154,9 +317,11 @@ test("cleanup releases the sidebar claim and stops the stream it started", () =>
   const cleanup = plugin.setup(context);
   assert.equal(typeof cleanup, "function");
   assert.equal(recorded.releases, 0);
+  assert.equal(recorded.layerReleases, 0);
   (cleanup as () => void)();
   assert.equal(stops, 1);
   assert.equal(recorded.releases, 1);
+  assert.equal(recorded.layerReleases, 1);
 });
 
 test("a v1 host is refused before a stream starts", () => {
@@ -164,6 +329,7 @@ test("a v1 host is refused before a stream starts", () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };
@@ -181,6 +347,7 @@ test("a contract mismatch is refused before a stream starts", () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.9.0",
     createTextElement,
+    listTasks: async () => [],
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };
@@ -198,6 +365,7 @@ test("followEvents false starts no stream, and an unknown option is refused", ()
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.11.0",
     createTextElement,
+    listTasks: async () => [],
     startStream() {
       starts += 1;
       return { stop() {}, done: Promise.resolve() };

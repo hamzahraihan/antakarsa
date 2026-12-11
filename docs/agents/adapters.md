@@ -362,7 +362,13 @@ the server part only.
 The package also ships a TUI part (`src/tui.ts`, the `./tui` export). It
 follows the same task event stream, shows a task's terminal state as an
 OpenCode toast (`info` for a clean finish, `warning` for anything else), and
-keeps the latest indicator in a `sidebar.content` entry. The sidebar render
+keeps a one-line task summary in a `sidebar.content` entry. The summary
+(active/total counts, merged/killed hidden) is fed by `antakarsa list-tasks
+--json` — on load and debounced after lifecycle events — and a
+`/antakarsa-tasks` command (palette + slash, alias `/ak-tasks`, no keybind)
+opens the full list in a read-only `dialog.select` picker; selecting a row
+only toasts its name, status, mode, branch and worktree path (no navigation,
+merge or kill from the TUI). The sidebar render
 reads the host's own reactive `storage.memory` store and returns a `<text>`
 element built with `@opentui/solid` (`createElement` + `insert`) — the
 package's only runtime dependency. A plain-string render was tried first and a
@@ -384,7 +390,12 @@ view of a real TUI: after the bare-string crash above was fixed, a fake-agent
 task (`t_bc27058296836685a935ee42`) completed and the sidebar showed
 `Antakarsa: t_bc2705 completed (clean_exit)` (wrapped across two rows, no
 `crashed in slot` text), having been empty before the event — so the claim is
-reactive as well as rendered. Both surfaces are now observed; whether a toast
+reactive as well as rendered. That observation predates the summary/picker
+above: as of 2026-12-11 they are implemented and covered by fake-host unit
+tests, and the plugin loads `active` (server+tui) after a location reload,
+but no real-TUI frame of the summary line or the picker has been captured
+yet — that manual check is still pending, so treat the picker as unverified
+on a real host. Both earlier surfaces are observed; whether a toast
 or a sidebar entry is the right surface is still undecided, and `attach`
 remains unverified (round 3 in `docs/host-matrix.md`: a `tool.transform`
 guard does intercept subagent file-tool calls, but the shell tool defeats

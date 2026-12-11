@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,6 +61,39 @@ func TestMergeNetworkHosts(t *testing.T) {
 	}
 	if got := mergeNetworkHosts(nil, nil); len(got) != 0 {
 		t.Errorf("mergeNetworkHosts(nil, nil) = %v, want empty", got)
+	}
+}
+
+// TestHandleListTasksWithoutDatabaseIsReadOnly pins that listing tasks in a
+// repo where no task has ever run emits the empty list and creates nothing:
+// the TUI plugin calls list-tasks passively on load in any repo.
+func TestHandleListTasksWithoutDatabaseIsReadOnly(t *testing.T) {
+	root := t.TempDir()
+
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	handleListTasks([]string{"--repo", root, "--json"})
+	os.Stdout = oldStdout
+	if err := w.Close(); err != nil {
+		t.Fatalf("close pipe writer: %v", err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read captured stdout: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Errorf("close pipe reader: %v", err)
+	}
+
+	if got := strings.TrimSpace(string(out)); got != "{\n  \"tasks\": []\n}" {
+		t.Errorf("list-tasks --json = %q, want the empty {tasks: []} shape", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
+		t.Errorf("stat .ak after list-tasks: err = %v, want not-exist (no .ak, DB or WAL created)", err)
 	}
 }
 

@@ -518,6 +518,19 @@ func handleListTasks(args []string) {
 	status := fs.String("status", "", "filter by status")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
+	root, err := resolveRepoRoot(*repo)
+	if err != nil {
+		fail(err)
+	}
+	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		// No task has ever run here, so the list is empty rather than an
+		// error, and viewing it must not create .ak/ or the database.
+		if *jsonOut {
+			printJSON(contract.ListTasksResult{Tasks: []contract.TaskSummary{}})
+		}
+		return
+	}
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
 		fail(err)
@@ -742,7 +755,7 @@ func handleEvents(args []string) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(time.Second): // 1s poll: followers idle-wake 4x less; toast latency stays ≤1s
 		}
 	}
 }

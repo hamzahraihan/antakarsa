@@ -2,8 +2,10 @@
 //
 // It renders task status the same way the server part reports it: it follows
 // `antakarsa events --json --follow`, turns each lifecycle record into a
-// toast, and keeps the latest one in a sidebar entry. It decides nothing about
-// the tasks themselves. The sidebar entry is a <text> element built with
+// toast, and keeps a one-line task summary in a sidebar entry. The
+// `/antakarsa-tasks` command opens the full list (from `antakarsa list-tasks
+// --json`) in a read-only picker. It decides nothing about the tasks
+// themselves. The sidebar entry is a <text> element built with
 // `@opentui/solid` — the one runtime dependency the host plugin API requires,
 // because the host rejects a slot render that returns bare text (observed in
 // a real TUI on 2026-12-10: "crashed in slot sidebar.content: rendered bare
@@ -21,6 +23,14 @@ import {
   readOptions,
   type AntakarsaOptions,
 } from "./index.ts";
+import {
+  detailFor,
+  dialogOptionsFor,
+  displayTasks,
+  spawnTaskList,
+  summaryFor,
+  type TaskRow,
+} from "./tasks.ts";
 import { checkContractVersion, checkHostVersion } from "./version.ts";
 
 /** The subset of the TUI toast API this part uses. */
@@ -52,21 +62,53 @@ export interface TuiStorage {
   ): readonly [Value, (mutation: (draft: Value) => void) => void];
 }
 
+/** The subset of the v2 select-dialog API this part uses. */
+export interface DialogApi {
+  select(options: {
+    readonly title: string;
+    readonly options: readonly { title: string; description?: string; value: string }[];
+  }): Promise<string | undefined>;
+}
+
+/** One command a keymap layer registers (palette and/or slash, no keybind). */
+export interface KeymapCommand {
+  readonly id: string;
+  readonly title: string;
+  readonly group?: string;
+  readonly palette?: boolean;
+  readonly slash?: { readonly name: string; readonly aliases?: readonly string[] };
+  readonly run: (input?: string) => unknown;
+}
+
+/** The subset of the v2 keymap API this part uses. */
+export interface KeymapApi {
+  layer(factory: () => {
+    readonly mode?: string;
+    readonly commands: readonly KeymapCommand[];
+  }): (() => void) | void;
+}
+
 /** The subset of the v2 TUI-plugin context this part uses. */
 export interface TuiContext {
   readonly app: { readonly version: string };
   readonly location?: { readonly directory: string };
   readonly options: Readonly<Record<string, unknown>>;
   readonly storage: TuiStorage;
+  readonly keymap?: KeymapApi;
   readonly ui: {
     readonly toast: { show(options: ToastOptions): void };
     readonly slot: (claim: SlotClaim) => () => void;
+    readonly dialog?: DialogApi;
   };
 }
 
-/** What the sidebar entry shows: the latest task indicator, if any. */
-export interface IndicatorState {
-  text: string;
+/**
+ * What the sidebar entry shows: the one-line task summary ("" hides it).
+ * The shape replaced a latest-indicator text; memory storage is discarded
+ * when the TUI exits, and a stale shape reads as "" via the `?? ""` guard.
+ */
+export interface SidebarState {
+  summary: string;
 }
 
 const STATE_KEY = "antakarsa";
@@ -82,6 +124,8 @@ export interface TuiDependencies {
   probeContractVersion(binary: string): string;
   /** Builds the <text> element the sidebar slot render returns. */
   createTextElement(content: string): unknown;
+  /** Lists the repo's tasks by running the binary; rejects on failure. */
+  listTasks(binary: string, repoRoot: string): Promise<TaskRow[]>;
   /** Starts the task event stream. */
   startStream(options: {
     readonly binary: string;
@@ -116,28 +160,145 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       const binary = options.binary ?? locateBinary();
       checkContractVersion(deps.probeContractVersion(binary));
 
-      const [state, setState] = context.storage.memory<IndicatorState>(STATE_KEY, {
-        initial: { text: "" },
+      const [state, setState] = context.storage.memory<SidebarState>(STATE_KEY, {
+        initial: { summary: "" },
       });
       const release = context.ui.slot({
         append: "sidebar.content",
-        render: () =>
-          state.text === "" ? null : deps.createTextElement(`Antakarsa: ${state.text}`),
+        render: () => {
+          const summary = state.summary ?? "";
+          return summary === "" ? null : deps.createTextElement(summary);
+        },
       });
 
-      let stream: EventStream | undefined;
       const repoRoot = options.repoRoot ?? context.location?.directory;
+
+      // The sidebar summary is fed only by the binary's list, refreshed on
+      // load, on open of the picker, and (debounced) on lifecycle events.
+      // Events are too thin to build rows from, and they start at the end,
+      // so a fresh TUI has no history to reconstruct from. No polling.
+      let disposed = false;
+      let generation = 0;
+      let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+      const refreshSummary = (): void => {
+        if (repoRoot === undefined || disposed) {
+          return;
+        }
+        const gen = ++generation;
+        let pending: Promise<TaskRow[]>;
+        try {
+          pending = deps.listTasks(binary, repoRoot);
+        } catch {
+          return;
+        }
+        pending.then(
+          (tasks) => {
+            if (disposed || gen !== generation) {
+              return;
+            }
+            setState((draft) => {
+              draft.summary = summaryFor(tasks);
+            });
+          },
+          () => {
+            // Degrade silently: the sidebar keeps its last summary.
+          },
+        );
+      };
+      const scheduleRefresh = (): void => {
+        if (refreshTimer !== undefined) {
+          clearTimeout(refreshTimer);
+        }
+        refreshTimer = setTimeout(refreshSummary, 200);
+        refreshTimer.unref?.();
+      };
+      refreshSummary();
+
+      // The picker: fresh list on open, read-only. Selecting a row only
+      // toasts its detail — no navigation, merge or kill from the TUI;
+      // workspace modes are the core's decision, not the shim's.
+      const dialog = context.ui.dialog;
+      const openTasks = async (): Promise<void> => {
+        if (dialog === undefined) {
+          return;
+        }
+        if (repoRoot === undefined) {
+          context.ui.toast.show({
+            title: "Antakarsa",
+            message: "No repository location for this session.",
+            variant: "info",
+          });
+          return;
+        }
+        let tasks: TaskRow[];
+        try {
+          tasks = await deps.listTasks(binary, repoRoot);
+        } catch {
+          context.ui.toast.show({
+            title: "Antakarsa",
+            message: "Could not list tasks.",
+            variant: "warning",
+          });
+          return;
+        }
+        setState((draft) => {
+          draft.summary = summaryFor(tasks);
+        });
+        if (displayTasks(tasks).length === 0) {
+          context.ui.toast.show({
+            title: "Antakarsa",
+            message: "No tasks yet.",
+            variant: "info",
+          });
+          return;
+        }
+        const selected = await dialog.select({
+          title: "Antakarsa tasks",
+          options: dialogOptionsFor(tasks),
+        });
+        if (selected === undefined) {
+          return;
+        }
+        const task = tasks.find((row) => row.taskId === selected);
+        if (task !== undefined) {
+          context.ui.toast.show({
+            title: "Antakarsa",
+            message: detailFor(task),
+            variant: "info",
+          });
+        }
+      };
+
+      let releaseLayer: (() => void) | undefined;
+      if (context.keymap !== undefined && dialog !== undefined) {
+        const layer = context.keymap.layer(() => ({
+          mode: "global",
+          commands: [
+            {
+              id: "antakarsa.tasks",
+              title: "Antakarsa: Tasks",
+              group: "Antakarsa",
+              palette: true,
+              slash: { name: "antakarsa-tasks", aliases: ["ak-tasks"] },
+              run: () => openTasks(),
+            },
+          ],
+        }));
+        releaseLayer = typeof layer === "function" ? layer : undefined;
+      }
+
+      let stream: EventStream | undefined;
       if (options.followEvents !== false && repoRoot !== undefined) {
         stream = deps.startStream({
           binary,
           repoRoot,
           fromEnd: true,
           onEvent: (event) => {
+            if (event.kind === "lifecycle") {
+              scheduleRefresh();
+            }
             const indicator = indicatorFor(event);
             if (indicator !== undefined) {
-              setState((draft) => {
-                draft.text = indicator.text;
-              });
               context.ui.toast.show(toastFor(indicator));
             }
           },
@@ -145,6 +306,11 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       }
 
       return () => {
+        disposed = true;
+        if (refreshTimer !== undefined) {
+          clearTimeout(refreshTimer);
+        }
+        releaseLayer?.();
         release();
         stream?.stop();
       };
@@ -161,6 +327,7 @@ function createTextElement(content: string): unknown {
 
 export default createTuiPlugin({
   probeContractVersion,
+  listTasks: (binary, repoRoot) => spawnTaskList({ binary, repoRoot }),
   startStream: startEventStream,
   createTextElement,
 });

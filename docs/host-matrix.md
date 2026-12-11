@@ -381,6 +381,12 @@ element built with `@opentui/solid` (`createElement` + `insert`), the package's
 only runtime dependency. A follow-up real-TUI run in a session view then
 observed the entry rendering reactively — empty before the event, the latest
 indicator after it — with no crash text, so both toasts and the sidebar count
-as evidence. A binding still owns when the stream starts and stops; the
+as evidence. The entry has since changed from latest-indicator text to a
+one-line summary fed by `antakarsa list-tasks --json` (a stat-first,
+non-creating read: with no database yet it returns an empty list and creates
+no `.ak/`), and the part registers `/antakarsa-tasks` via `keymap.layer`
+opening a read-only `dialog.select`. Those use documented v2 shapes and are
+fake-host tested; the summary/picker have no captured real-TUI frame yet.
+A binding still owns when the stream starts and stops; the
 shim deliberately does not start a child without a cleanup path, and the
 stream remains a library for any host without a part of its own.
