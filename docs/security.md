@@ -19,7 +19,12 @@ supplied, it confines the child with bubblewrap and Landlock. A recorded run on
 WSL2 on 2026-12-08 blocked a write outside the worktree, a write to the main
 tree and a write to `.git/hooks`, while the worktree change was committed and
 the task finished cleanly
-([evidence](evidence/2026-12-08-agentbox-real-sandbox.md)).
+([evidence](evidence/2026-12-08-agentbox-real-sandbox.md)). A built-in
+`opencode` task has since run end to end under `--sandbox` with its shipped
+profile ([evidence](evidence/2026-12-09-agentbox-builtin-opencode.md)), and
+scripted-agent demos proved profile env injection (contract v5), per-agent
+sandbox `HOME` persistence (v6) and writable binds outside the worktree and
+home (v7) — see [agentbox-contract.md](agentbox-contract.md).
 
 The merge gate remains the safety boundary for Direct runs and for any commit a
 sandboxed child makes:

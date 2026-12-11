@@ -15,6 +15,37 @@
 
 Antakarsa is general. It is the workspace layer for any agent or orchestrator: it creates, guards and merges worktrees, and does not care what does the work inside them. opencode appears in this document only as the worked example: it is the host agent used day to day, and it exercises the hard case (a host that spawns its own subagents, with its own plugins and MCP servers). Nothing in the core may be written for opencode. Planning and decomposing work stays with the host agent or orchestrator.
 
+## Status (2026-12-11)
+
+The plan below is the original; this section records where it actually landed.
+
+- **Phases 1–2: done.** Core vertical slice with the fake agent, MCP server and
+  host skills, contract version 1.11.0 (`docs/mcp-tools.md`).
+- **Phase 3: adapters built, exit demo partially proven.** Built-in `opencode`,
+  `claude`, `gemini` and native `omo` adapters plus the generic data-file adapter
+  exist. The built-in `opencode` launch leg is proven end to end (2026-12-09,
+  `docs/host-matrix.md`), including under `--sandbox`. The three-child exit
+  criterion is **unmet**: real `claude`/`omo`/`gemini` children have not run (no
+  paid account on the demo host; issue #8).
+- **Phase 4: done in substance.** Agentbox contract v7 with the runner
+  implemented: home file/tree seeding (v3–v4), profile env injection (v5),
+  per-agent persistent sandbox `HOME` via `--home-dir` (v6) and writable binds
+  outside the home via `--writable-path` (v7), all demoed against real agentbox
+  (escape writes blocked 2026-12-08; built-in `opencode` sandboxed 2026-12-09).
+  `agentbox` 0.5.0 is released separately and `doctor` verifies it
+  (`flags_ok`, `contract_version`). Only a real sandboxed `claude` run is
+  outstanding (issue #4).
+- **Phase 5: mostly done; `attach` still unverified.** `antakarsa events`
+  streams lifecycle records; the OpenCode v2 plugin renders toasts and a sidebar
+  entry, both observed in a real TUI (the sidebar's bare-string render crashed
+  the host and was fixed 2026-12-10). Round-3 attach probes found a
+  `tool.transform` guard covering structured file tools including subagents,
+  but the shell tool defeats it, so no host may claim `attach` yet — `launch`
+  remains the default (issue #5).
+- **Phase 6: partial.** Release script, verified installer and checksum
+  manifest are implemented and tested (`docs/install.md`), but no Antakarsa
+  GitHub release has been published yet, and the agentbox binary is not bundled.
+
 ## What changed in the landscape
 
 The brief describes oh-my-openagent as an OpenCode v1 plugin. That is out of date. According to the project's current README, OmO 5.0 is a native `omo` command built on "senpi", a fork of Pi, with the OpenCode plugin kept as a second edition. Both editions read one config at `~/.omo/omo.jsonc` plus project-level `.omo/` files. Third-party tooling describes a headless mode, `omo -p --mode json` with the prompt on stdin. The OpenCode edition has its own non-interactive runner (`oh-my-openagent run`), documented to wait until todos clear and background tasks go idle. A plain `opencode run` would not do that.
@@ -79,7 +110,7 @@ Manual spikes, no Antakarsa code. Record the results in `docs/host-matrix.md`.
 | 4 | Git in a linked worktree whose common git directory is read-only: which commands work, which fail, and whether the agent loops on failure. **Observed: status, diff and log work; add, commit, config and hook writes fail; opencode reported the exact error and stopped.** |
 | 5 | Repeat checks 1, 3 and 4 with `claude -p` and `codex exec`, so the design does not fit opencode only. |
 | 6 | Headless MCP discovery: does the host drop slow MCP servers? Measure Antakarsa's startup against it later. **Observed for opencode: no, a server that took 12 s to start was still connected and called.** |
-| 7 | Concurrency: run three instances of the same agent at once in three worktrees. Do they fight over shared state in the home directory (session databases, lock files, memory stores)? **Observed: two parallel runs in separate worktrees did not interfere; three still to do.** |
+| 7 | Concurrency: run three instances of the same agent at once in three worktrees. Do they fight over shared state in the home directory (session databases, lock files, memory stores)? **Observed: three parallel headless opencode runs in three separate linked worktrees all exited 0 and each wrote only its own file (2026-12-08; see `docs/host-matrix.md`).** |
 | 8 | Worktree tolerance: do the agent and its tools cope with `.git` being a file that points elsewhere, rather than a directory? **Observed for opencode: yes.** |
 
 **Exit:** the host matrix has observed results, and there is a draft sandbox profile for opencode and for Claude Code. Fix the brief wherever a check disproves it.
