@@ -5,7 +5,8 @@
 // Flags: --skip-tests (build/vet/lint only), --skip-ts, --skip-go.
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -47,6 +48,71 @@ export function stepList(flags = []) {
   return steps;
 }
 
+// The e2e suite builds the agentbox stand-in as a subprocess, outside the
+// test binary's import graph, so `go test` caching cannot see stand-in
+// changes and can serve a stale pass. When fixtures under test/ changed
+// (working tree, or the last commit), main() adds an uncached e2e re-run.
+function gitOut(args) {
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  return result.status === 0 ? result.stdout : "";
+}
+
+export function e2eFixturesChanged(git = gitOut) {
+  if (git(["status", "--porcelain", "--", "test/"]).trim() !== "") return true;
+  return git(["diff", "--name-only", "HEAD~1", "HEAD", "--", "test/"]).trim() !== "";
+}
+
+// Single-flight: two concurrent local checks duplicate minutes of work and
+// contend on the Go build cache (a stray `go vet` once slowed a targeted
+// test 7x). The lock lives in tmpdir, keyed by repo path, so it never
+// dirties the tree; a lock whose pid is dead is stale and taken over.
+function checkLockPath() {
+  let hash = 0;
+  for (const ch of root) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return join(tmpdir(), `antakarsa-check-${hash.toString(36)}.lock`);
+}
+
+function acquireCheckLock() {
+  const lockPath = checkLockPath();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      return lockPath;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      let pid = Number.NaN;
+      try {
+        pid = Number.parseInt(readFileSync(lockPath, "utf8"), 10);
+      } catch {
+        // Unreadable lock: treat as stale and retry the takeover below.
+      }
+      let alive = false;
+      if (Number.isInteger(pid)) {
+        try {
+          process.kill(pid, 0);
+          alive = true;
+        } catch (killErr) {
+          alive = killErr.code === "EPERM";
+        }
+      }
+      if (alive) {
+        console.error(`check: another run is already in progress (pid ${pid}, ${lockPath}).`);
+        console.error("check: wait for it, or stop it; duplicate runs only contend on the build cache.");
+        process.exit(2);
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // Someone else took it first; the retry loop re-reads the new pid.
+      }
+    }
+  }
+  console.error(`check: could not take the single-flight lock at ${lockPath}.`);
+  process.exit(2);
+}
+
 function runStep(step) {
   const result = spawnSync(step.cmd, step.args, {
     cwd: step.cwd ?? root,
@@ -71,7 +137,33 @@ function main() {
     console.error(`check.mjs: no go.mod at ${root}; run from the repo.`);
     process.exit(2);
   }
-  const steps = stepList(process.argv.slice(2));
+  const lockPath = acquireCheckLock();
+  const releaseLock = () => {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Already gone (stale takeover raced us); nothing to release.
+    }
+  };
+  process.on("exit", releaseLock);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => {
+      releaseLock();
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    });
+  }
+  const flags = process.argv.slice(2);
+  const steps = stepList(flags);
+  if (!flags.includes("--skip-go") && !flags.includes("--skip-tests") && e2eFixturesChanged()) {
+    const at = steps.findIndex((s) => s.name === "go test");
+    if (at >= 0) {
+      steps.splice(at + 1, 0, {
+        name: "go test (e2e fixtures changed, -count=1)",
+        cmd: "go",
+        args: ["test", "-count=1", "./test/..."],
+      });
+    }
+  }
   let failed = 0;
   for (const step of steps) {
     if (!runStep(step)) failed += 1;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stepList } from "./check.mjs";
+import { e2eFixturesChanged, stepList } from "./check.mjs";
 
 test("step list mirrors the fast subset of CI", () => {
   const names = stepList([]).map((s) => s.name);
@@ -33,4 +33,13 @@ test("--skip-tests drops test steps only", () => {
 test("--skip-go and --skip-ts partition the steps", () => {
   assert.ok(stepList(["--skip-go"]).every((s) => !s.name.startsWith("go")));
   assert.ok(stepList(["--skip-ts"]).every((s) => s.name.startsWith("go") || s.name.startsWith("gofmt") || s.name.startsWith("staticcheck")));
+});
+
+test("e2eFixturesChanged sees working-tree and last-commit test/ changes", () => {
+  const fakeGit = (porcelain, lastCommit) => (args) =>
+    args[0] === "status" ? porcelain : lastCommit;
+  assert.equal(e2eFixturesChanged(fakeGit(" M test/agentboxstandin/main.go\n", "")), true);
+  assert.equal(e2eFixturesChanged(fakeGit("", "test/e2e/main_test.go\n")), true);
+  assert.equal(e2eFixturesChanged(fakeGit("", "")), false);
+  assert.equal(e2eFixturesChanged(fakeGit("  \n", " \n")), false);
 });

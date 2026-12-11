@@ -8,7 +8,7 @@ TypeScript commands.
 
 ## Local checks
 
-- `npm run check` (`scripts/check.mjs`) runs the fast subset of CI locally: Go build, vet, gofmt over tracked files, staticcheck when installed, Go tests, then root and per-package typecheck/lint/test. Flags: `--skip-tests`, `--skip-go`, `--skip-ts`. CI remains the source of truth and additionally runs `-race` and the fuzz targets.
+- `npm run check` (`scripts/check.mjs`) runs the fast subset of CI locally: Go build, vet, gofmt over tracked files, staticcheck when installed, Go tests, then root and per-package typecheck/lint/test. Flags: `--skip-tests`, `--skip-go`, `--skip-ts`. Two local-only guards: concurrent runs refuse via a single-flight lock in tmpdir (a stale lock's dead pid is taken over), and when fixtures under `test/` changed (working tree or last commit) the e2e suite re-runs with `-count=1` because the go test cache cannot see the stand-in binary the e2e harness builds as a subprocess. CI remains the source of truth and additionally runs `-race` and the fuzz targets.
 - A pre-commit guardrail at `.githooks/pre-commit` runs only the checks relevant to staged files (gofmt + vet for staged Go changes, the owning package's lint for staged TypeScript). Activate it once per clone: `git config core.hooksPath .githooks`.
 
 ## Commands
