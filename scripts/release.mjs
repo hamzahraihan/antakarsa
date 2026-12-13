@@ -24,6 +24,14 @@ export function binaryName(goos) {
   return goos === 'windows' ? 'antakarsa.exe' : 'antakarsa';
 }
 
+// The GUI-subsystem sibling built from cmd/antakarsa-mcp. It serves MCP,
+// events, list-tasks and --version exactly like antakarsa, but built with
+// -H=windowsgui on Windows it allocates no console window (and no paired
+// conhost) when a host spawns it, even one that ignores windowsHide.
+export function mcpBinaryName(goos) {
+  return goos === 'windows' ? 'antakarsa-mcp.exe' : 'antakarsa-mcp';
+}
+
 export function archiveName(version, goos, goarch) {
   return `antakarsa-${version}-${goos}-${goarch}.tar.gz`;
 }
@@ -142,7 +150,7 @@ export function parseArgs(argv) {
 }
 
 function run(command, args, options) {
-  const result = spawnSync(command, args, { stdio: 'inherit', ...options });
+  const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true, ...options });
   if (result.error !== undefined) {
     throw new Error(`${command}: ${result.error.message}`);
   }
@@ -177,21 +185,36 @@ function npmInvocation() {
 // path, which is the module path in go.mod.
 const binaryVersionSymbol = 'github.com/hamzahraihan/antakarsa/internal/contract.BinaryVersion';
 
+// The -ldflags value for a release build: strip symbols and stamp the
+// release version. gui adds -H=windowsgui, which release builds set only
+// for Windows targets of the antakarsa-mcp sibling (never the console
+// antakarsa binary, never a default/source build).
+export function buildLdflags(version, gui = false) {
+  return `-s -w${gui ? ' -H=windowsgui' : ''} -X ${binaryVersionSymbol}=${version}`;
+}
+
 function buildAndPackage(version, outDir) {
   const releaseDir = join(outDir, version);
   mkdirSync(releaseDir, { recursive: true });
   for (const { goos, goarch } of TARGETS) {
     const binDir = join(releaseDir, 'bin', `${goos}-${goarch}`);
     mkdirSync(binDir, { recursive: true });
+    const buildEnv = { ...process.env, CGO_ENABLED: '0', GOOS: goos, GOARCH: goarch };
     run('go', [
       'build', '-trimpath',
-      '-ldflags', `-s -w -X ${binaryVersionSymbol}=${version}`,
+      '-ldflags', buildLdflags(version),
       '-o', join(binDir, binaryName(goos)),
       './cmd/antakarsa',
-    ], {
-      cwd: repoRoot,
-      env: { ...process.env, CGO_ENABLED: '0', GOOS: goos, GOARCH: goarch },
-    });
+    ], { cwd: repoRoot, env: buildEnv });
+    // The GUI-subsystem sibling ships beside antakarsa in every tarball
+    // and bundled layout, so hosts find it next to the resolved binary.
+    // windowsgui is a Windows-only subsystem flag.
+    run('go', [
+      'build', '-trimpath',
+      '-ldflags', buildLdflags(version, goos === 'windows'),
+      '-o', join(binDir, mcpBinaryName(goos)),
+      './cmd/antakarsa-mcp',
+    ], { cwd: repoRoot, env: buildEnv });
     run('tar', [
       '-czf', join(releaseDir, archiveName(version, goos, goarch)),
       '-C', releaseDir, join('bin', `${goos}-${goarch}`),
@@ -216,6 +239,16 @@ function buildAndPackage(version, outDir) {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     manifest.version = version;
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    // Bundled npm layout: drop the freshly built binaries (console and
+    // GUI sibling, every target) into the staged package's bin/, over
+    // any stale dev-tree copy the source copy carried along.
+    for (const { goos, goarch } of TARGETS) {
+      const stagedBin = join(staged, 'bin', `${goos}-${goarch}`);
+      mkdirSync(stagedBin, { recursive: true });
+      for (const name of [binaryName(goos), mcpBinaryName(goos)]) {
+        cpSync(join(releaseDir, 'bin', `${goos}-${goarch}`, name), join(stagedBin, name));
+      }
+    }
     run(npm.command, [...npm.args, 'pack', staged, '--pack-destination', releaseDir]);
     rmSync(stage, { recursive: true, force: true });
   }

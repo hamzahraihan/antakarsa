@@ -8,7 +8,9 @@ import test from 'node:test';
 import {
   archiveName,
   binaryName,
+  buildLdflags,
   formatSums,
+  mcpBinaryName,
   parseSums,
   sha256File,
   sumsLine,
@@ -32,7 +34,16 @@ function hash(content) {
 test('names binaries and archives per target', () => {
   assert.equal(binaryName('linux'), 'antakarsa');
   assert.equal(binaryName('windows'), 'antakarsa.exe');
+  assert.equal(mcpBinaryName('linux'), 'antakarsa-mcp');
+  assert.equal(mcpBinaryName('windows'), 'antakarsa-mcp.exe');
   assert.equal(archiveName('1.4.0', 'darwin', 'arm64'), 'antakarsa-1.4.0-darwin-arm64.tar.gz');
+});
+
+test('windowsgui ldflags apply only to the GUI sibling build', () => {
+  assert.match(buildLdflags('1.4.0', true), /-H=windowsgui/);
+  assert.match(buildLdflags('1.4.0', true), /BinaryVersion=1\.4\.0/);
+  assert.ok(!buildLdflags('1.4.0').includes('windowsgui'));
+  assert.ok(!buildLdflags('1.4.0', false).includes('-H='));
 });
 
 test('checksum lines round-trip through parseSums', () => {

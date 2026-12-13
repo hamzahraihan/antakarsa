@@ -3,13 +3,13 @@
 
 import { spawnSync } from "node:child_process";
 
-const ls = spawnSync("git", ["ls-files", "*.go"], { encoding: "utf8" });
+const ls = spawnSync("git", ["ls-files", "*.go"], { encoding: "utf8", windowsHide: true });
 if (ls.error || ls.status !== 0) {
   console.error("check-gofmt: git ls-files failed");
   process.exit(2);
 }
 const files = ls.stdout.split(/\r?\n/).filter(Boolean);
-const fmt = spawnSync("gofmt", ["-l", ...files], { encoding: "utf8" });
+const fmt = spawnSync("gofmt", ["-l", ...files], { encoding: "utf8", windowsHide: true });
 if (fmt.error || fmt.status !== 0) {
   console.error("check-gofmt: gofmt failed to run");
   process.exit(2);

@@ -16,7 +16,16 @@ dist/<version>/
   antakarsa-opencode-v2-plugin-<version>.tgz
   antakarsa-pi-plugin-<version>.tgz
   bin/<goos>-<goarch>/antakarsa[.exe]             the cross-compiled binaries
+  bin/<goos>-<goarch>/antakarsa-mcp[.exe]         the GUI-subsystem sibling (MCP/events/list-tasks/--version)
 ```
+
+Every target also builds `antakarsa-mcp` from `cmd/antakarsa-mcp`, beside
+`antakarsa` in the tarballs above and, for the plugin packages, in the
+bundled `bin/<goos>-<goarch>/` layout inside the npm packages. On Windows
+it is built with `-H=windowsgui`, so hosts that spawn it without honouring
+`windowsHide` still allocate no console window for it; on other platforms
+it is a plain build of the same entrypoint.
+On Windows the plugins require `antakarsa-mcp.exe` beside `antakarsa` (shipped by current releases) and fail with a clear error when it is missing, rather than spawning the console binary.
 
 Targets are linux, macOS (darwin) and windows on amd64 and arm64. The
 `SHA256SUMS` file covers every other file in the directory, the archives and the
@@ -57,7 +66,8 @@ host detection). The installer:
 1. verifies `SHA256SUMS` before touching the target, so a mismatch or a missing
    file refuses the install and leaves the previous installation intact;
 2. copies the platform binary to `<to>/bin/<goos>-<goarch>/` and a launcher copy
-   to `<to>/antakarsa[.exe]`, so the bundled lookup below finds it;
+   to `<to>/antakarsa[.exe]`, so the bundled lookup below finds it (and the
+   `antakarsa-mcp` sibling beside both, when the release ships it);
 3. writes `<to>/install.json` with the version, platform and binary path;
 4. stages everything beside `<to>` and renames it into place, so a failure never
    leaves a partial installation.

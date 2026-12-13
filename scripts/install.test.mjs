@@ -31,6 +31,7 @@ function release(t, files, extra = []) {
 }
 
 const platform = join('bin', 'linux-amd64', 'antakarsa');
+const platformMcp = join('bin', 'linux-amd64', 'antakarsa-mcp');
 
 test('installs the platform binary and a launcher copy atomically', (t) => {
   const from = release(t, { [platform]: 'linux-binary' });
@@ -44,6 +45,17 @@ test('installs the platform binary and a launcher copy atomically', (t) => {
   assert.equal(readFileSync(join(target, 'antakarsa'), 'utf8'), 'linux-binary');
   const manifest = JSON.parse(readFileSync(join(target, 'install.json'), 'utf8'));
   assert.deepEqual(manifest, { version: null, goos: 'linux', goarch: 'amd64', binary: platform });
+});
+
+test('installs the antakarsa-mcp sibling beside the binary when the release ships it', (t) => {
+  const from = release(t, { [platform]: 'linux-binary', [platformMcp]: 'linux-mcp-binary' });
+  const to = join(tempDir(t), 'install');
+
+  const result = install(from, to, { goos: 'linux', goarch: 'amd64' });
+
+  assert.equal(result.ok, true, result.problems.join('; '));
+  assert.equal(readFileSync(join(to, platformMcp), 'utf8'), 'linux-mcp-binary');
+  assert.equal(readFileSync(join(to, 'antakarsa-mcp'), 'utf8'), 'linux-mcp-binary');
 });
 
 test('records the requested release version in the manifest', (t) => {

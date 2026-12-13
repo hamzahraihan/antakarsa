@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { binaryName, verifyDir } from './release.mjs';
+import { binaryName, mcpBinaryName, verifyDir } from './release.mjs';
 
 function hostGoos(platform = process.platform) {
   if (platform === 'win32') {
@@ -54,6 +54,8 @@ export function install(from, to, options = {}) {
   const goarch = options.goarch === undefined || options.goarch === '' ? hostGoarch() : options.goarch;
   const binary = binaryName(goos);
   const relative = join('bin', `${goos}-${goarch}`, binary);
+  const mcpBinary = mcpBinaryName(goos);
+  const relativeMcp = join('bin', `${goos}-${goarch}`, mcpBinary);
 
   const verified = verifyDir(from, version);
   if (!verified.ok) {
@@ -69,6 +71,15 @@ export function install(from, to, options = {}) {
     mkdirSync(join(stage, 'bin', `${goos}-${goarch}`), { recursive: true });
     cpSync(source, join(stage, relative));
     cpSync(source, join(stage, binary));
+    // The GUI-subsystem sibling ships alongside in current releases;
+    // copy it to both places when present so an installed tree (and a
+    // PATH holding only the install root) resolves it beside antakarsa.
+    // Older release dirs without it install as before, on fallback.
+    const sourceMcp = join(from, relativeMcp);
+    if (existsSync(sourceMcp)) {
+      cpSync(sourceMcp, join(stage, relativeMcp));
+      cpSync(sourceMcp, join(stage, mcpBinary));
+    }
     writeFileSync(join(stage, 'install.json'), `${JSON.stringify({
       version: version === undefined ? null : version,
       goos,

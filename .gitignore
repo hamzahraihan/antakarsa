@@ -1,5 +1,7 @@
 .ak/
 .omo/
 /antakarsa.exe
+/antakarsa.exe~
+/antakarsa-mcp.exe
 dist/
 node_modules/
