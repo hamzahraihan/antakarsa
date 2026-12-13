@@ -12,7 +12,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { indicatorFor, startEventStream, type EventStream, type Indicator } from "./events.ts";
 import { checkContractVersion, checkHostVersion } from "./version.ts";
@@ -74,8 +74,127 @@ export function bundledBinaryPath(packageRoot: string, platform: string, arch: s
   return join(packageRoot, "bin", `${target.os}-${target.arch}`, name);
 }
 
+/**
+ * The GUI-subsystem sibling's file name for a platform. On Windows the
+ * release builds antakarsa-mcp.exe with -H=windowsgui, so a host that
+ * spawns it (ignoring windowsHide, as Bun hosts have been observed to)
+ * allocates no console window and no paired conhost for it.
+ */
+export function mcpBinaryName(platform: string = process.platform): string {
+  return platform === "win32" ? "antakarsa-mcp.exe" : "antakarsa-mcp";
+}
+
+/** Where a release drops the bundled GUI-subsystem binary in the plugin package. */
+export function bundledMcpBinaryPath(packageRoot: string, platform: string, arch: string): string {
+  const target = goPlatform(platform, arch);
+  return join(packageRoot, "bin", `${target.os}-${target.arch}`, mcpBinaryName(platform));
+}
+
+/**
+ * Finds the antakarsa-mcp sibling next to a resolved antakarsa binary
+ * when one exists: beside a path binary (ANTAKARSA_BIN or bundled), or in
+ * the PATH directory that holds a bare-name binary. Returns undefined
+ * when there is no sibling, so resolveMcpBinary can fall back to the
+ * console binary off Windows or fail closed on Windows.
+ */
+export function siblingMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+): string | undefined {
+  const name = mcpBinaryName(platform);
+  if (binary.includes("/") || binary.includes("\\")) {
+    const sibling = join(dirname(binary), name);
+    return existsSync(sibling) ? sibling : undefined;
+  }
+  const pathValue = env.PATH ?? env.Path ?? "";
+  for (const dir of pathValue.split(delimiter)) {
+    if (dir === "") {
+      continue;
+    }
+    const sibling = join(dir, name);
+    if (existsSync(sibling)) {
+      return sibling;
+    }
+  }
+  return undefined;
+}
+
+/** The clear error a sibling-missing Windows install gets instead of a console spawn. */
+function missingMcpSiblingError(binary: string): Error {
+  return new Error(
+    `antakarsa-mcp.exe sibling not found for ${binary}: on Windows the plugins require antakarsa-mcp.exe beside antakarsa (shipped by current releases) and never spawn the console binary. ` +
+      "Reinstall/update Antakarsa, or point ANTAKARSA_BIN at an install containing the sibling.",
+  );
+}
+
+/**
+ * The binary to spawn for MCP, events, list-tasks and --version: the GUI
+ * sibling when present. On Windows there is no fallback to the console
+ * binary — a missing sibling throws, because spawning the console binary
+ * flashes a window on hosts that ignore windowsHide. Off Windows the
+ * console binary itself is spawned, as before.
+ */
+export function resolveMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+): string {
+  const sibling = siblingMcpBinary(binary, env, platform);
+  if (sibling !== undefined) {
+    return sibling;
+  }
+  if (platform === "win32") {
+    throw missingMcpSiblingError(binary);
+  }
+  return binary;
+}
+
 function packageRoot(): string {
   return dirname(dirname(fileURLToPath(import.meta.url)));
+}
+
+// PATH probe results, cached for the process lifetime per
+// platform/PATH/probe-target: setup re-runs must not re-spawn `--version`
+// just to rediscover a binary that was already on PATH (or already not).
+// ANTAKARSA_BIN and the bundled path are rechecked on every call and
+// never reach this cache. On Windows the probe never spawns the bare
+// console `antakarsa`: it probes the GUI sibling found by a PATH-dir
+// existsSync search, and when only the console exe is on PATH it reports
+// presence by existsSync alone, so locateBinary still returns the bare
+// name and resolveMcpBinary then throws the sibling-missing error.
+const pathProbeResults = new Map<string, boolean>();
+
+function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
+  const pathValue = env.PATH ?? env.Path ?? "";
+  return pathValue
+    .split(delimiter)
+    .some(
+      (dir) =>
+        dir !== "" &&
+        (existsSync(join(dir, "antakarsa.exe")) || existsSync(join(dir, "antakarsa"))),
+    );
+}
+
+function pathProbeCached(env: NodeJS.ProcessEnv, platform: string): boolean {
+  const sibling = platform === "win32" ? siblingMcpBinary("antakarsa", env, platform) : undefined;
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}|${sibling ?? ""}`;
+  const cached = pathProbeResults.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let result: boolean;
+  if (platform === "win32") {
+    result =
+      sibling !== undefined
+        ? spawnSync(sibling, ["--version", "--json"], { encoding: "utf8", windowsHide: true }).status === 0
+        : consoleBinaryOnPath(env);
+  } else {
+    const probe = spawnSync("antakarsa", ["--version", "--json"], { encoding: "utf8", windowsHide: true });
+    result = probe.status === 0;
+  }
+  pathProbeResults.set(cacheKey, result);
+  return result;
 }
 
 /**
@@ -95,8 +214,7 @@ export function locateBinary(
   if (existsSync(bundled)) {
     return bundled;
   }
-  const probe = spawnSync("antakarsa", ["--version", "--json"], { encoding: "utf8" });
-  if (probe.status === 0) {
+  if (pathProbeCached(env, platform) === true) {
     return "antakarsa";
   }
   throw new Error(
@@ -120,6 +238,33 @@ export function probeContractVersion(binary: string): string {
   if (typeof version !== "string" || version === "") {
     throw new Error("antakarsa --version did not report a contract_version");
   }
+  return version;
+}
+
+// Successful probe results, module-level and keyed by the probe function
+// itself: the default probe is one stable function, so repeated setup()
+// calls in this process reuse its result instead of re-spawning
+// `--version` every time. Tests inject a fresh probe function per plugin,
+// so their expectations are never served a stale entry from another test.
+// A probe that throws is not cached: a later setup may retry it.
+const probeResults = new WeakMap<(binary: string) => string, Map<string, string>>();
+
+/** Runs a contract probe, serving repeated probes of one binary from the module cache. */
+export function cachedProbeContractVersion(
+  probe: (binary: string) => string,
+  binary: string,
+): string {
+  let byBinary = probeResults.get(probe);
+  if (byBinary === undefined) {
+    byBinary = new Map<string, string>();
+    probeResults.set(probe, byBinary);
+  }
+  const cached = byBinary.get(binary);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const version = probe(binary);
+  byBinary.set(binary, version);
   return version;
 }
 
@@ -152,6 +297,13 @@ export function readOptions(raw: Readonly<Record<string, unknown>>): AntakarsaOp
  * Builds the plugin. `createPlugin` exists so a test can replace the version
  * probe and the indicator sink; the default export is the real plugin.
  */
+// Registrations already made in this process, keyed by the host's mcp
+// object: setup() re-runs (host reloads) must not re-register and reload
+// the same server again — observed live, five identical `mcp` children in
+// 26s from one host. The entry records which binary was registered so a
+// setup pointing at a different binary still re-registers.
+const sharedRegistrations = new WeakMap<object, { readonly binary: string; readonly registration: Registration }>();
+
 export function createPlugin(deps: Dependencies = { probeContractVersion }): Plugin {
   return {
     id: PLUGIN_ID,
@@ -160,18 +312,31 @@ export function createPlugin(deps: Dependencies = { probeContractVersion }): Plu
       checkHostVersion(context.app.version);
 
       const binary = options.binary ?? locateBinary();
-      checkContractVersion(deps.probeContractVersion(binary));
+      // Spawn the GUI-subsystem sibling for MCP, events, list-tasks and
+      // the version probe. On Windows resolveMcpBinary throws instead of
+      // falling back when no sibling can be resolved.
+      const mcpBinary = resolveMcpBinary(binary);
+      checkContractVersion(cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
 
-      const registration = await context.mcp.transform((editor) => {
-        editor.set(MCP_SERVER_NAME, { type: "local", command: [binary, "mcp"] });
-      });
-      await context.mcp.reload();
+      const existing = sharedRegistrations.get(context.mcp);
+      let registration: Registration;
+      let ownsRegistration = false;
+      if (existing !== undefined && existing.binary === mcpBinary) {
+        registration = existing.registration;
+      } else {
+        registration = await context.mcp.transform((editor) => {
+          editor.set(MCP_SERVER_NAME, { type: "local", command: [mcpBinary, "mcp"] });
+        });
+        await context.mcp.reload();
+        sharedRegistrations.set(context.mcp, { binary: mcpBinary, registration });
+        ownsRegistration = true;
+      }
 
       let stream: EventStream | undefined;
       const repoRoot = options.repoRoot ?? context.location?.directory;
       if (options.followEvents !== false && repoRoot !== undefined) {
         stream = startEventStream({
-          binary,
+          binary: mcpBinary,
           repoRoot,
           fromEnd: true,
           onEvent: (event) => {
@@ -185,6 +350,15 @@ export function createPlugin(deps: Dependencies = { probeContractVersion }): Plu
 
       return async () => {
         stream?.stop();
+        if (!ownsRegistration) {
+          // A repeated setup shares the first setup's registration; its
+          // cleanup must not dispose the registration the other setups
+          // still rely on. The owning setup disposes it (below).
+          return;
+        }
+        if (sharedRegistrations.get(context.mcp)?.registration === registration) {
+          sharedRegistrations.delete(context.mcp);
+        }
         await registration.dispose();
         await context.mcp.reload();
       };

@@ -1,10 +1,16 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mapWorktreePath } from "../src/binding.ts";
-import { createPlugin, bundledBinaryPath } from "../src/index.ts";
+import {
+  createPlugin,
+  bundledBinaryPath,
+  bundledMcpBinaryPath,
+  mcpBinaryName,
+  resolveMcpBinary,
+} from "../src/index.ts";
 import type { HostApi, McpServerConfig } from "../src/index.ts";
 import { checkContractVersion } from "../src/version.ts";
 
@@ -40,7 +46,15 @@ function fakeHost(): CapturedHost {
 function fakeBinary(dir: string): string {
   const path = join(dir, process.platform === "win32" ? "antakarsa.exe" : "antakarsa");
   writeFileSync(path, "fake antakarsa binary");
+  // A real install ships the GUI sibling beside the console binary, and
+  // registration must use it — including on Windows, where a
+  // sibling-missing binary now refuses instead of falling back.
+  writeFileSync(join(dir, mcpBinaryName()), "fake gui binary");
   return path;
+}
+
+function siblingOf(binary: string): string {
+  return join(dirname(binary), mcpBinaryName());
 }
 
 function withFakeBinary(run: (binary: string) => void): void {
@@ -72,9 +86,54 @@ test("registers the MCP server with the exact command and args", () => {
     const registration = captured.registrations[0];
     assert.ok(registration !== undefined);
     assert.equal(registration.name, "antakarsa");
-    assert.equal(registration.config.command, binary);
+    assert.equal(registration.config.command, siblingOf(binary));
     assert.deepEqual(registration.config.args, ["mcp"]);
   });
+});
+
+test("registers the antakarsa-mcp sibling when one sits beside the binary", () => {
+  withFakeBinary((binary) => {
+    const sibling = join(
+      dirname(binary),
+      process.platform === "win32" ? "antakarsa-mcp.exe" : "antakarsa-mcp",
+    );
+    writeFileSync(sibling, "fake gui binary");
+    const captured = fakeHost();
+    createPlugin({
+      repoRoot: "/repo",
+      worktreePath: "/repo/.ak/worktree-a",
+      contractVersion: "1.11.0",
+    })(captured.host);
+    assert.equal(captured.registrations.length, 1);
+    assert.equal(captured.registrations[0]?.config.command, sibling);
+    assert.deepEqual(captured.registrations[0]?.config.args, ["mcp"]);
+  });
+});
+
+test("repeated invocation on one host registers the MCP server only once", () => {
+  withFakeBinary((binary) => {
+    const captured = fakeHost();
+    const plugin = createPlugin({
+      repoRoot: "/repo",
+      worktreePath: "/repo/.ak/worktree-a",
+      contractVersion: "1.11.0",
+    });
+    plugin(captured.host);
+    plugin(captured.host);
+    assert.equal(captured.registrations.length, 1);
+    assert.equal(captured.registrations[0]?.config.command, siblingOf(binary));
+  });
+});
+
+test("bundled MCP binary path uses the Go platform names a release ships", () => {
+  assert.equal(
+    bundledMcpBinaryPath("/pkg", "linux", "x64"),
+    join("/pkg", "bin", "linux-amd64", "antakarsa-mcp"),
+  );
+  assert.equal(
+    bundledMcpBinaryPath("/pkg", "win32", "x64"),
+    join("/pkg", "bin", "windows-amd64", "antakarsa-mcp.exe"),
+  );
 });
 
 test("contract mismatch names the detected and supported versions", () => {
@@ -132,6 +191,94 @@ test("binding maps an exact prefix and rejects escapes", () => {
     () => mapWorktreePath(repoRoot, worktree, join(tmpdir(), "antakarsa-repo-evil", "a.ts")),
     /escapes/,
   );
+});
+
+test("resolveMcpBinary throws on win32 when no antakarsa-mcp.exe sibling exists", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-resolve-"));
+  try {
+    const binary = join(dir, "antakarsa.exe");
+    writeFileSync(binary, "console binary");
+    assert.throws(() => resolveMcpBinary(binary, {}, "win32"), /antakarsa-mcp\.exe/);
+    assert.throws(() => resolveMcpBinary(binary, {}, "win32"), /ANTAKARSA_BIN/);
+    assert.throws(() => resolveMcpBinary(binary, {}, "win32"), /[Rr]einstall\/update Antakarsa/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveMcpBinary falls back to the console binary off win32 when the sibling is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-resolve-"));
+  try {
+    const binary = join(dir, "antakarsa");
+    writeFileSync(binary, "console binary");
+    assert.equal(resolveMcpBinary(binary, {}, "linux"), binary);
+    assert.equal(resolveMcpBinary(binary, {}, "darwin"), binary);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveMcpBinary finds antakarsa-mcp.exe on PATH for a bare binary on win32", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-"));
+  try {
+    writeFileSync(join(dir, "antakarsa.exe"), "console binary");
+    const sibling = join(dir, "antakarsa-mcp.exe");
+    writeFileSync(sibling, "gui binary");
+    assert.equal(resolveMcpBinary("antakarsa", { PATH: dir }, "win32"), sibling);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveMcpBinary throws on win32 when only the console exe is on PATH for a bare binary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-"));
+  try {
+    writeFileSync(join(dir, "antakarsa.exe"), "console binary");
+    assert.throws(() => resolveMcpBinary("antakarsa", { PATH: dir }, "win32"), /antakarsa-mcp\.exe/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("registers the sibling on PATH for a PATH-only binary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-only-"));
+  const previousBin = process.env["ANTAKARSA_BIN"];
+  const previousPath = process.env["PATH"];
+  const previousPathTitle = process.env["Path"];
+  try {
+    writeFileSync(join(dir, "antakarsa"), "console binary");
+    const sibling = join(dir, mcpBinaryName());
+    writeFileSync(sibling, "gui binary");
+    const existing = previousPath ?? previousPathTitle ?? "";
+    process.env["ANTAKARSA_BIN"] = "antakarsa";
+    process.env["PATH"] = existing === "" ? dir : `${dir}${delimiter}${existing}`;
+    const captured = fakeHost();
+    createPlugin({
+      repoRoot: "/repo",
+      worktreePath: "/repo/.ak/worktree-a",
+      contractVersion: "1.11.0",
+    })(captured.host);
+    assert.equal(captured.registrations.length, 1);
+    assert.equal(captured.registrations[0]?.config.command, sibling);
+    assert.deepEqual(captured.registrations[0]?.config.args, ["mcp"]);
+  } finally {
+    if (previousBin === undefined) {
+      delete process.env["ANTAKARSA_BIN"];
+    } else {
+      process.env["ANTAKARSA_BIN"] = previousBin;
+    }
+    if (previousPath === undefined) {
+      delete process.env["PATH"];
+    } else {
+      process.env["PATH"] = previousPath;
+    }
+    if (previousPathTitle === undefined) {
+      delete process.env["Path"];
+    } else {
+      process.env["Path"] = previousPathTitle;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("plugin registers a path mapper into the worktree", () => {

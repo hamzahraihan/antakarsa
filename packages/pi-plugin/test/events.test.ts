@@ -128,6 +128,36 @@ test("startEventStream reads records from the child and resolves done", async ()
   }
 });
 
+test("starting a new stream stops the previous one (one events child per process)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-events-singleton-"));
+  try {
+    // A stream that never ends on its own: only stop() (or the next
+    // startEventStream, which stops it) can resolve its done promise.
+    const script = join(dir, "fake-stream-forever.mjs");
+    writeFileSync(
+      script,
+      `import { writeSync } from "node:fs";\n` +
+        `writeSync(1, ${JSON.stringify(JSON.stringify(event({ id: 1 })) + "\n")});\n` +
+        `setInterval(() => {}, 1000);\n`,
+    );
+    const env = { NODE_OPTIONS: `--import ${pathToFileURL(script).href}` };
+    const first = startEventStream({ binary: process.execPath, repoRoot: dir, onEvent: () => {}, env });
+    const second = startEventStream({ binary: process.execPath, repoRoot: dir, onEvent: () => {}, env });
+    try {
+      const firstDone = await Promise.race([
+        first.done.then(() => "stopped" as const),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5000)),
+      ]);
+      assert.equal(firstDone, "stopped", "starting the second stream must stop the first");
+    } finally {
+      second.stop();
+      await second.done;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // runBinary runs a command and fails the test with its output on a non-zero
 // exit. It is used for git and for the real antakarsa binary in CI.
 function runBinary(command: string, args: string[], cwd: string): string {

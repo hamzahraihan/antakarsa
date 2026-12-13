@@ -18,9 +18,11 @@
 import { createElement, insert } from "@opentui/solid";
 import { indicatorFor, startEventStream, type EventStream, type Indicator } from "./events.ts";
 import {
+  cachedProbeContractVersion,
   locateBinary,
   probeContractVersion,
   readOptions,
+  resolveMcpBinary,
   type AntakarsaOptions,
 } from "./index.ts";
 import {
@@ -158,7 +160,11 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       checkHostVersion(context.app.version);
 
       const binary = options.binary ?? locateBinary();
-      checkContractVersion(deps.probeContractVersion(binary));
+      // The GUI-subsystem sibling serves the probe, the event stream and
+      // every list-tasks refresh below: spawning the console binary per
+      // refresh flashes a window on hosts that ignore windowsHide.
+      const mcpBinary = resolveMcpBinary(binary);
+      checkContractVersion(cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
 
       const [state, setState] = context.storage.memory<SidebarState>(STATE_KEY, {
         initial: { summary: "" },
@@ -187,7 +193,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
         const gen = ++generation;
         let pending: Promise<TaskRow[]>;
         try {
-          pending = deps.listTasks(binary, repoRoot);
+          pending = deps.listTasks(mcpBinary, repoRoot);
         } catch {
           return;
         }
@@ -232,7 +238,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
         }
         let tasks: TaskRow[];
         try {
-          tasks = await deps.listTasks(binary, repoRoot);
+          tasks = await deps.listTasks(mcpBinary, repoRoot);
         } catch {
           context.ui.toast.show({
             title: "Antakarsa",
@@ -290,7 +296,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       let stream: EventStream | undefined;
       if (options.followEvents !== false && repoRoot !== undefined) {
         stream = deps.startStream({
-          binary,
+          binary: mcpBinary,
           repoRoot,
           fromEnd: true,
           onEvent: (event) => {

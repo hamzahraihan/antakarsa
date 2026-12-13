@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mapWorktreePath } from "./binding.ts";
 import { checkContractVersion } from "./version.ts";
@@ -40,36 +40,163 @@ export function bundledBinaryPath(packageRoot: string, platform: string, arch: s
   return join(packageRoot, "bin", `${goos}-${goarch}`, executable);
 }
 
-function bundledBinary(): string {
+/**
+ * The GUI-subsystem sibling's file name for a platform. On Windows the
+ * release builds antakarsa-mcp.exe with -H=windowsgui, so a host that
+ * spawns it (ignoring windowsHide) allocates no console window for it.
+ */
+export function mcpBinaryName(platform: string = process.platform): string {
+  return platform === "win32" ? "antakarsa-mcp.exe" : "antakarsa-mcp";
+}
+
+/** Where a release drops the bundled GUI-subsystem binary in the plugin package. */
+export function bundledMcpBinaryPath(packageRoot: string, platform: string, arch: string): string {
+  const goos = platform === "win32" ? "windows" : platform;
+  const goarch = arch === "x64" ? "amd64" : arch;
+  return join(packageRoot, "bin", `${goos}-${goarch}`, mcpBinaryName(platform));
+}
+
+/**
+ * Finds the antakarsa-mcp sibling next to a resolved antakarsa binary
+ * when one exists: beside a path binary (ANTAKARSA_BIN or bundled), or in
+ * the PATH directory that holds a bare-name binary. Returns undefined
+ * when there is no sibling, so resolveMcpBinary can fall back to the
+ * console binary off Windows or fail closed on Windows.
+ */
+export function siblingMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+): string | undefined {
+  const name = mcpBinaryName(platform);
+  if (binary.includes("/") || binary.includes("\\")) {
+    const sibling = join(dirname(binary), name);
+    return existsSync(sibling) ? sibling : undefined;
+  }
+  const pathValue = env.PATH ?? env.Path ?? "";
+  for (const dir of pathValue.split(delimiter)) {
+    if (dir === "") {
+      continue;
+    }
+    const sibling = join(dir, name);
+    if (existsSync(sibling)) {
+      return sibling;
+    }
+  }
+  return undefined;
+}
+
+/** The clear error a sibling-missing Windows install gets instead of a console spawn. */
+function missingMcpSiblingError(binary: string): Error {
+  return new Error(
+    `antakarsa-mcp.exe sibling not found for ${binary}: on Windows the plugins require antakarsa-mcp.exe beside antakarsa (shipped by current releases) and never spawn the console binary. ` +
+      "Reinstall/update Antakarsa, or point ANTAKARSA_BIN at an install containing the sibling.",
+  );
+}
+
+/**
+ * The binary to spawn for MCP: the GUI sibling when present. On Windows
+ * there is no fallback to the console binary — a missing sibling throws,
+ * because spawning the console binary flashes a window on hosts that
+ * ignore windowsHide. Off Windows the console binary itself is used, as
+ * before.
+ */
+export function resolveMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+): string {
+  const sibling = siblingMcpBinary(binary, env, platform);
+  if (sibling !== undefined) {
+    return sibling;
+  }
+  if (platform === "win32") {
+    throw missingMcpSiblingError(binary);
+  }
+  return binary;
+}
+
+function bundledBinary(platform: string = process.platform, arch: string = process.arch): string {
   const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  return bundledBinaryPath(packageRoot, process.platform, process.arch);
+  return bundledBinaryPath(packageRoot, platform, arch);
 }
 
-function isOnPath(): boolean {
-  const result = spawnSync("antakarsa", ["--version", "--json"], { encoding: "utf8" });
-  return result.error === undefined && result.status === 0;
+// PATH probe results, cached for the process lifetime per
+// platform/PATH/probe-target so repeated plugin invocations do not
+// re-spawn `--version` to rediscover it. On Windows the probe never
+// spawns the bare console `antakarsa`: it probes the GUI sibling found
+// by a PATH-dir existsSync search, and when only the console exe is on
+// PATH it reports presence by existsSync alone, so locateBinary still
+// returns the bare name and resolveMcpBinary then throws the
+// sibling-missing error.
+const pathProbeResults = new Map<string, boolean>();
+
+function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
+  const pathValue = env.PATH ?? env.Path ?? "";
+  return pathValue
+    .split(delimiter)
+    .some(
+      (dir) =>
+        dir !== "" &&
+        (existsSync(join(dir, "antakarsa.exe")) || existsSync(join(dir, "antakarsa"))),
+    );
 }
 
-export function locateBinary(): string {
-  const fromEnv = process.env["ANTAKARSA_BIN"];
+function isOnPath(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): boolean {
+  const sibling = platform === "win32" ? siblingMcpBinary("antakarsa", env, platform) : undefined;
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}|${sibling ?? ""}`;
+  const cached = pathProbeResults.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let result: boolean;
+  if (platform === "win32" && sibling !== undefined) {
+    const probe = spawnSync(sibling, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
+    result = probe.error === undefined && probe.status === 0;
+  } else if (platform === "win32") {
+    result = consoleBinaryOnPath(env);
+  } else {
+    const probe = spawnSync("antakarsa", ["--version", "--json"], { encoding: "utf8", windowsHide: true });
+    result = probe.error === undefined && probe.status === 0;
+  }
+  pathProbeResults.set(cacheKey, result);
+  return result;
+}
+
+export function locateBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+  arch: string = process.arch,
+): string {
+  const fromEnv = env["ANTAKARSA_BIN"];
   if (fromEnv !== undefined && fromEnv !== "") {
     return fromEnv;
   }
-  const bundled = bundledBinary();
+  const bundled = bundledBinary(platform, arch);
   if (existsSync(bundled)) {
     return bundled;
   }
-  if (isOnPath()) {
+  if (isOnPath(env, platform)) {
     return "antakarsa";
   }
   throw new Error("antakarsa binary not found: set ANTAKARSA_BIN or install the bundled package");
 }
 
+// Binaries already registered with each host's mcp object in this
+// process. A host that re-invokes the plugin must not accumulate
+// duplicate MCP registrations (observed live on the OpenCode host:
+// repeated identical `mcp` children): only the first invocation per
+// host registers, and a later one pointing at a different binary does.
+const registeredBinaries = new WeakMap<object, string>();
+
 export function createPlugin(options: PluginOptions): Plugin {
   return (host) => {
     checkContractVersion(options.contractVersion);
-    const binary = locateBinary();
-    host.mcp.register("antakarsa", { command: binary, args: ["mcp"] });
+    const binary = resolveMcpBinary(locateBinary());
+    if (registeredBinaries.get(host.mcp) !== binary) {
+      host.mcp.register("antakarsa", { command: binary, args: ["mcp"] });
+      registeredBinaries.set(host.mcp, binary);
+    }
     host.hooks.mapPath((inputPath) =>
       mapWorktreePath(options.repoRoot, options.worktreePath, inputPath),
     );

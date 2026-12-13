@@ -112,10 +112,21 @@ export function indicatorFor(event: TaskEvent): Indicator | undefined {
   return undefined;
 }
 
+// The single active stream for this process, if any. Hosts reload plugins
+// without always running the previous setup's cleanup, and every setup
+// started its own `events --follow` child: the orphans accumulated (each
+// with its own console window on Windows). Starting a new stream now
+// stops the previous one first, so a process holds at most one events
+// child however often setup re-runs.
+let activeStream: EventStream | undefined;
+
 // startEventStream follows the task event stream until stop() is called. A
 // host calls it from its own lifecycle hook: the shim has no cleanup hook of
-// its own, so it never starts a child without one.
+// its own, so it never starts a child without one. It is a singleton: any
+// stream still active in this process is stopped before the new child is
+// spawned.
 export function startEventStream(options: StreamOptions): EventStream {
+  activeStream?.stop();
   const args = ["events", "--repo", options.repoRoot, "--json", "--follow"];
   if (options.taskId !== undefined) {
     args.push("--task-id", options.taskId);
@@ -143,20 +154,29 @@ export function startEventStream(options: StreamOptions): EventStream {
       emit(line);
     }
   });
+  let stream: EventStream;
   const done = new Promise<void>((resolve) => {
     const finish = (): void => {
       for (const line of buffer.flush()) {
         emit(line);
+      }
+      if (activeStream === stream) {
+        activeStream = undefined;
       }
       resolve();
     };
     child.once("close", finish);
     child.once("error", finish);
   });
-  return {
+  stream = {
     stop() {
       child.kill();
+      if (activeStream === stream) {
+        activeStream = undefined;
+      }
     },
     done,
   };
+  activeStream = stream;
+  return stream;
 }

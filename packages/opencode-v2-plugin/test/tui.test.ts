@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { mcpBinaryName } from "../src/index.ts";
 import type { StreamOptions, TaskEvent } from "../src/events.ts";
 import type { TaskRow } from "../src/tasks.ts";
 import {
@@ -54,6 +58,15 @@ function createTextElement(content: string): unknown {
   return { tag: "text", content };
 }
 
+// A fake install holding both the console binary and its GUI sibling, as a
+// real install does. Tests that pass "/opt/antakarsa" are pointed at this
+// pair so their expectations hold on every host — including Windows, where
+// a sibling-missing binary now refuses to spawn instead of falling back.
+const fakeInstallDir = mkdtempSync(join(tmpdir(), "antakarsa-tui-fake-install-"));
+const fakeBinary = join(fakeInstallDir, process.platform === "win32" ? "antakarsa.exe" : "antakarsa");
+writeFileSync(fakeBinary, "console binary");
+writeFileSync(join(fakeInstallDir, mcpBinaryName()), "gui binary");
+
 interface Recorded {
   readonly toasts: ToastOptions[];
   readonly claims: SlotClaim[];
@@ -78,10 +91,12 @@ function tuiContext(
     dialogs: [],
     selectResult: undefined,
   };
+  const resolvedOptions =
+    options.binary === "/opt/antakarsa" ? { ...options, binary: fakeBinary } : options;
   const context: TuiContext = {
     app: { version },
     location: { directory: "/repo" },
-    options,
+    options: resolvedOptions,
     storage: {
       memory<Value extends object>(_key: string, { initial }: { readonly initial: Value }) {
         return [initial, (mutation: (draft: Value) => void) => mutation(initial)];
@@ -378,6 +393,73 @@ test("followEvents false starts no stream, and an unknown option is refused", ()
     () => plugin.setup(tuiContext("2.4.3", { sandbox: true }).context),
     /unknown antakarsa plugin option sandbox/,
   );
+});
+
+test("the task list is read from the GUI sibling beside the binary, not the console binary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-tui-"));
+  try {
+    const binary = join(dir, process.platform === "win32" ? "antakarsa.exe" : "antakarsa");
+    const sibling = join(dir, mcpBinaryName());
+    writeFileSync(sibling, "");
+    let listedWith: string | undefined;
+    const plugin = createTuiPlugin({
+      probeContractVersion: () => "1.11.0",
+      createTextElement,
+      listTasks: async (listedBinary) => {
+        listedWith = listedBinary;
+        return [];
+      },
+      startStream() {
+        return { stop() {}, done: Promise.resolve() };
+      },
+    });
+    plugin.setup(tuiContext("2.4.3", { binary }).context);
+    assert.equal(listedWith, sibling);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a PATH-only binary resolves to the sibling on PATH for list-tasks and events", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-tui-path-only-"));
+  const previousPath = process.env["PATH"];
+  const previousPathTitle = process.env["Path"];
+  try {
+    writeFileSync(join(dir, "antakarsa"), "console binary");
+    const sibling = join(dir, mcpBinaryName());
+    writeFileSync(sibling, "gui binary");
+    const existing = previousPath ?? previousPathTitle ?? "";
+    process.env["PATH"] = existing === "" ? dir : `${dir}${delimiter}${existing}`;
+    let listedWith: string | undefined;
+    let streamedWith: string | undefined;
+    const plugin = createTuiPlugin({
+      probeContractVersion: () => "1.11.0",
+      createTextElement,
+      listTasks: async (listedBinary) => {
+        listedWith = listedBinary;
+        return [];
+      },
+      startStream(options) {
+        streamedWith = options.binary;
+        return { stop() {}, done: Promise.resolve() };
+      },
+    });
+    plugin.setup(tuiContext("2.4.3", { binary: "antakarsa" }).context);
+    assert.equal(listedWith, sibling, "list-tasks must use the PATH sibling");
+    assert.equal(streamedWith, sibling, "the event stream must use the PATH sibling");
+  } finally {
+    if (previousPath === undefined) {
+      delete process.env["PATH"];
+    } else {
+      process.env["PATH"] = previousPath;
+    }
+    if (previousPathTitle === undefined) {
+      delete process.env["Path"];
+    } else {
+      process.env["Path"] = previousPathTitle;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("toastFor maps the indicator level onto a toast variant", () => {
