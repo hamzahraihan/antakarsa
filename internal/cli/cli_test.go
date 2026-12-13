@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"io"
@@ -94,6 +94,84 @@ func TestHandleListTasksWithoutDatabaseIsReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
 		t.Errorf("stat .ak after list-tasks: err = %v, want not-exist (no .ak, DB or WAL created)", err)
+	}
+}
+
+// captureStdout runs fn with os.Stdout redirected to a pipe and returns
+// what it wrote, so the RunMCP dispatch can be tested in-process.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	fn()
+	os.Stdout = oldStdout
+	if err := w.Close(); err != nil {
+		t.Fatalf("close pipe writer: %v", err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read captured stdout: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Errorf("close pipe reader: %v", err)
+	}
+	return string(out)
+}
+
+// TestRunMCPVersionMatchesRun pins that the antakarsa-mcp binary reports
+// the same --version output as antakarsa: hosts probe both paths with the
+// identical command and parse the identical fields.
+func TestRunMCPVersionMatchesRun(t *testing.T) {
+	plain := captureStdout(t, func() { Run([]string{"--version"}) })
+	mcpPlain := captureStdout(t, func() { RunMCP([]string{"--version"}) })
+	if mcpPlain != plain {
+		t.Errorf("RunMCP --version = %q, want identical to Run --version %q", mcpPlain, plain)
+	}
+	mcpJSON := captureStdout(t, func() { RunMCP([]string{"--version", "--json"}) })
+	runJSON := captureStdout(t, func() { Run([]string{"--version", "--json"}) })
+	if mcpJSON != runJSON {
+		t.Errorf("RunMCP --version --json = %q, want identical to Run %q", mcpJSON, runJSON)
+	}
+	if !strings.Contains(mcpJSON, `"contract_version"`) {
+		t.Errorf("RunMCP --version --json = %q, want a contract_version field", mcpJSON)
+	}
+}
+
+// TestRunEventsWithoutDatabaseIsEmpty pins that the events path offered by
+// RunMCP is the same read-only stream: in a repo with no database it emits
+// nothing and creates nothing, like the console binary.
+func TestRunEventsWithoutDatabaseIsEmpty(t *testing.T) {
+	root := t.TempDir()
+	out := captureStdout(t, func() { RunMCP([]string{"events", "--repo", root, "--json"}) })
+	if out != "" {
+		t.Errorf("RunMCP events on a fresh repo = %q, want empty", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
+		t.Errorf("stat .ak after RunMCP events: err = %v, want not-exist", err)
+	}
+}
+
+// TestRunMCPListTasksMatchesRun pins that the antakarsa-mcp binary offers
+// list-tasks with output identical to the console binary: the TUI spawns
+// list-tasks on every refresh, and a refusal there would force it back to
+// the console binary (a flashing window on a GUI host). On a repo with no
+// database both print the empty list and create nothing.
+func TestRunMCPListTasksMatchesRun(t *testing.T) {
+	root := t.TempDir()
+	want := captureStdout(t, func() { Run([]string{"list-tasks", "--repo", root, "--json"}) })
+	got := captureStdout(t, func() { RunMCP([]string{"list-tasks", "--repo", root, "--json"}) })
+	if got != want {
+		t.Errorf("RunMCP list-tasks --json = %q, want identical to Run %q", got, want)
+	}
+	if !strings.Contains(got, `"tasks": []`) {
+		t.Errorf("RunMCP list-tasks --json = %q, want an empty task list", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
+		t.Errorf("stat .ak after RunMCP list-tasks: err = %v, want not-exist", err)
 	}
 }
 
