@@ -8,6 +8,7 @@ test("step list mirrors the fast subset of CI", () => {
     "go build",
     "go vet",
     "gofmt (tracked files)",
+    "bundled binary contract",
     "go test",
     "root typecheck",
     "root lint",
@@ -32,7 +33,7 @@ test("--skip-tests drops test steps only", () => {
 
 test("--skip-go and --skip-ts partition the steps", () => {
   assert.ok(stepList(["--skip-go"]).every((s) => !s.name.startsWith("go")));
-  assert.ok(stepList(["--skip-ts"]).every((s) => s.name.startsWith("go") || s.name.startsWith("gofmt") || s.name.startsWith("staticcheck")));
+  assert.ok(stepList(["--skip-ts"]).every((s) => s.name.startsWith("go") || s.name.startsWith("gofmt") || s.name.startsWith("staticcheck") || s.name.startsWith("bundled")));
 });
 
 test("e2eFixturesChanged sees working-tree and last-commit test/ changes", () => {

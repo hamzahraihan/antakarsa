@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -70,6 +71,46 @@ type Report struct {
 	// AgentsError reports a malformed definition file; the remaining agents
 	// are still reported.
 	AgentsError string `json:"agents_error,omitempty"`
+	// candidates is diagnostic detail behind Text(): every binary the
+	// lookup considered, in lookup order, with the versions each one
+	// reported. The JSON fields above carry the chosen candidate's
+	// probed versions, which is what a consumer comparing against a
+	// plugin's supported contract needs.
+	candidates []binaryCandidate
+}
+
+// binaryCandidate is one place the binary lookup looks, in lookup order:
+// the ANTAKARSA_BIN override, the bundled platform package next to the
+// running executable, then PATH.
+type binaryCandidate struct {
+	Source          string
+	Path            string
+	Found           bool
+	BinaryVersion   string
+	ContractVersion string
+}
+
+// probeBinaryVersions runs `<path> --version --json` and returns the
+// versions that binary reports. A candidate that cannot run or does not
+// report a contract version is not ok, and the caller falls back to the
+// running binary's compiled-in versions.
+var probeBinaryVersions = func(ctx context.Context, path string) (binaryVersion, contractVersion string, ok bool) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, path, "--version", "--json")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", false
+	}
+	var v struct {
+		BinaryVersion   string `json:"binary_version"`
+		ContractVersion string `json:"contract_version"`
+	}
+	if json.Unmarshal(out, &v) != nil || v.ContractVersion == "" {
+		return "", "", false
+	}
+	return v.BinaryVersion, v.ContractVersion, true
 }
 
 // Prober reports an agent's version without executing a real agent in tests.
@@ -104,7 +145,12 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 // CollectWithOptions is Collect with seams for the sandbox binary and flag
 // probes.
 func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber, flags FlagProber) Report {
-	binary, binarySource := locateBinary()
+	candidates := binaryCandidates(ctx)
+	chosen, hasChosen := chooseBinary(candidates)
+	binary, binarySource := "antakarsa", "fallback"
+	if hasChosen {
+		binary, binarySource = chosen.Path, chosen.Source
+	}
 	report := Report{
 		Binary:          binary,
 		BinarySource:    binarySource,
@@ -116,6 +162,13 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
 		Agents:          []AgentInfo{},
 		Agentbox:        probeAgentbox(ctx, sandbox, flags),
+		candidates:      candidates,
+	}
+	if hasChosen && chosen.ContractVersion != "" {
+		report.ContractVersion = chosen.ContractVersion
+		if chosen.BinaryVersion != "" {
+			report.BinaryVersion = chosen.BinaryVersion
+		}
 	}
 	if !report.Supported {
 		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
@@ -251,25 +304,54 @@ func probeFlags(ctx context.Context, binary string, flags FlagProber) ([]string,
 	return missing, len(missing) == 0, ""
 }
 
-func locateBinary() (string, string) {
-	if override := strings.TrimSpace(os.Getenv("ANTAKARSA_BIN")); override != "" {
-		return override, "override"
+// binaryCandidates lists every place the binary lookup looks, in lookup
+// order, and probes each existing candidate for the versions it reports.
+// A candidate that does not exist keeps empty versions: probing is only
+// evidence about a binary that is actually there.
+func binaryCandidates(ctx context.Context) []binaryCandidate {
+	var candidates []binaryCandidate
+	appendCandidate := func(source, path string, found bool) {
+		candidates = append(candidates, binaryCandidate{Source: source, Path: path, Found: found})
 	}
-	exe, err := os.Executable()
-	if err == nil {
+	if override := strings.TrimSpace(os.Getenv("ANTAKARSA_BIN")); override != "" {
+		_, err := os.Stat(override)
+		appendCandidate("override", override, err == nil)
+	}
+	if exe, err := os.Executable(); err == nil {
 		name := "antakarsa"
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
 		bundled := filepath.Join(filepath.Dir(exe), "bin", runtime.GOOS+"-"+runtime.GOARCH, name)
-		if _, statErr := os.Stat(bundled); statErr == nil {
-			return bundled, "bundled"
-		}
+		_, err := os.Stat(bundled)
+		appendCandidate("bundled", bundled, err == nil)
 	}
 	if path, err := exec.LookPath("antakarsa"); err == nil {
-		return path, "path"
+		appendCandidate("path", path, true)
 	}
-	return "antakarsa", "fallback"
+	for i := range candidates {
+		if !candidates[i].Found {
+			continue
+		}
+		if binaryVersion, contractVersion, ok := probeBinaryVersions(ctx, candidates[i].Path); ok {
+			candidates[i].BinaryVersion = binaryVersion
+			candidates[i].ContractVersion = contractVersion
+		}
+	}
+	return candidates
+}
+
+// chooseBinary returns the candidate the lookup uses: an explicit
+// ANTAKARSA_BIN wins even when the file is missing, so a misconfigured
+// override is reported as configured instead of silently falling through
+// to PATH; otherwise the first candidate that exists wins.
+func chooseBinary(candidates []binaryCandidate) (binaryCandidate, bool) {
+	for _, c := range candidates {
+		if c.Source == "override" || c.Found {
+			return c, true
+		}
+	}
+	return binaryCandidate{}, false
 }
 
 // Text renders every field in a stable, readable form.
@@ -277,6 +359,13 @@ func (r Report) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "binary=%s\n", r.Binary)
 	fmt.Fprintf(&b, "binary_source=%s\n", r.BinarySource)
+	for _, c := range r.candidates {
+		fmt.Fprintf(&b, "binary_candidate=%s path=%s found=%t", c.Source, c.Path, c.Found)
+		if c.ContractVersion != "" {
+			fmt.Fprintf(&b, " contract_version=%s binary_version=%s", c.ContractVersion, c.BinaryVersion)
+		}
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "binary_version=%s\n", r.BinaryVersion)
 	fmt.Fprintf(&b, "contract_version=%s\n", r.ContractVersion)
 	fmt.Fprintf(&b, "go_version=%s\n", r.GoVersion)

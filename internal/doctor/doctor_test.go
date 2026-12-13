@@ -274,3 +274,67 @@ func TestIsWSLPathRecognisesCrossBoundaryRoots(t *testing.T) {
 		}
 	}
 }
+
+// TestMain makes binary probing deterministic: no test executes a real
+// antakarsa found on PATH. Tests that need probed versions stub
+// probeBinaryVersions themselves (see stubBinaryProber).
+func TestMain(m *testing.M) {
+	probeBinaryVersions = func(ctx context.Context, path string) (string, string, bool) {
+		return "", "", false
+	}
+	os.Exit(m.Run())
+}
+
+func stubBinaryProber(t *testing.T, fn func(ctx context.Context, path string) (string, string, bool)) {
+	t.Helper()
+	orig := probeBinaryVersions
+	probeBinaryVersions = fn
+	t.Cleanup(func() { probeBinaryVersions = orig })
+}
+
+func overrideFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "antakarsa.exe")
+	if err := os.WriteFile(path, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTAKARSA_BIN", path)
+	return path
+}
+
+// The versions doctor reports must be the chosen binary's own, probed via
+// --version --json: reporting the running binary's compiled-in contract
+// masked a stale bundled or PATH binary behind a fresh one.
+func TestCollectProbesTheChosenBinary(t *testing.T) {
+	override := overrideFile(t)
+	stubBinaryProber(t, func(ctx context.Context, path string) (string, string, bool) {
+		if path == override {
+			return "0.2.0", "9.9.9", true
+		}
+		return "", "", false
+	})
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.ContractVersion != "9.9.9" || report.BinaryVersion != "0.2.0" {
+		t.Fatalf("versions = binary %q contract %q, want the chosen binary's probed 0.2.0/9.9.9", report.BinaryVersion, report.ContractVersion)
+	}
+	want := "binary_candidate=override path=" + override + " found=true contract_version=9.9.9 binary_version=0.2.0"
+	if !strings.Contains(report.Text(), want) {
+		t.Fatalf("text missing %q:\n%s", want, report.Text())
+	}
+}
+
+func TestCollectFallsBackToCompiledVersionsWhenProbeFails(t *testing.T) {
+	overrideFile(t)
+	stubBinaryProber(t, func(ctx context.Context, path string) (string, string, bool) {
+		return "", "", false
+	})
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.ContractVersion != contract.ContractVersion || report.BinaryVersion != contract.BinaryVersion {
+		t.Fatalf("versions = binary %q contract %q, want compiled-in fallback %q/%q", report.BinaryVersion, report.ContractVersion, contract.BinaryVersion, contract.ContractVersion)
+	}
+	if strings.Contains(report.Text(), "binary_candidate=override path="+report.Binary+" found=true contract_version=") {
+		t.Fatalf("unprobed candidate must not report versions:\n%s", report.Text())
+	}
+}

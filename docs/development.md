@@ -8,7 +8,7 @@ TypeScript commands.
 
 ## Local checks
 
-- `npm run check` (`scripts/check.mjs`) runs the fast subset of CI locally: Go build, vet, gofmt over tracked files, staticcheck when installed, Go tests, then root and per-package typecheck/lint/test. Flags: `--skip-tests`, `--skip-go`, `--skip-ts`. Two local-only guards: concurrent runs refuse via a single-flight lock in tmpdir (a stale lock's dead pid is taken over), and when fixtures under `test/` changed (working tree or last commit) the e2e suite re-runs with `-count=1` because the go test cache cannot see the stand-in binary the e2e harness builds as a subprocess. CI remains the source of truth and additionally runs `-race` and the fuzz targets.
+- `npm run check` (`scripts/check.mjs`) runs the fast subset of CI locally: Go build, vet, gofmt over tracked files, staticcheck when installed, Go tests, a bundled-binary contract probe (`scripts/check-bundled.mjs`: a stale dev-tree copy under `packages/opencode-v2-plugin/bin/<os>-<arch>/` — wrong contract, missing, or older than its newest non-test Go source — fails naming its rebuild command, an absent one skips; when the console binary is present its `antakarsa-mcp` GUI sibling is probed the same way), then root and per-package typecheck/lint/test. Flags: `--skip-tests`, `--skip-go`, `--skip-ts`. Two local-only guards: concurrent runs refuse via a single-flight lock in tmpdir (a stale lock's dead pid is taken over), and when fixtures under `test/` changed (working tree or last commit) the e2e suite re-runs with `-count=1` because the go test cache cannot see the stand-in binary the e2e harness builds as a subprocess. CI remains the source of truth and additionally runs `-race` and the fuzz targets.
 - A pre-commit guardrail at `.githooks/pre-commit` runs only the checks relevant to staged files (gofmt + vet for staged Go changes, the owning package's lint for staged TypeScript). Activate it once per clone: `git config core.hooksPath .githooks`.
 
 ## Commands
@@ -23,11 +23,19 @@ go test ./...
 go test -race ./...          # needs cgo; run it in CI if your machine has no C toolchain
 go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree   # example: run one fuzz target briefly
 
+# Root + bundled Windows binaries (the root pair is what ANTAKARSA_BIN
+# hosts spawn; antakarsa-mcp is the windowsgui sibling — no console window,
+# no paired conhost — and check-bundled.mjs names these exact commands):
+CGO_ENABLED=0 go build -o antakarsa.exe ./cmd/antakarsa
+CGO_ENABLED=0 go build -ldflags "-H=windowsgui" -o antakarsa-mcp.exe ./cmd/antakarsa-mcp
+CGO_ENABLED=0 go build -o packages/opencode-v2-plugin/bin/windows-amd64/antakarsa.exe ./cmd/antakarsa
+CGO_ENABLED=0 go build -ldflags "-H=windowsgui" -o packages/opencode-v2-plugin/bin/windows-amd64/antakarsa-mcp.exe ./cmd/antakarsa-mcp
+
 # TypeScript (run inside each package)
 npm run typecheck && npm run lint && npm test
 ```
 
-Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`.
+Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`. After a host restart or reload interrupts a run, treat earlier results as stale and re-run the covering checks before reporting done (see `CODING_STANDARDS.md`, "Change hygiene").
 
 ## Go rules
 

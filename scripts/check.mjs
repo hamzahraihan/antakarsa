@@ -27,6 +27,7 @@ export function stepList(flags = []) {
       { name: "go build", cmd: "go", args: ["build", "./..."] },
       { name: "go vet", cmd: "go", args: ["vet", "./..."] },
       { name: "gofmt (tracked files)", cmd: "node", args: [join(root, "scripts", "check-gofmt.mjs")] },
+      { name: "bundled binary contract", cmd: "node", args: [join(root, "scripts", "check-bundled.mjs")] },
       // staticcheck is optional locally (CI pins it via `go run`); skipped
       // with a warning when not installed.
       { name: "staticcheck (if installed)", cmd: "staticcheck", args: ["./..."], optional: true },
@@ -53,7 +54,7 @@ export function stepList(flags = []) {
 // changes and can serve a stale pass. When fixtures under test/ changed
 // (working tree, or the last commit), main() adds an uncached e2e re-run.
 function gitOut(args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
   return result.status === 0 ? result.stdout : "";
 }
 
@@ -118,6 +119,7 @@ function runStep(step) {
     cwd: step.cwd ?? root,
     stdio: "inherit",
     shell: false,
+    windowsHide: true,
   });
   if (result.error) {
     if (result.error.code === "ENOENT" && step.optional) {

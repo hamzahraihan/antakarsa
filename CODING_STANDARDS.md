@@ -62,6 +62,11 @@ sees:
   the reviewer cannot find on disk blocks approval however green the checks
   are (twice this session a summarized edit was absent from the file, and
   each absence invalidated a full-suite result that had to be re-run).
+- Verification evidence expires at an interruption. A host restart, reload or
+  session break invalidates earlier full-suite results: they predate any
+  edits after it, and a cached `ok` can mask a changed package. Re-run the
+  checks covering the changed files before claiming done; a PASS recorded
+  before the interruption is not evidence for the tree as it stands.
 - A new dependency is justified in the commit message (per `AGENTS.md`);
   "the standard library could not do this" is the bar.
 - Docs that describe behaviour change in the same change as the behaviour.
