@@ -141,6 +141,7 @@ export function spawnTaskList(options: {
   return new Promise<TaskRow[]>((resolve, reject) => {
     const child = spawn(options.binary, ["list-tasks", "--repo", options.repoRoot, "--json"], {
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
       env: options.env === undefined ? process.env : { ...process.env, ...options.env },
     });
     const chunks: string[] = [];

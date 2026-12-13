@@ -15,6 +15,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/procutil"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
 )
 
@@ -178,7 +179,9 @@ func defaultProber(ctx context.Context, name string) (string, bool) {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, path, "--version").Output()
+	cmd := exec.CommandContext(probeCtx, path, "--version")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", true
 	}
@@ -219,7 +222,9 @@ func probeAgentbox(ctx context.Context, prober SandboxProber, flags FlagProber) 
 	info.Path = binary
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, binary, "--version").Output()
+	cmd := exec.CommandContext(probeCtx, binary, "--version")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
 	if err == nil {
 		info.Version = strings.TrimSpace(string(out))
 	}

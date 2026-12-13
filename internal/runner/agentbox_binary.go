@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
 
 // agentboxCLI runs an agent under the real `agentbox` binary:
@@ -850,7 +851,9 @@ func MissingFlags(help string) []string {
 func ProbeFlags(ctx context.Context, binary string) ([]string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, binary, "run", "--help").CombinedOutput()
+	cmd := exec.CommandContext(probeCtx, binary, "run", "--help")
+	procutil.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("runner: agentbox run --help: %w", err)
 	}

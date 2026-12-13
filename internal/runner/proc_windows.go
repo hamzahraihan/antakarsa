@@ -8,6 +8,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
 
 type processGroup struct {
@@ -17,7 +19,10 @@ type processGroup struct {
 
 func newProcessGroup() *processGroup { return &processGroup{} }
 
-func (g *processGroup) beforeStart(cmd *exec.Cmd) {}
+func (g *processGroup) beforeStart(cmd *exec.Cmd) {
+	// No visible console window for the agent run (see procutil).
+	procutil.HideWindow(cmd)
+}
 
 func (g *processGroup) afterStart(pid int) error {
 	job, err := windows.CreateJobObject(nil, nil)

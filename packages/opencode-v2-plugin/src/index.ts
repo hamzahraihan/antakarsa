@@ -106,7 +106,7 @@ export function locateBinary(
 
 /** Probes the binary for its contract version. */
 export function probeContractVersion(binary: string): string {
-  const result = spawnSync(binary, ["--version", "--json"], { encoding: "utf8" });
+  const result = spawnSync(binary, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) {
     throw new Error(`antakarsa --version failed for ${binary}: ${result.stderr || result.error}`);
   }

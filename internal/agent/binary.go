@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
 
 // EnvBinaryOverride names the environment variable that points a built-in
@@ -110,7 +112,9 @@ func needsQuoting(s string) bool {
 func probeAgentVersion(ctx context.Context, path string, args ...string) string {
 	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(vctx, path, args...).CombinedOutput()
+	cmd := exec.CommandContext(vctx, path, args...)
+	procutil.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	version := strings.TrimSpace(string(out))
 	if err != nil && version == "" {
 		return ""

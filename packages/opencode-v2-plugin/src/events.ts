@@ -130,6 +130,7 @@ export function startEventStream(options: StreamOptions): EventStream {
   }
   const child = spawn(options.binary, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
     env: options.env === undefined ? process.env : { ...process.env, ...options.env },
   });
   const buffer = new LineBuffer();

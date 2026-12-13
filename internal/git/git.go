@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
 
 // ErrGitNotFound means the git binary could not be found on PATH.
@@ -73,6 +75,7 @@ func (c *Client) runFull(ctx context.Context, args ...string) (string, string, e
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = c.dir()
 
 	var stdout, stderr bytes.Buffer
