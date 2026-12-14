@@ -262,6 +262,103 @@ func (s *Store) ReleaseReservation(ctx context.Context, id string) error {
 	return nil
 }
 
+// resumableStatuses are the statuses a task may be resumed from. Killed,
+// running, attached and merged tasks are not resumable in v1.
+var resumableStatuses = []string{"failed", "timed_out", "completed", "conflicted"}
+
+// TryResume atomically moves one resumable task back to running with a new
+// prompt and timeout, in a single BEGIN IMMEDIATE transaction following the
+// Reserve pattern: it re-checks the status, counts the global busy slots and
+// the task session's active tasks against the caps, then updates the row and
+// appends the resume lifecycle event. AgentSessionID is deliberately left
+// untouched so the supervisor can thread it into the resumed run. It reports
+// whether the row moved; a task that is no longer in a resumable status
+// (for example a concurrent resume already won) reports false with no error.
+func (s *Store) TryResume(ctx context.Context, id, prompt string, timeoutSeconds *int, maxConcurrent, maxPerSession int) (bool, error) {
+	var resumed bool
+	err := s.withImmediate(ctx, func(conn *sql.Conn) error {
+		var status, sessionID string
+		err := conn.QueryRowContext(ctx,
+			`SELECT status, COALESCE(session_id, '') FROM tasks WHERE id = ?`, id).Scan(&status, &sessionID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNotFound, id)
+			}
+			return fmt.Errorf("read task %s for resume: %w", id, err)
+		}
+		resumable := false
+		for _, s := range resumableStatuses {
+			if status == s {
+				resumable = true
+				break
+			}
+		}
+		if !resumable {
+			return nil
+		}
+		if maxPerSession > 0 {
+			n, err := countSessionActive(ctx, conn, sessionID)
+			if err != nil {
+				return err
+			}
+			// A conflicted task still counts as active for its session
+			// (countSessionActive excludes only terminal statuses), and
+			// resuming it reuses that same slot rather than taking a new
+			// one, so it must not count against itself.
+			if status == "conflicted" {
+				n--
+			}
+			if n >= maxPerSession {
+				return fmt.Errorf("session %q has %d active tasks (limit %d): %w",
+					sessionID, n, maxPerSession, ErrSessionLimit)
+			}
+		}
+		if maxConcurrent > 0 {
+			n, err := countGlobalBusy(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if n >= maxConcurrent {
+				return fmt.Errorf("concurrency cap of %d reached with %d running agents: %w",
+					maxConcurrent, n, ErrConcurrencyLimit)
+			}
+		}
+		now := time.Now().UTC()
+		res, err := conn.ExecContext(ctx, `
+			UPDATE tasks
+			SET status = 'running', prompt = ?, timeout_seconds = ?,
+				pid = NULL, pid_identity = '',
+				supervisor_pid = NULL, supervisor_identity = '',
+				outcome = 'unknown', exit_code = NULL, error = NULL,
+				finished_at = NULL, updated_at = ?
+			WHERE id = ? AND status IN ('failed', 'timed_out', 'completed', 'conflicted')`,
+			prompt, nullableInt(timeoutSeconds), formatTime(now), id)
+		if err != nil {
+			return fmt.Errorf("resume task %s: %w", id, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("resume task %s: %w", id, err)
+		}
+		if n != 1 {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO task_events (task_id, seq, at, kind, message)
+			SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, 'lifecycle', 'task resumed'
+			FROM task_events WHERE task_id = ?`,
+			id, formatTime(now), id); err != nil {
+			return fmt.Errorf("append resume event for %s: %w", id, err)
+		}
+		resumed = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return resumed, nil
+}
+
 // Get returns one task by ID.
 func (s *Store) Get(ctx context.Context, id string) (Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id)
