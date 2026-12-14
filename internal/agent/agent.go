@@ -16,11 +16,14 @@ import (
 
 // Event is one parsed line of agent output.
 type Event struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype,omitempty"`
-	Message   string `json:"message,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Path      string `json:"path,omitempty"`
+	Type      string  `json:"type"`
+	Subtype   string  `json:"subtype,omitempty"`
+	Message   string  `json:"message,omitempty"`
+	SessionID string  `json:"session_id,omitempty"`
+	Path      string  `json:"path,omitempty"`
+	TokensIn  int64   `json:"tokens_in,omitempty"`
+	TokensOut int64   `json:"tokens_out,omitempty"`
+	CostUSD   float64 `json:"cost_usd,omitempty"`
 }
 
 // Command describes how to start an agent process. Path and Args are used

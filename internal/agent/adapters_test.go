@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,6 +121,27 @@ func TestClaudeParseEvent(t *testing.T) {
 
 	if _, ok := c.ParseEvent([]byte(" \r\n")); ok {
 		t.Error("blank line should be ignored")
+	}
+}
+
+func TestClaudeParseEventUsage(t *testing.T) {
+	c := NewClaude(stubBinary(t))
+
+	ev, ok := c.ParseEvent([]byte(`{"type":"result","subtype":"success","result":"done","usage":{"input_tokens":123,"output_tokens":45},"total_cost_usd":0.0123}`))
+	if !ok || ev.TokensIn != 123 || ev.TokensOut != 45 || ev.CostUSD != 0.0123 {
+		t.Fatalf("result event with usage = %+v ok=%v", ev, ok)
+	}
+
+	ev, ok = c.ParseEvent([]byte(`{"type":"result","subtype":"success","result":"done"}`))
+	if !ok || ev.TokensIn != 0 || ev.TokensOut != 0 || ev.CostUSD != 0 {
+		t.Fatalf("result event without usage = %+v ok=%v", ev, ok)
+	}
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	if strings.Contains(string(data), "tokens_in") || strings.Contains(string(data), "tokens_out") || strings.Contains(string(data), "cost_usd") {
+		t.Fatalf("zero usage should be omitted from JSON, got %s", data)
 	}
 }
 
@@ -368,6 +390,85 @@ func TestOpenCodeSandboxProfile(t *testing.T) {
 	}
 	if strings.Join(p.NetworkHosts, ",") != "opencode.ai" {
 		t.Fatalf("network_hosts = %v, want [opencode.ai]", p.NetworkHosts)
+	}
+}
+
+// assertProfileNoOverlap fails if any writable path is an ancestor of,
+// descendant of, or equal to any read-only path (the runner's row16 rule).
+func assertProfileNoOverlap(t *testing.T, p Profile) {
+	t.Helper()
+	within := func(root, path string) bool {
+		rel, err := filepath.Rel(root, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	for _, writable := range p.WritablePaths {
+		for _, readOnly := range p.ReadOnlyPaths {
+			if within(writable, readOnly) || within(readOnly, writable) {
+				t.Fatalf("writable path %q overlaps read-only path %q", writable, readOnly)
+			}
+		}
+	}
+}
+
+func TestGeminiSandboxProfile(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home directory to expand ~")
+	}
+	p := NewGemini(stubBinary(t)).SandboxProfile()
+	// No read-only sibling is evidenced in-repo: settings and credentials
+	// live inside ~/.gemini itself, so no credential file is seeded and
+	// ~/.gemini stays the single writable home-relative path (see
+	// gemini.go). The profile must still be non-empty.
+	if len(p.ReadOnlyPaths) != 0 {
+		t.Fatalf("read_only_paths = %v, want none (no in-repo-evidenced credential file)", p.ReadOnlyPaths)
+	}
+	want := []string{filepath.Join(home, ".gemini")}
+	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
+		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
+	}
+	assertProfileNoOverlap(t, p)
+	if len(p.Env) != 0 {
+		t.Fatalf("profile adds env: %v", p.Env)
+	}
+	if len(p.NetworkHosts) != 0 {
+		t.Fatalf("profile adds network hosts: %v", p.NetworkHosts)
+	}
+}
+
+func TestOmoSandboxProfile(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home directory to expand ~")
+	}
+	p := NewOmo(stubBinary(t)).SandboxProfile()
+	// ~/.omo/omo.jsonc (the config both editions read, per ROADMAP.md) is
+	// seeded read-only only where one exists on this host, mirroring
+	// claude's ~/.claude.json check: a host that has never run omo must not
+	// be refused for having no config.
+	var wantReadOnly []string
+	if info, err := os.Stat(filepath.Join(home, ".omo", "omo.jsonc")); err == nil && !info.IsDir() {
+		wantReadOnly = append(wantReadOnly, filepath.Join(home, ".omo", "omo.jsonc"))
+	}
+	if strings.Join(p.ReadOnlyPaths, ",") != strings.Join(wantReadOnly, ",") {
+		t.Fatalf("read_only_paths = %v, want %v", p.ReadOnlyPaths, wantReadOnly)
+	}
+	// ~/.omo itself would contain the read-only omo.jsonc and the runner
+	// refuses an ancestor writable path, so the writable list names the
+	// evidenced subdir ~/.omo/agent plus the cache dir ~/.cache/omo.
+	want := []string{
+		filepath.Join(home, ".omo", "agent"),
+		filepath.Join(home, ".cache", "omo"),
+	}
+	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
+		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
+	}
+	assertProfileNoOverlap(t, p)
+	if len(p.Env) != 0 {
+		t.Fatalf("profile adds env: %v", p.Env)
+	}
+	if len(p.NetworkHosts) != 0 {
+		t.Fatalf("profile adds network hosts: %v", p.NetworkHosts)
 	}
 }
 

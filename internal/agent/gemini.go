@@ -106,6 +106,28 @@ func (g *geminiAdapter) Resume(string) ([]string, bool) { return nil, false }
 // SandboxProfile implements Agent. It is a draft for the sandbox runner; the
 // Direct runner ignores it. The Gemini CLI keeps its settings and credentials
 // under ~/.gemini.
+//
+// Unlike claude/opencode, there is no read-only path to list as a sibling of
+// the writable tree: the only in-repo evidence is that settings and
+// credentials live inside ~/.gemini itself (see above and
+// docs/agents/adapters.md), with no credential filename and no writable
+// subdirectory named anywhere in the repo. Naming one would be invented
+// rather than evidenced, and listing ~/.gemini itself read-only is refused
+// as the host home tree cannot be seeded wholesale. So the credential is
+// deliberately left unlisted: inside the sandbox it lives in the sandbox
+// HOME copy, which agentbox makes writable by omission (writes under the
+// home-relative path land in the ephemeral or persistent sandbox HOME, per
+// the runner's contract), while this profile governs host-side protection —
+// the host's real ~/.gemini is never bound writable, and writes never reach
+// it. What the sandbox HOME copy lets the child do (for example refresh a
+// token it owns inside the sandbox) cannot touch the host original.
+//
+// This must be revisited once a real sandboxed gemini run (or other in-repo
+// evidence) names the credential file and the subdirectories a headless run
+// writes: then the credential can be seeded read-only and the writable list
+// narrowed to its siblings, as claude and opencode do. No Env or
+// NetworkHosts are declared: the repo evidences no gemini env var name or
+// network host, and guessing either would widen the sandbox on speculation.
 func (g *geminiAdapter) SandboxProfile() Profile {
 	home, _ := os.UserHomeDir()
 	if home == "" {

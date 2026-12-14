@@ -72,7 +72,12 @@ func (c *claudeAdapter) ParseEvent(line []byte) (Event, bool) {
 		Subtype   string `json:"subtype"`
 		SessionID string `json:"session_id"`
 		Result    string `json:"result"`
-		Message   struct {
+		Usage     struct {
+			InputTokens  int64 `json:"input_tokens"`
+			OutputTokens int64 `json:"output_tokens"`
+		} `json:"usage"`
+		TotalCostUSD float64 `json:"total_cost_usd"`
+		Message      struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -82,7 +87,9 @@ func (c *claudeAdapter) ParseEvent(line []byte) (Event, bool) {
 	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed.Type == "" {
 		return Event{Type: "raw", Message: string(trimmed)}, true
 	}
-	ev := Event{Type: parsed.Type, Subtype: parsed.Subtype, SessionID: parsed.SessionID}
+	ev := Event{Type: parsed.Type, Subtype: parsed.Subtype, SessionID: parsed.SessionID,
+		TokensIn: parsed.Usage.InputTokens, TokensOut: parsed.Usage.OutputTokens,
+		CostUSD: parsed.TotalCostUSD}
 	if parsed.Result != "" {
 		ev.Message = parsed.Result
 	} else {

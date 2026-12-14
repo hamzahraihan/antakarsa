@@ -96,13 +96,43 @@ func (o *omoAdapter) Resume(string) ([]string, bool) { return nil, false }
 
 // SandboxProfile implements Agent. It is a draft for the sandbox runner; the
 // Direct runner ignores it.
+//
+// The one config both omo editions read is ~/.omo/omo.jsonc (ROADMAP.md), so
+// that file is seeded read-only when present — with the same check claude
+// applies to ~/.claude.json, because a host that has never run omo has no
+// config yet and must not be refused for it. No writable path may overlap a
+// read-only one (the runner refuses both an ancestor and a descendant
+// writable path), so ~/.omo itself cannot stay writable: it would contain
+// the read-only omo.jsonc. The writable entries are therefore the narrowest
+// paths the repo evidences: ~/.omo/agent (the per-agent config directory
+// docs/host-matrix.md names, e.g. ~/.omo/agent/mcp.json) and ~/.cache/omo
+// (the cache dir the previous draft, docs/agents/adapters.md and
+// agents/omo-data.json all name).
+//
+// Uncertainty, recorded as opencode.go does for its narrowing: the repo does
+// not enumerate which other subdirectories a headless omo run writes under
+// ~/.omo. Writes to a home-relative path the profile does not list still
+// land in the sandbox HOME copy (agentbox makes that HOME writable by
+// omission), so an unlisted subdir degrades host-bind protection rather than
+// breaking the run — but the profile governs protection of the host tree,
+// and only a real agentbox omo run can verify this list is complete. No Env
+// or NetworkHosts are declared: the repo evidences no omo auth env var or
+// network host, and guessing either would widen the sandbox on speculation.
 func (o *omoAdapter) SandboxProfile() Profile {
 	home, _ := os.UserHomeDir()
 	if home == "" {
 		return Profile{}
 	}
+	var readOnly []string
+	if info, err := os.Stat(filepath.Join(home, ".omo", "omo.jsonc")); err == nil && !info.IsDir() {
+		readOnly = append(readOnly, filepath.Join(home, ".omo", "omo.jsonc"))
+	}
 	return Profile{
-		WritablePaths: []string{filepath.Join(home, ".omo"), filepath.Join(home, ".cache", "omo")},
+		ReadOnlyPaths: readOnly,
+		WritablePaths: []string{
+			filepath.Join(home, ".omo", "agent"),
+			filepath.Join(home, ".cache", "omo"),
+		},
 	}
 }
 
