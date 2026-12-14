@@ -170,6 +170,12 @@ type lazyMCPHandler struct {
 
 func (l *lazyMCPHandler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *mcp.Error) {
 	if l.inner == nil {
+		// tools/list comes from the static schema catalog, so a host's
+		// discovery call does not open the database: wiring waits for the
+		// first method that actually needs the service.
+		if method == "tools/list" {
+			return mcp.ListTools(), nil
+		}
 		w, err := wire(l.repo, l.session, l.agent, l.sandbox)
 		if err != nil {
 			return nil, &mcp.Error{Code: -32603, Message: err.Error()}
@@ -216,13 +222,29 @@ func wire(repoRoot string, sessionID string, agentName string, sandbox bool) (*w
 		return nil, err
 	}
 	dbDir := filepath.Join(abs, worktree.DefaultRoot)
-	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(dbDir, defaultDBName)
 	svc, st, err := buildService(abs, dbPath, sessionID, agentName, sandbox)
 	if err != nil {
 		return nil, err
+	}
+	// Startup reconcile (row 10), exactly once per wire() call — which is
+	// exactly once per CLI command process, and once per MCP server process
+	// (the lazy handler wires on its first non-discovery call and caches
+	// the result). It is a running-only indexed scan plus stale-reservation
+	// cleanup, so running it on every invocation is cheap, and it is
+	// idempotent and race-safe against concurrent processes (tasks are
+	// finished conditionally). Paths that must not mutate state do not gain
+	// a reconcile beyond what they already do through wire(): doctor never
+	// calls wire() (it only collects a report), __supervise builds its
+	// service directly and supervises one named task, and events streams
+	// the store directly without creating a database. A reconcile failure
+	// fails the wiring loudly, like every other wire() error.
+	if _, err := svc.Reconcile(context.Background()); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("reconcile tasks at startup: %w", err)
 	}
 	return &wired{repoRoot: abs, store: st, git: git.New(abs), service: svc, dbPath: dbPath}, nil
 }
@@ -303,7 +325,11 @@ func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag boo
 	agentboxBin := os.Getenv("ANTAKARSA_AGENTBOX_BIN")
 
 	cfg := task.Config{
-		SessionID:           sessionID,
+		SessionID: sessionID,
+		// Row-7 session scoping: the wiring session (the --session flag, or
+		// the MCP server process's startup session) confines this service's
+		// reads to its own tasks. Empty stays legacy see-all.
+		SessionScope:        sessionID,
 		MaxConcurrent:       maxConc,
 		WorktreeRootDefault: strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")),
 		ResolveAgent: func(name string) (agent.Agent, error) {
@@ -742,6 +768,20 @@ func handleKillTask(args []string) {
 	}
 }
 
+// eventsBatchLimit is one page of the event stream. A full page means more
+// events may be waiting, so a follower drains it without the idle sleep.
+const eventsBatchLimit = 200
+
+// pollDelay is how long a follower waits before reading again: none right
+// after a full batch, one second when the stream was idle. The sleep only
+// saves idle wakeups; it must never cap replay throughput.
+func pollDelay(batchLen, limit int) time.Duration {
+	if batchLen >= limit {
+		return 0
+	}
+	return time.Second
+}
+
 func handleEvents(args []string) {
 	fs := flag.NewFlagSet("events", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
@@ -786,7 +826,7 @@ func handleEvents(args []string) {
 		}
 	}
 	for {
-		events, err := st.EventsAfter(ctx, cursor, *taskID, 0)
+		events, err := st.EventsAfter(ctx, cursor, *taskID, eventsBatchLimit)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -800,10 +840,12 @@ func handleEvents(args []string) {
 		if !*follow {
 			return
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second): // 1s poll: followers idle-wake 4x less; toast latency stays ≤1s
+		if delay := pollDelay(len(events), eventsBatchLimit); delay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay): // 1s poll: followers idle-wake 4x less; toast latency stays ≤1s
+			}
 		}
 	}
 }

@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hamzahraihan/antakarsa/internal/mcp"
 )
 
 func TestSandboxExtraHosts(t *testing.T) {
@@ -152,6 +156,49 @@ func TestRunEventsWithoutDatabaseIsEmpty(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
 		t.Errorf("stat .ak after RunMCP events: err = %v, want not-exist", err)
+	}
+}
+
+// TestPollDelaySkipsTheIdleSleepAfterAFullBatch pins that a follower that just
+// drained a full page reads again immediately: the 1s idle sleep must not cap
+// replay at one batch per second.
+func TestPollDelaySkipsTheIdleSleepAfterAFullBatch(t *testing.T) {
+	if got := pollDelay(eventsBatchLimit, eventsBatchLimit); got != 0 {
+		t.Errorf("pollDelay(full batch) = %v, want 0", got)
+	}
+	for _, batch := range []int{0, 1, eventsBatchLimit - 1} {
+		if got := pollDelay(batch, eventsBatchLimit); got != time.Second {
+			t.Errorf("pollDelay(%d) = %v, want the 1s idle poll", batch, got)
+		}
+	}
+}
+
+// TestLazyMCPHandlerServesToolsListWithoutWiring pins the cold leg of
+// tools/list: discovery is answered from the static schemas, so it neither
+// opens the database nor fails on a repo that cannot be wired, while the next
+// method that needs the service still wires it.
+func TestLazyMCPHandlerServesToolsListWithoutWiring(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &lazyMCPHandler{repo: blocked}
+
+	res, rpcErr := h.Handle(context.Background(), "tools/list", nil)
+	if rpcErr != nil {
+		t.Fatalf("tools/list: %+v", rpcErr)
+	}
+	if h.wired != nil || h.inner != nil {
+		t.Fatalf("tools/list wired the core: wired=%v inner=%v", h.wired, h.inner)
+	}
+	result, _ := res.(map[string]any)
+	tools, ok := result["tools"].([]any)
+	if !ok || len(tools) != len(mcp.ToolNames) {
+		t.Fatalf("tools = %v, want %d entries", res, len(mcp.ToolNames))
+	}
+
+	if _, rpcErr := h.Handle(context.Background(), "resources/list", nil); rpcErr == nil {
+		t.Fatal("resources/list must still wire the core (and fail on an unwireable repo)")
 	}
 }
 
