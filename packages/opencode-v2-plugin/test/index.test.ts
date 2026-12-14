@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -203,6 +203,28 @@ test("resolveMcpBinary finds antakarsa-mcp.exe on PATH for a bare binary on win3
     const sibling = join(dir, "antakarsa-mcp.exe");
     writeFileSync(sibling, "gui binary");
     assert.equal(resolveMcpBinary("antakarsa", { PATH: dir }, "win32"), sibling);
+  });
+});
+
+test("resolveMcpBinary ignores a sibling-only PATH dir for a bare binary on win32", () => {
+  withTempDir((dir) => {
+    const siblingOnlyDir = join(dir, "sibling-only");
+    const bothDir = join(dir, "both");
+    mkdirSync(siblingOnlyDir);
+    mkdirSync(bothDir);
+    writeFileSync(join(siblingOnlyDir, "antakarsa-mcp.exe"), "planted gui binary");
+    assert.throws(
+      () => resolveMcpBinary("antakarsa", { PATH: siblingOnlyDir }, "win32"),
+      /antakarsa-mcp\.exe/,
+    );
+    writeFileSync(join(bothDir, "antakarsa.exe"), "console binary");
+    const sibling = join(bothDir, "antakarsa-mcp.exe");
+    writeFileSync(sibling, "gui binary");
+    assert.equal(
+      resolveMcpBinary("antakarsa", { PATH: `${siblingOnlyDir}${delimiter}${bothDir}` }, "win32"),
+      sibling,
+      "a later PATH dir holding both binaries wins over an earlier sibling-only dir",
+    );
   });
 });
 

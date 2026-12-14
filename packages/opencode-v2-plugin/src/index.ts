@@ -93,7 +93,11 @@ export function bundledMcpBinaryPath(packageRoot: string, platform: string, arch
 /**
  * Finds the antakarsa-mcp sibling next to a resolved antakarsa binary
  * when one exists: beside a path binary (ANTAKARSA_BIN or bundled), or in
- * the PATH directory that holds a bare-name binary. Returns undefined
+ * the PATH directory that holds a bare-name binary. For a bare name a
+ * PATH directory only counts when it holds antakarsa[.exe] as well as
+ * the sibling — the same directory the console binary would resolve
+ * from — so an antakarsa-mcp dropped in an unrelated PATH dir next to
+ * an unrelated (or no) antakarsa is never picked. Returns undefined
  * when there is no sibling, so resolveMcpBinary can fall back to the
  * console binary off Windows or fail closed on Windows.
  */
@@ -113,7 +117,12 @@ export function siblingMcpBinary(
       continue;
     }
     const sibling = join(dir, name);
-    if (existsSync(sibling)) {
+    if (!existsSync(sibling)) {
+      continue;
+    }
+    const hasConsoleBinary =
+      existsSync(join(dir, "antakarsa.exe")) || existsSync(join(dir, "antakarsa"));
+    if (hasConsoleBinary) {
       return sibling;
     }
   }

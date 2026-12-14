@@ -190,6 +190,12 @@ test("startEventStream parses records from the real binary", async (t) => {
   }
 
   const dir = mkdtempSync(join(tmpdir(), "antakarsa-events-real-"));
+  // A private worktree root per test process: the inherited
+  // ANTAKARSA_WORKTREE_ROOT is shared with concurrently running copies of this
+  // test (the pi-plugin twin), and the allocate-then-add sequence is not atomic
+  // across processes, so two copies can pick the same suffix and one fails with
+  // "already exists".
+  const worktreeRoot = mkdtempSync(join(tmpdir(), "antakarsa-events-real-worktrees-"));
   try {
     writeFileSync(join(dir, "README.md"), "# repo\n");
     runBinary("git", ["init", "-q", "-b", "main"], dir);
@@ -202,7 +208,22 @@ test("startEventStream parses records from the real binary", async (t) => {
     runBinary("git", ["commit", "-q", "-m", "init"], dir);
 
     const created = JSON.parse(
-      runBinary(binary, ["create-task", "--repo", dir, "--name", "streamed", "--prompt", "work", "--json"], dir),
+      runBinary(
+        binary,
+        [
+          "create-task",
+          "--repo",
+          dir,
+          "--name",
+          "streamed",
+          "--worktree-root",
+          worktreeRoot,
+          "--prompt",
+          "work",
+          "--json",
+        ],
+        dir,
+      ),
     ) as { task_id?: string };
     const taskId = created.task_id;
     assert.ok(taskId !== undefined && taskId !== "", "create-task returned no task_id");
@@ -241,6 +262,7 @@ test("startEventStream parses records from the real binary", async (t) => {
     assert.equal(last.message, "finished status=completed outcome=clean_exit");
     assert.equal(indicatorFor(last)?.level, "info");
   } finally {
+    rmSync(worktreeRoot, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
 });
