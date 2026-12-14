@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -9,6 +9,7 @@ import {
   bundledBinaryPath,
   bundledMcpBinaryPath,
   mcpBinaryName,
+  probeContractVersion,
   resolveMcpBinary,
 } from "../src/index.ts";
 import type { HostApi, McpServerConfig } from "../src/index.ts";
@@ -74,14 +75,19 @@ function withFakeBinary(run: (binary: string) => void): void {
   }
 }
 
+const okProbe = { probeContractVersion: () => "1.11.0" };
+
 test("registers the MCP server with the exact command and args", () => {
   withFakeBinary((binary) => {
     const captured = fakeHost();
-    createPlugin({
-      repoRoot: "/repo",
-      worktreePath: "/repo/.ak/worktree-a",
-      contractVersion: "1.11.0",
-    })(captured.host);
+    createPlugin(
+      {
+        repoRoot: "/repo",
+        worktreePath: "/repo/.ak/worktree-a",
+        contractVersion: "1.11.0",
+      },
+      okProbe,
+    )(captured.host);
     assert.equal(captured.registrations.length, 1);
     const registration = captured.registrations[0];
     assert.ok(registration !== undefined);
@@ -99,11 +105,14 @@ test("registers the antakarsa-mcp sibling when one sits beside the binary", () =
     );
     writeFileSync(sibling, "fake gui binary");
     const captured = fakeHost();
-    createPlugin({
-      repoRoot: "/repo",
-      worktreePath: "/repo/.ak/worktree-a",
-      contractVersion: "1.11.0",
-    })(captured.host);
+    createPlugin(
+      {
+        repoRoot: "/repo",
+        worktreePath: "/repo/.ak/worktree-a",
+        contractVersion: "1.11.0",
+      },
+      okProbe,
+    )(captured.host);
     assert.equal(captured.registrations.length, 1);
     assert.equal(captured.registrations[0]?.config.command, sibling);
     assert.deepEqual(captured.registrations[0]?.config.args, ["mcp"]);
@@ -113,11 +122,14 @@ test("registers the antakarsa-mcp sibling when one sits beside the binary", () =
 test("repeated invocation on one host registers the MCP server only once", () => {
   withFakeBinary((binary) => {
     const captured = fakeHost();
-    const plugin = createPlugin({
-      repoRoot: "/repo",
-      worktreePath: "/repo/.ak/worktree-a",
-      contractVersion: "1.11.0",
-    });
+    const plugin = createPlugin(
+      {
+        repoRoot: "/repo",
+        worktreePath: "/repo/.ak/worktree-a",
+        contractVersion: "1.11.0",
+      },
+      okProbe,
+    );
     plugin(captured.host);
     plugin(captured.host);
     assert.equal(captured.registrations.length, 1);
@@ -164,6 +176,62 @@ test("plugin refuses a mismatched contract version at startup", () => {
   });
 });
 
+test("plugin probes the resolved binary and refuses a reported contract mismatch", () => {
+  withFakeBinary((binary) => {
+    const captured = fakeHost();
+    const probed: string[] = [];
+    assert.throws(
+      () =>
+        createPlugin(
+          {
+            repoRoot: "/repo",
+            worktreePath: "/repo/.ak/worktree-a",
+            contractVersion: "1.11.0",
+          },
+          {
+            probeContractVersion: (candidate) => {
+              probed.push(candidate);
+              return "9.9.9";
+            },
+          },
+        )(captured.host),
+      /9\.9\.9/,
+    );
+    assert.deepEqual(probed, [siblingOf(binary)], "the probe must target the resolved binary");
+    assert.equal(captured.registrations.length, 0);
+  });
+});
+
+test("plugin refuses to register when the version probe fails", () => {
+  withFakeBinary(() => {
+    const captured = fakeHost();
+    assert.throws(
+      () =>
+        createPlugin(
+          {
+            repoRoot: "/repo",
+            worktreePath: "/repo/.ak/worktree-a",
+            contractVersion: "1.11.0",
+          },
+          {
+            probeContractVersion: () => {
+              throw new Error("antakarsa --version failed for fake: boom");
+            },
+          },
+        )(captured.host),
+      /--version failed/,
+    );
+    assert.equal(captured.registrations.length, 0);
+  });
+});
+
+test("probeContractVersion fails clearly for a missing binary", () => {
+  assert.throws(
+    () => probeContractVersion(join(tmpdir(), "antakarsa-definitely-missing-binary")),
+    /--version (failed|did not)/,
+  );
+});
+
 test("bundled binary path uses the Go platform names a release ships", () => {
   assert.equal(
     bundledBinaryPath("/pkg", "linux", "x64"),
@@ -191,6 +259,60 @@ test("binding maps an exact prefix and rejects escapes", () => {
     () => mapWorktreePath(repoRoot, worktree, join(tmpdir(), "antakarsa-repo-evil", "a.ts")),
     /escapes/,
   );
+});
+
+test("binding rejects a symlink escape even when the candidate does not exist yet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-binding-"));
+  const repoRoot = join(dir, "repo");
+  const outside = join(dir, "outside");
+  const worktree = join(dir, "worktree");
+  const link = join(repoRoot, "link");
+  try {
+    mkdirSync(repoRoot);
+    mkdirSync(outside);
+    mkdirSync(worktree);
+    writeFileSync(join(outside, "evil.ts"), "outside");
+    symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    assert.throws(() => mapWorktreePath(repoRoot, worktree, join(link, "evil.ts")), /escapes/);
+    assert.throws(() => mapWorktreePath(repoRoot, worktree, join(link, "new.ts")), /escapes/);
+    assert.equal(
+      mapWorktreePath(repoRoot, worktree, join(repoRoot, "src", "a.ts")),
+      join(worktree, "src", "a.ts"),
+    );
+  } finally {
+    try {
+      unlinkSync(link);
+    } catch {
+      // best effort; rmSync below removes the rest
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("binding maps through a symlink that stays inside the repo", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-binding-"));
+  const repoRoot = join(dir, "repo");
+  const worktree = join(dir, "worktree");
+  const realSub = join(repoRoot, "real");
+  const link = join(repoRoot, "link");
+  try {
+    mkdirSync(repoRoot);
+    mkdirSync(realSub);
+    mkdirSync(worktree);
+    writeFileSync(join(realSub, "a.ts"), "inside");
+    symlinkSync(realSub, link, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(
+      mapWorktreePath(repoRoot, worktree, join(link, "a.ts")),
+      join(worktree, "real", "a.ts"),
+    );
+  } finally {
+    try {
+      unlinkSync(link);
+    } catch {
+      // best effort
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("resolveMcpBinary throws on win32 when no antakarsa-mcp.exe sibling exists", () => {
@@ -230,6 +352,31 @@ test("resolveMcpBinary finds antakarsa-mcp.exe on PATH for a bare binary on win3
   }
 });
 
+test("resolveMcpBinary ignores a sibling-only PATH dir for a bare binary on win32", () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-"));
+  try {
+    const siblingOnlyDir = join(dir, "sibling-only");
+    const bothDir = join(dir, "both");
+    mkdirSync(siblingOnlyDir);
+    mkdirSync(bothDir);
+    writeFileSync(join(siblingOnlyDir, "antakarsa-mcp.exe"), "planted gui binary");
+    assert.throws(
+      () => resolveMcpBinary("antakarsa", { PATH: siblingOnlyDir }, "win32"),
+      /antakarsa-mcp\.exe/,
+    );
+    writeFileSync(join(bothDir, "antakarsa.exe"), "console binary");
+    const sibling = join(bothDir, "antakarsa-mcp.exe");
+    writeFileSync(sibling, "gui binary");
+    assert.equal(
+      resolveMcpBinary("antakarsa", { PATH: `${siblingOnlyDir}${delimiter}${bothDir}` }, "win32"),
+      sibling,
+      "a later PATH dir holding both binaries wins over an earlier sibling-only dir",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("resolveMcpBinary throws on win32 when only the console exe is on PATH for a bare binary", () => {
   const dir = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-"));
   try {
@@ -253,11 +400,14 @@ test("registers the sibling on PATH for a PATH-only binary", () => {
     process.env["ANTAKARSA_BIN"] = "antakarsa";
     process.env["PATH"] = existing === "" ? dir : `${dir}${delimiter}${existing}`;
     const captured = fakeHost();
-    createPlugin({
-      repoRoot: "/repo",
-      worktreePath: "/repo/.ak/worktree-a",
-      contractVersion: "1.11.0",
-    })(captured.host);
+    createPlugin(
+      {
+        repoRoot: "/repo",
+        worktreePath: "/repo/.ak/worktree-a",
+        contractVersion: "1.11.0",
+      },
+      okProbe,
+    )(captured.host);
     assert.equal(captured.registrations.length, 1);
     assert.equal(captured.registrations[0]?.config.command, sibling);
     assert.deepEqual(captured.registrations[0]?.config.args, ["mcp"]);
@@ -286,7 +436,7 @@ test("plugin registers a path mapper into the worktree", () => {
     const captured = fakeHost();
     const repoRoot = resolve("/repo");
     const worktreePath = resolve("/repo/.ak/worktree-a");
-    createPlugin({ repoRoot, worktreePath, contractVersion: "1.11.0" })(captured.host);
+    createPlugin({ repoRoot, worktreePath, contractVersion: "1.11.0" }, okProbe)(captured.host);
     assert.equal(captured.mappers.length, 1);
     const mapper = captured.mappers[0];
     assert.ok(mapper !== undefined);

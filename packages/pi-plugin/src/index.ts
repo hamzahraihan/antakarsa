@@ -29,6 +29,12 @@ export interface PluginOptions {
 
 export type Plugin = (host: HostApi) => void;
 
+/** What the shim needs from outside; tests replace it. */
+export interface Dependencies {
+  /** Reads the binary's reported contract version. */
+  probeContractVersion(binary: string): string;
+}
+
 // bundledBinaryPath maps a Node platform/arch pair onto the Go layout that
 // release.mjs writes and doctor.locateBinary reads: bin/<goos>-<goarch>/.
 // process.platform says win32 where Go says windows, and x64 where it says
@@ -59,7 +65,11 @@ export function bundledMcpBinaryPath(packageRoot: string, platform: string, arch
 /**
  * Finds the antakarsa-mcp sibling next to a resolved antakarsa binary
  * when one exists: beside a path binary (ANTAKARSA_BIN or bundled), or in
- * the PATH directory that holds a bare-name binary. Returns undefined
+ * the PATH directory that holds a bare-name binary. For a bare name a
+ * PATH directory only counts when it holds antakarsa[.exe] as well as
+ * the sibling — the same directory the console binary would resolve
+ * from — so an antakarsa-mcp dropped in an unrelated PATH dir next to
+ * an unrelated (or no) antakarsa is never picked. Returns undefined
  * when there is no sibling, so resolveMcpBinary can fall back to the
  * console binary off Windows or fail closed on Windows.
  */
@@ -79,7 +89,12 @@ export function siblingMcpBinary(
       continue;
     }
     const sibling = join(dir, name);
-    if (existsSync(sibling)) {
+    if (!existsSync(sibling)) {
+      continue;
+    }
+    const hasConsoleBinary =
+      existsSync(join(dir, "antakarsa.exe")) || existsSync(join(dir, "antakarsa"));
+    if (hasConsoleBinary) {
       return sibling;
     }
   }
@@ -182,6 +197,27 @@ export function locateBinary(
   throw new Error("antakarsa binary not found: set ANTAKARSA_BIN or install the bundled package");
 }
 
+/** Probes the binary for its contract version. */
+export function probeContractVersion(binary: string): string {
+  const result = spawnSync(binary, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
+  if (result.error !== undefined || result.status !== 0) {
+    throw new Error(
+      `antakarsa --version failed for ${binary}: ${result.stderr || result.error || `exit status ${result.status}`}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`antakarsa --version did not print JSON: ${result.stdout}`);
+  }
+  const version = (parsed as { contract_version?: unknown }).contract_version;
+  if (typeof version !== "string" || version === "") {
+    throw new Error("antakarsa --version did not report a contract_version");
+  }
+  return version;
+}
+
 // Binaries already registered with each host's mcp object in this
 // process. A host that re-invokes the plugin must not accumulate
 // duplicate MCP registrations (observed live on the OpenCode host:
@@ -189,10 +225,18 @@ export function locateBinary(
 // host registers, and a later one pointing at a different binary does.
 const registeredBinaries = new WeakMap<object, string>();
 
-export function createPlugin(options: PluginOptions): Plugin {
+export function createPlugin(
+  options: PluginOptions,
+  deps: Dependencies = { probeContractVersion },
+): Plugin {
   return (host) => {
     checkContractVersion(options.contractVersion);
     const binary = resolveMcpBinary(locateBinary());
+    // Probe the resolved binary itself; the caller-supplied
+    // contractVersion above is not trusted on its own. A failed probe
+    // or a version the binary reports that this shim does not support
+    // fails here, before anything is registered.
+    checkContractVersion(deps.probeContractVersion(binary));
     if (registeredBinaries.get(host.mcp) !== binary) {
       host.mcp.register("antakarsa", { command: binary, args: ["mcp"] });
       registeredBinaries.set(host.mcp, binary);
