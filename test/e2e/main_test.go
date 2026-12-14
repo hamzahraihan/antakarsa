@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/hamzahraihan/antakarsa/internal/agent"
 )
 
 var (
@@ -134,7 +136,7 @@ func writeSandboxedAgent(t *testing.T, dir string) {
 	}
 	def, err := json.Marshal(map[string]any{
 		"name":            "sandboxed",
-		"binary":          binary,
+		"binary":          filepath.Base(binary),
 		"args":            []string{"__fake-agent", "--script", scriptPath},
 		"prompt_delivery": "stdin",
 		"sandbox":         map[string]any{"env": []string{"PATH"}},
@@ -316,8 +318,11 @@ func TestMergeTaskWithoutRefreshLeavesCheckoutUntouched(t *testing.T) {
 	if merged["merged"] != true {
 		t.Fatalf("merge-task = %v, want merged", merged)
 	}
-	if merged["warning"] != nil {
-		t.Fatalf("merge-task without refresh warned: %v", merged)
+	warning, _ := merged["warning"].(string)
+	for _, want := range []string{"stale", "refresh_base"} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("warning = %q, want it to contain %q", warning, want)
+		}
 	}
 	// The base ref advanced, but the user's checked-out files did not move.
 	if _, err := os.Stat(filepath.Join(dir, "result.txt")); !os.IsNotExist(err) {
@@ -398,6 +403,8 @@ func TestAttachModeRecordsTaskWithoutProcess(t *testing.T) {
 }
 
 func TestDataFileAgentRunsThroughConfigOnly(t *testing.T) {
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	t.Setenv("ANTAKARSA_AGENT_BIN_TESTAGENT", binary)
 	dir := repo(t)
 
 	scriptPath := filepath.Join(t.TempDir(), "generic-script.json")
@@ -407,7 +414,7 @@ func TestDataFileAgentRunsThroughConfigOnly(t *testing.T) {
 	}
 	def, err := json.Marshal(map[string]any{
 		"name":            "testagent",
-		"binary":          binary,
+		"binary":          filepath.Base(binary),
 		"args":            []string{"__fake-agent", "--script", scriptPath},
 		"prompt_delivery": "stdin",
 	})
@@ -477,6 +484,8 @@ func TestAgentSelectionRejectsUnsupportedConfigurations(t *testing.T) {
 // host that asked for a sandbox gets a failed task, not an unconfined agent,
 // when the agentbox binary cannot be found.
 func TestSandboxRefusesWhenAgentboxIsMissing(t *testing.T) {
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	t.Setenv("ANTAKARSA_AGENT_BIN_SANDBOXED", binary)
 	dir := repo(t)
 	writeSandboxedAgent(t, dir)
 
@@ -514,6 +523,8 @@ func TestSandboxRefusesWhenAgentboxIsMissing(t *testing.T) {
 // translated violation while the agent's own change still lands. The stand-in
 // confines nothing; it proves the wiring, not enforcement.
 func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	t.Setenv("ANTAKARSA_AGENT_BIN_SANDBOXED", binary)
 	dir := repo(t)
 	writeSandboxedAgent(t, dir)
 
@@ -576,6 +587,8 @@ func TestSandboxedTaskUnderRealAgentbox(t *testing.T) {
 	if runtime.GOOS != "linux" || bin == "" {
 		t.Skip("set ANTAKARSA_AGENTBOX_BIN to a real agentbox binary on Linux")
 	}
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	t.Setenv(agent.EnvBinaryOverride("probe"), "/bin/sh")
 
 	dir, err := os.MkdirTemp("/var/tmp", "antakarsa-real-agentbox-")
 	if err != nil {
@@ -598,7 +611,7 @@ echo probe-done > done.txt
 `, outside, mainTree, hook)
 	def, err := json.Marshal(map[string]any{
 		"name":            "probe",
-		"binary":          "/bin/sh",
+		"binary":          "sh",
 		"version_args":    []string{"-c", "exit 0"},
 		"args":            []string{"-c", script},
 		"prompt_delivery": "stdin",

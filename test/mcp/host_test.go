@@ -338,7 +338,7 @@ func writeTestAgent(t *testing.T, repo string) {
 	}
 	def, err := json.Marshal(map[string]any{
 		"name":            "testagent",
-		"binary":          testBinary,
+		"binary":          filepath.Base(testBinary),
 		"args":            []string{"__fake-agent", "--script", scriptPath},
 		"prompt_delivery": "stdin",
 	})
@@ -354,6 +354,8 @@ func writeTestAgent(t *testing.T, repo string) {
 }
 
 func TestCreateTaskSelectsAgentPerTask(t *testing.T) {
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	t.Setenv("ANTAKARSA_AGENT_BIN_TESTAGENT", testBinary)
 	repo := newRepo(t)
 	writeTestAgent(t, repo)
 	c := start(t, repo)
