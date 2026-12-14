@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -28,6 +29,27 @@ func (s *Service) List(ctx context.Context, status string) (contract.ListTasksRe
 	}
 	if err != nil {
 		return contract.ListTasksResult{}, err
+	}
+
+	// Session scoping: the store's list projection does not carry
+	// session_id, so a scoped service hydrates each summary with a full
+	// Get to decide visibility (unscoped listings keep the cheap path).
+	// Tasks deleted between the two reads are skipped.
+	if s.sessionScope() != "" {
+		scoped := tasks[:0]
+		for _, t := range tasks {
+			full, err := s.store.Get(ctx, t.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return contract.ListTasksResult{}, err
+			}
+			if s.inSessionScope(full) {
+				scoped = append(scoped, t)
+			}
+		}
+		tasks = scoped
 	}
 
 	out := contract.ListTasksResult{Tasks: make([]contract.TaskSummary, 0, len(tasks))}
@@ -101,6 +123,19 @@ func (s *Service) Wait(ctx context.Context, ids []string, timeout time.Duration)
 		return contract.WaitResult{}, contract.Wrap(contract.ErrInvalidInput, "timeout must be positive")
 	}
 
+	// Session scoping: the batch States projection carries no session_id,
+	// so a scoped service validates each ID once, up front, through the
+	// same getTask gate as Status/Diff — another session's task reports
+	// NotFound here exactly as in the poll loop below. Validating once
+	// (rather than per poll pass) keeps the poll a single batch lookup.
+	if s.sessionScope() != "" {
+		for _, id := range ids {
+			if _, err := s.getTask(ctx, id); err != nil {
+				return contract.WaitResult{}, err
+			}
+		}
+	}
+
 	deadline := time.Now().Add(timeout)
 	for {
 		out := contract.WaitResult{
@@ -108,21 +143,33 @@ func (s *Service) Wait(ctx context.Context, ids []string, timeout time.Duration)
 			Pending:  []string{},
 			Tasks:    make([]contract.TaskState, 0, len(ids)),
 		}
+		// One bounded IN (...) lookup per poll pass instead of a full-row read
+		// per ID. States returns id, status and outcome only, and omits IDs
+		// that do not exist, which the ordered walk below turns back into the
+		// same not-found error the per-ID path returned.
+		states, err := s.store.States(ctx, ids)
+		if err != nil {
+			return contract.WaitResult{}, err
+		}
+		byID := make(map[string]store.TaskState, len(states))
+		for _, st := range states {
+			byID[st.ID] = st
+		}
 		for _, id := range ids {
-			t, err := s.getTask(ctx, id)
-			if err != nil {
-				return contract.WaitResult{}, err
+			st, ok := byID[id]
+			if !ok {
+				return contract.WaitResult{}, contract.Wrap(contract.ErrNotFound, "task %s not found", id)
 			}
-			status := contract.TaskStatus(t.Status)
+			status := contract.TaskStatus(st.Status)
 			out.Tasks = append(out.Tasks, contract.TaskState{
-				TaskID:  t.ID,
+				TaskID:  st.ID,
 				Status:  status,
-				Outcome: contract.Outcome(t.Outcome),
+				Outcome: contract.Outcome(st.Outcome),
 			})
 			if waitDone(status) {
-				out.Finished = append(out.Finished, t.ID)
+				out.Finished = append(out.Finished, st.ID)
 			} else {
-				out.Pending = append(out.Pending, t.ID)
+				out.Pending = append(out.Pending, st.ID)
 			}
 		}
 		if len(out.Finished) > 0 {
@@ -151,9 +198,12 @@ func (s *Service) Diff(ctx context.Context, args contract.GetDiffArgs) (contract
 	if err != nil {
 		return contract.GetDiffResult{}, err
 	}
-	diff, err := s.git.Diff(ctx, t.BaseBranch, t.Branch, false)
+	diff, truncated, err := s.git.DiffCapped(ctx, t.BaseBranch, t.Branch)
 	if err != nil {
 		return contract.GetDiffResult{}, err
+	}
+	if truncated {
+		diff += fmt.Sprintf("\n\n[antakarsa] diff truncated at %d bytes; run git diff in the task worktree for the full change\n", git.DiffCapBytes)
 	}
 	stat := ""
 	if args.Stat {

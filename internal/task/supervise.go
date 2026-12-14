@@ -1,6 +1,7 @@
 package task
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
+	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/worktree"
 )
 
@@ -25,6 +27,17 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	if t.Status != string(contract.StatusRunning) {
 		return nil
 	}
+	// Record this process as the task's supervisor before anything else, so
+	// reconcile judges the task by the supervisor's liveness: the agent
+	// child (whose PID SetPID stores later, in OnStart) exits before this
+	// supervisor finishes finalizing, and a reconcile in that window must
+	// not mistake the dead child for a dead task. Background context, like
+	// the SetPID in OnStart: a caller-cancelled ctx must not skip the
+	// recording. A failure leaves the row legacy-shaped, which reconcile's
+	// grace rule covers while the row is young. For an in-process
+	// supervisor this is the host process's own PID — shared by every task
+	// it supervises, which is correct: the host dying orphans them all.
+	_ = s.store.SetSupervisorPID(context.Background(), taskID, os.Getpid())
 	// Supervise resolves the adapter recorded with the task, not the service
 	// default, so an out-of-process supervisor picks the right one without
 	// trusting its own --agent flag.
@@ -80,6 +93,11 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	if logFile != nil {
 		defer logFile.Close()
 	}
+	// The log sink owns both the log file writer and the batched event appends.
+	// It is closed before any terminal status is recorded (see below), so a
+	// completed task can never lose the tail of its output.
+	sink := newLogSink(taskID, s.store, logFile)
+	defer sink.Close()
 
 	// An adapter whose completion rule reads the event stream settles the run
 	// as soon as its terminal event arrives; the process is then stopped.
@@ -97,10 +115,7 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 		},
 		OnLine: func(stream runner.Stream, line []byte) {
 			bg := context.Background()
-			if logFile != nil {
-				fmt.Fprintf(logFile, "%s: %s\n", stream, line)
-			}
-			_ = s.store.AppendEvent(bg, taskID, string(stream), string(line))
+			sink.append(stream, line)
 			event, ok := a.ParseEvent(line)
 			if !ok {
 				return
@@ -123,6 +138,9 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 			cancel()
 		},
 	})
+	// Flush the log tail before the terminal status is read or written: the
+	// sink is the only writer of the task's stream events.
+	sink.Close()
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
@@ -246,12 +264,124 @@ func (s *Service) watchKill(ctx context.Context, taskID string, cancel func(), d
 
 func (s *Service) openLog(taskID string) *os.File {
 	dir := filepath.Join(s.repoRoot, worktree.DefaultRoot, "logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil
 	}
-	file, err := os.OpenFile(filepath.Join(dir, taskID+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(filepath.Join(dir, taskID+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil
 	}
 	return file
+}
+
+// Log ingestion is batched. Each output line is queued and one writer goroutine
+// appends them to the database in a single transaction every logBatchLines
+// lines or logFlushEvery, whichever comes first, while also writing the file
+// through a buffer. The queue blocks when full: the writer is its only
+// consumer, so a child that outruns the disk is throttled through its own
+// output pipe (backpressure) instead of growing memory. With logQueueSize
+// records and each line already capped by the runner, the backlog is bounded.
+const (
+	logQueueSize   = 16
+	logBatchLines  = 100
+	logFlushEvery  = 50 * time.Millisecond
+	logFileBufSize = 64 << 10
+)
+
+type logRecord struct {
+	stream runner.Stream
+	line   string
+}
+
+type logSink struct {
+	taskID string
+	store  *store.Store
+	queue  chan logRecord
+	file   *bufio.Writer // nil when no log file could be opened
+	stop   chan struct{}
+	done   chan struct{}
+	once   sync.Once
+}
+
+func newLogSink(taskID string, st *store.Store, file *os.File) *logSink {
+	sink := &logSink{
+		taskID: taskID,
+		store:  st,
+		queue:  make(chan logRecord, logQueueSize),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+	if file != nil {
+		sink.file = bufio.NewWriterSize(file, logFileBufSize)
+	}
+	go sink.run()
+	return sink
+}
+
+// append queues one line. It blocks while the queue is full, and may return
+// without queueing once the sink is closed (a stream reader can outlive Run
+// when a grandchild held the pipe past the drain bound).
+func (s *logSink) append(stream runner.Stream, line []byte) {
+	record := logRecord{stream: stream, line: string(line)}
+	select {
+	case s.queue <- record:
+	case <-s.stop:
+	}
+}
+
+// Close drains the queue and flushes the last batch and the file buffer. It is
+// idempotent and must be called before the task's terminal status is recorded.
+func (s *logSink) Close() {
+	s.once.Do(func() {
+		close(s.stop)
+		<-s.done
+	})
+}
+
+func (s *logSink) run() {
+	defer close(s.done)
+
+	batch := make([]store.EventRecord, 0, logBatchLines)
+	ticker := time.NewTicker(logFlushEvery)
+	defer ticker.Stop()
+
+	flush := func() {
+		if len(batch) > 0 {
+			_ = s.store.AppendEvents(context.Background(), s.taskID, batch)
+			batch = batch[:0]
+		}
+		if s.file != nil {
+			_ = s.file.Flush()
+		}
+	}
+	consume := func(record logRecord) {
+		if s.file != nil {
+			_, _ = fmt.Fprintf(s.file, "%s: %s\n", record.stream, record.line)
+		}
+		batch = append(batch, store.EventRecord{Kind: string(record.stream), Message: record.line})
+		if len(batch) >= logBatchLines {
+			flush()
+		}
+	}
+
+	for {
+		select {
+		case record := <-s.queue:
+			consume(record)
+		case <-ticker.C:
+			flush()
+		case <-s.stop:
+			// Everything queued before Close must reach the store and the
+			// file before the terminal event is written.
+			for {
+				select {
+				case record := <-s.queue:
+					consume(record)
+				default:
+					flush()
+					return
+				}
+			}
+		}
+	}
 }

@@ -9,7 +9,39 @@ import (
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/store"
 )
+
+// ErrStalePID means the PID recorded for a task no longer identifies the
+// process it was captured from (the process is gone, the PID was reused, or
+// its identity could not be verified). Kill refuses to signal it: the PID
+// may now belong to an unrelated process.
+var ErrStalePID = errors.New("stale pid")
+
+// validatePIDForKill re-checks a stored (pid, identity) pair immediately
+// before signalling. An empty stored identity keeps legacy behaviour (the
+// PID is signalled as before, and killProcessGroup tolerates an already-dead
+// PID). With an identity stored, anything but a verified match — gone,
+// reused, or unverifiable — refuses the signal.
+func validatePIDForKill(t store.Task) error {
+	if t.PID == nil {
+		return nil
+	}
+	pid := *t.PID
+	if t.PIDIdentity == "" {
+		return nil // legacy row: PID-only behaviour, as before schema v6
+	}
+	switch store.ClassifyPID(pid, t.PIDIdentity) {
+	case store.PIDStatusAlive:
+		return nil
+	case store.PIDStatusGone:
+		return fmt.Errorf("stale pid %d for task %s: process is gone; refusing to signal: %w", pid, t.ID, ErrStalePID)
+	case store.PIDStatusMismatch:
+		return fmt.Errorf("stale pid %d for task %s: pid was reused by a different process; refusing to signal it: %w", pid, t.ID, ErrStalePID)
+	default:
+		return fmt.Errorf("stale pid %d for task %s: process identity could not be verified; refusing to signal it: %w", pid, t.ID, ErrStalePID)
+	}
+}
 
 // Merge runs the merge gate: it requires confirmation, checks conflicts and a
 // non-empty diff, then merges. When RefreshBase is true, a checked-out base
@@ -66,16 +98,19 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		return contract.MergeTaskResult{}, err
 	}
 
-	result, err := s.git.MergeBase(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID), args.RefreshBase)
+	result, err := s.git.MergeBaseWithTree(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID), merged.Tree, args.RefreshBase)
 	if err != nil {
 		return contract.MergeTaskResult{}, err
 	}
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusMerged), t.Outcome, t.ExitCode, t.Error)
 	_ = s.store.AppendEvent(ctx, t.ID, "lifecycle", fmt.Sprintf("merged into %s", t.BaseBranch))
 	var warning *string
-	if result.Warning != nil {
+	switch {
+	case result.Warning != nil:
 		msg := mergeWarning(t.BaseBranch, result.Warning)
 		warning = &msg
+	case !args.RefreshBase:
+		warning = s.staleBaseWarning(ctx, t.BaseBranch)
 	}
 	return contract.MergeTaskResult{
 		TaskID:     t.ID,
@@ -86,6 +121,27 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		Commit:     result.Commit,
 		Warning:    warning,
 	}, nil
+}
+
+// staleBaseWarning names a checkout of the base branch that a plain merge left
+// behind. Without refresh_base only the base ref advances: a worktree's HEAD is
+// a symbolic ref and follows it, while its index and files still show the
+// previous commit, so files merged in from the task branch look deleted there.
+// WorktreeList is a single git call and already carries each checkout's path and
+// branch, so no extra probe is needed.
+func (s *Service) staleBaseWarning(ctx context.Context, base string) *string {
+	worktrees, err := s.git.WorktreeList(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, wt := range worktrees {
+		if wt.Bare || wt.Branch != base {
+			continue
+		}
+		msg := fmt.Sprintf("base branch %q is checked out at %s and is now stale; run git pull there (or pass refresh_base)", base, wt.Path)
+		return &msg
+	}
+	return nil
 }
 
 // mergeWarning turns a git refresh warning into the human-readable message
@@ -118,6 +174,13 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 
 	recorded := false
 	if t.Status == string(contract.StatusRunning) && t.PID != nil {
+		// Never signal a PID whose stored identity no longer matches the
+		// process holding it: PIDs are reused, and the current holder may
+		// be someone else's process. Force does not override this; it
+		// governs worktree/branch removal below, not whom we may signal.
+		if err := validatePIDForKill(t); err != nil {
+			return contract.KillTaskResult{}, err
+		}
 		if err := terminatePID(*t.PID); err != nil {
 			return contract.KillTaskResult{}, err
 		}
@@ -126,24 +189,27 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 		recorded = true
 	}
 
-	clean := true
-	if _, statErr := os.Stat(t.WorktreePath); statErr == nil {
-		clean, err = s.git.InWorktree(t.WorktreePath).IsClean(ctx)
+	var reasons []string
+	// With force the cleanliness and unmerged-commit results only feed reasons
+	// that are never acted on, so do not pay for the two git calls.
+	if !args.Force {
+		clean := true
+		if _, statErr := os.Stat(t.WorktreePath); statErr == nil {
+			clean, err = s.git.InWorktree(t.WorktreePath).IsClean(ctx)
+			if err != nil {
+				return contract.KillTaskResult{}, err
+			}
+		}
+		unmerged, err := s.git.UnmergedCommits(ctx, t.Branch, t.BaseBranch)
 		if err != nil {
 			return contract.KillTaskResult{}, err
 		}
-	}
-	unmerged, err := s.git.UnmergedCommits(ctx, t.Branch, t.BaseBranch)
-	if err != nil {
-		return contract.KillTaskResult{}, err
-	}
-
-	var reasons []string
-	if !clean {
-		reasons = append(reasons, "worktree has uncommitted changes")
-	}
-	if unmerged > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d unmerged commit(s)", unmerged))
+		if !clean {
+			reasons = append(reasons, "worktree has uncommitted changes")
+		}
+		if unmerged > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d unmerged commit(s)", unmerged))
+		}
 	}
 	if t.Mode == string(contract.ModeAttach) {
 		reasons = append(reasons, "an attached session may be using the worktree")

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,6 +180,120 @@ func TestMergeRefusesWithoutConfirmation(t *testing.T) {
 	}
 }
 
+// TestMergeMergesCompletedTask exercises the merge gate end to end: the
+// gate's MergeTree result is threaded into the merge instead of being
+// recomputed, and the base branch advances to the merge commit.
+func TestMergeMergesCompletedTask(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files:  []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+		Events: []agent.Event{{Type: "log", Message: "working"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "merge-gate", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	merged, err := svc.Merge(context.Background(), contract.MergeTaskArgs{TaskID: res.TaskID, Confirm: true})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if !merged.Merged || merged.Commit == "" {
+		t.Fatalf("Merge result = %+v, want a merged commit", merged)
+	}
+	if merged.Status != contract.StatusMerged {
+		t.Fatalf("Merge status = %s, want merged", merged.Status)
+	}
+	base, err := git.New(dir).ResolveRef(context.Background(), "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef main: %v", err)
+	}
+	if base != merged.Commit {
+		t.Errorf("main = %s, want merge commit %s", base, merged.Commit)
+	}
+	task, err := st.Get(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != string(contract.StatusMerged) {
+		t.Errorf("stored status = %s, want merged", task.Status)
+	}
+}
+
+// TestMergeWarnsWhenCheckedOutBaseIsStale covers the UX trap: a plain merge
+// advances the base ref but leaves the checkout that has the base branch
+// checked out on the previous commit, where merged files look deleted.
+func TestMergeWarnsWhenCheckedOutBaseIsStale(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "stale-base", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	merged, err := svc.Merge(context.Background(), contract.MergeTaskArgs{TaskID: res.TaskID, Confirm: true})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if !merged.Merged || merged.Commit == "" {
+		t.Fatalf("Merge result = %+v, want a merged commit", merged)
+	}
+	if merged.Warning == nil {
+		t.Fatal("Warning = nil, want a stale-checkout warning for a plain merge")
+	}
+	for _, want := range []string{"main", "stale", "refresh_base"} {
+		if !strings.Contains(*merged.Warning, want) {
+			t.Errorf("Warning = %q, want it to mention %q", *merged.Warning, want)
+		}
+	}
+	// The ref advanced while the checkout stayed behind: the merged file is
+	// absent from the checked-out tree.
+	base, err := git.New(dir).ResolveRef(context.Background(), "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef main: %v", err)
+	}
+	if base != merged.Commit {
+		t.Errorf("main = %s, want merge commit %s", base, merged.Commit)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "result.txt")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("checked-out result.txt stat = %v, want the stale checkout to lack it", statErr)
+	}
+}
+
+// TestMergeRefreshBaseLeavesNoStaleWarning is the regression guard for the
+// refresh path: a successful fast-forward moves the checkout with the ref, so
+// no stale warning is reported.
+func TestMergeRefreshBaseLeavesNoStaleWarning(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "refreshed-base", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	merged, err := svc.Merge(context.Background(), contract.MergeTaskArgs{TaskID: res.TaskID, Confirm: true, RefreshBase: true})
+	if err != nil {
+		t.Fatalf("Merge with refresh_base: %v", err)
+	}
+	if !merged.Merged {
+		t.Fatalf("Merge result = %+v, want merged", merged)
+	}
+	if merged.Warning != nil {
+		t.Fatalf("Warning = %q, want nil after a successful fast-forward", *merged.Warning)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "result.txt")); statErr != nil {
+		t.Errorf("checked-out result.txt after refresh: %v, want the fast-forwarded file", statErr)
+	}
+}
+
 func TestKillRefusesWithoutConfirmation(t *testing.T) {
 	dir, st := newTestRepo(t)
 	svc := testService(dir, st, Config{})
@@ -242,9 +359,10 @@ func TestCreateRejectsUnknownAgentPluginsValue(t *testing.T) {
 func TestCreatePersistsPluginsNoneForAdapterThatSupportsIt(t *testing.T) {
 	dir, st := newTestRepo(t)
 	bin := filepath.Join(t.TempDir(), "agent-bin")
+	t.Setenv(agent.EnvBinaryOverride("genericx"), bin)
 	a, err := agent.NewGeneric(agent.Definition{
 		Name:            "genericx",
-		Binary:          bin,
+		Binary:          "agent-bin",
 		Args:            []string{"{prompt}"},
 		PluginsNoneArgs: []string{"--no-plugins"},
 	})
@@ -666,9 +784,10 @@ func TestSuperviseSettlesThroughADataFileAgent(t *testing.T) {
 	if err := os.WriteFile(scriptPath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv(agent.EnvBinaryOverride("fileagent"), exe)
 	a, err := agent.NewGeneric(agent.Definition{
 		Name:   "fileagent",
-		Binary: exe,
+		Binary: filepath.Base(exe),
 		Args:   []string{"__fake-agent", "--script", scriptPath, "{prompt}"},
 		Completion: agent.CompletionRule{
 			Mode:    "events",
@@ -805,6 +924,31 @@ func TestStatusReportsNoReasonAfterACleanExit(t *testing.T) {
 	}
 }
 
+func TestOpenLogCreatesPrivateDirAndFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits are not represented on windows")
+	}
+	repo := t.TempDir()
+	svc := &Service{repoRoot: repo}
+	file := svc.openLog("t_perm")
+	if file == nil {
+		t.Fatal("openLog returned nil")
+	}
+	defer file.Close()
+	logDir := filepath.Join(repo, ".ak", "logs")
+	logPath := filepath.Join(logDir, "t_perm.log")
+	if got, err := os.Stat(logPath); err != nil {
+		t.Fatalf("stat log file: %v", err)
+	} else if perm := got.Mode().Perm(); perm != 0o600 {
+		t.Errorf("log file perm = %04o, want 0600", perm)
+	}
+	if got, err := os.Stat(logDir); err != nil {
+		t.Fatalf("stat log dir: %v", err)
+	} else if perm := got.Mode().Perm(); perm != 0o700 {
+		t.Errorf("log dir perm = %04o, want 0700", perm)
+	}
+}
+
 // TestSuperviseCommitsNestedFilesWrittenByChild simulates the files a child's
 // own subagents leave behind: they are inside the worktree and Antakarsa commits
 // them from outside.
@@ -846,5 +990,142 @@ func TestSuperviseCommitsNestedFilesWrittenByChild(t *testing.T) {
 	status.Dir = task.WorktreePath
 	if out, err := status.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("worktree not clean after the outside commit: %v\n%s", err, out)
+	}
+}
+
+func TestDiffIsCappedWithTruncationMarker(t *testing.T) {
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{})
+	res, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "big-diff", Prompt: "p", Mode: contract.ModeAttach,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Commit a change larger than the diff cap on the task branch.
+	var big strings.Builder
+	for big.Len() < git.DiffCapBytes+64*1024 {
+		big.WriteString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n")
+	}
+	if err := os.WriteFile(filepath.Join(res.WorktreePath, "big.txt"), []byte(big.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "big.txt"}, {"commit", "-m", "big change"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = res.WorktreePath
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	got, err := svc.Diff(context.Background(), contract.GetDiffArgs{TaskID: res.TaskID, Stat: true})
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if !strings.Contains(got.Diff, "[antakarsa] diff truncated at") {
+		t.Errorf("Diff missing truncation marker (len %d)", len(got.Diff))
+	}
+	if len(got.Diff) > git.DiffCapBytes+200 {
+		t.Errorf("Diff is %d bytes, want at most the cap plus the marker", len(got.Diff))
+	}
+	if got.Stat == "" {
+		t.Error("Stat is empty for stat=true; get_diff returns both the diff and the stat")
+	}
+}
+
+// TestCreateConcurrencyCapIsAtomic starts more creates than the cap allows at
+// once. Exactly one must win: the slot is reserved before the worktree work, in
+// one serialized transaction, not checked and then taken later.
+func TestCreateConcurrencyCapIsAtomic(t *testing.T) {
+	t.Setenv("ANTAKARSA_DEPTH", "")
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{
+		MaxConcurrent:      1,
+		MaxTasksPerSession: 100,
+		LaunchSupervisor:   noSupervisor, // the winner keeps its running slot
+	})
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = svc.Create(context.Background(), contract.CreateTaskArgs{
+				Name: fmt.Sprintf("parallel-%d", i), Prompt: "p", Mode: contract.ModeLaunch,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+			continue
+		}
+		if !errors.Is(err, contract.ErrMaxTasks) {
+			t.Fatalf("unexpected Create error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("successful creates = %d, want exactly 1", ok)
+	}
+}
+
+// TestCreatePerSessionLimitAppliesToEmptySession covers a create without
+// --session: the empty session is its own bucket and is bounded, not exempt.
+func TestCreatePerSessionLimitAppliesToEmptySession(t *testing.T) {
+	t.Setenv("ANTAKARSA_DEPTH", "")
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{
+		MaxConcurrent:      10,
+		MaxTasksPerSession: 1,
+		LaunchSupervisor:   noSupervisor,
+	})
+	ctx := context.Background()
+	if _, err := svc.Create(ctx, contract.CreateTaskArgs{
+		Name: "first", Prompt: "p", Mode: contract.ModeLaunch,
+	}); err != nil {
+		t.Fatalf("first Create: %v", err)
+	}
+	if _, err := svc.Create(ctx, contract.CreateTaskArgs{
+		Name: "second", Prompt: "p", Mode: contract.ModeLaunch,
+	}); !errors.Is(err, contract.ErrMaxTasks) {
+		t.Fatalf("second Create error = %v, want ErrMaxTasks", err)
+	}
+}
+
+// TestCreateReleasesReservationWhenWorktreeFails makes the worktree step fail
+// after the reservation is taken; the slot must be given back, or the cap would
+// leak for the rest of the process.
+func TestCreateReleasesReservationWhenWorktreeFails(t *testing.T) {
+	t.Setenv("ANTAKARSA_DEPTH", "")
+	dir, st := newTestRepo(t)
+	ctx := context.Background()
+
+	failing := New(dir, st, git.New(dir), &agent.Fake{}, runner.Direct{}, Config{
+		MaxConcurrent:    1,
+		BaseBranch:       "no-such-branch",
+		LaunchSupervisor: noSupervisor,
+	})
+	if _, err := failing.Create(ctx, contract.CreateTaskArgs{
+		Name: "will-fail", Prompt: "p", Mode: contract.ModeLaunch,
+	}); err == nil {
+		t.Fatal("Create with a missing base branch succeeded, want a worktree failure")
+	}
+
+	// Same store and repository: the failed create must not still hold the slot.
+	working := New(dir, st, git.New(dir), &agent.Fake{}, runner.Direct{}, Config{
+		MaxConcurrent:    1,
+		LaunchSupervisor: noSupervisor,
+	})
+	if _, err := working.Create(ctx, contract.CreateTaskArgs{
+		Name: "after-failure", Prompt: "p", Mode: contract.ModeLaunch,
+	}); err != nil {
+		t.Fatalf("Create after a failed worktree add: %v", err)
 	}
 }
