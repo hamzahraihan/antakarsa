@@ -84,6 +84,53 @@ func TestClaudeBuildCommandHonoursOptionalSettings(t *testing.T) {
 	}
 }
 
+func TestClaudeBuildCommandResumeSplice(t *testing.T) {
+	bin := stubBinary(t)
+	req := Request{
+		Prompt:         "p",
+		WorkDir:        t.TempDir(),
+		Model:          "opus",
+		PermissionMode: "plan",
+		ExtraArgs:      []string{"--max-turns", "3"},
+	}
+	resumed := req
+	resumed.ResumeSessionID = "sess-9"
+	cmd, err := NewClaude(bin).BuildCommand(context.Background(), resumed)
+	if err != nil {
+		t.Fatalf("BuildCommand with resume: %v", err)
+	}
+	want := []string{"-p", "p", "--output-format", "stream-json", "--verbose", "--model", "opus", "--permission-mode", "plan", "--max-turns", "3", "--resume", "sess-9"}
+	if got := strings.Join(cmd.Args, " "); got != strings.Join(want, " ") {
+		t.Fatalf("Args = %q, want %q", got, want)
+	}
+	// An empty resume id leaves argv byte-identical to today.
+	fresh, err := NewClaude(bin).BuildCommand(context.Background(), req)
+	if err != nil {
+		t.Fatalf("BuildCommand without resume: %v", err)
+	}
+	wantFresh := []string{"-p", "p", "--output-format", "stream-json", "--verbose", "--model", "opus", "--permission-mode", "plan", "--max-turns", "3"}
+	if got := strings.Join(fresh.Args, " "); got != strings.Join(wantFresh, " ") {
+		t.Fatalf("fresh Args = %q, want %q", got, wantFresh)
+	}
+}
+
+func TestFakeResumeScriptable(t *testing.T) {
+	f := &Fake{}
+	if args, ok := f.Resume("sess-1"); ok || args != nil {
+		t.Fatalf("default Resume = %v, %v; want nil, false", args, ok)
+	}
+	f.ResumeFunc = func(sessionID string) ([]string, bool) {
+		return []string{"--resume", sessionID}, sessionID != ""
+	}
+	args, ok := f.Resume("sess-1")
+	if !ok || len(args) != 2 || args[0] != "--resume" || args[1] != "sess-1" {
+		t.Fatalf("scripted Resume = %v, %v", args, ok)
+	}
+	if _, ok := f.Resume(""); ok {
+		t.Error("scripted Resume accepted an empty session id")
+	}
+}
+
 func TestClaudeRejectsPluginsNone(t *testing.T) {
 	_, err := NewClaude(stubBinary(t)).BuildCommand(context.Background(), Request{
 		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
@@ -192,12 +239,45 @@ func TestOmoBuildCommandPipesPromptVerbatim(t *testing.T) {
 	}
 }
 
-func TestOmoRejectsPluginsNone(t *testing.T) {
-	_, err := NewOmo(stubBinary(t)).BuildCommand(context.Background(), Request{
-		Prompt: "p", WorkDir: t.TempDir(), AgentPlugins: "none",
+func TestOmoPluginsNone(t *testing.T) {
+	bin := stubBinary(t)
+	work := t.TempDir()
+	if err := ValidateRequest(NewOmo(bin), Request{AgentPlugins: "none"}); err != nil {
+		t.Fatalf("ValidateRequest rejected agent_plugins=none for omo: %v", err)
+	}
+	info, err := NewOmo(bin).Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if !info.PluginsNone {
+		t.Errorf("DetectInfo.PluginsNone = false, want true: %+v", info)
+	}
+
+	cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{
+		Prompt: "p", WorkDir: work, AgentPlugins: "none", ExtraArgs: []string{"--verbose"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "cannot disable host plugins") {
-		t.Fatalf("error = %v, want the plugins-none rejection", err)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	// --no-extensions exactly once, after the base options and before ExtraArgs.
+	if got, want := strings.Join(cmd.Args, " "), "-p --mode json --no-extensions --verbose"; got != want {
+		t.Fatalf("Args = %q, want %q", got, want)
+	}
+	if n := strings.Count(strings.Join(cmd.Args, " "), "--no-extensions"); n != 1 {
+		t.Fatalf("Args = %v, want --no-extensions exactly once", cmd.Args)
+	}
+
+	// Inherit (and the empty default) argv is unchanged byte for byte.
+	for _, plugins := range []string{"", PluginsInherit} {
+		cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{
+			Prompt: "p", WorkDir: work, AgentPlugins: plugins, ExtraArgs: []string{"--verbose"},
+		})
+		if err != nil {
+			t.Fatalf("BuildCommand(%q): %v", plugins, err)
+		}
+		if got, want := strings.Join(cmd.Args, " "), "-p --mode json --verbose"; got != want {
+			t.Fatalf("Args(%q) = %q, want %q", plugins, got, want)
+		}
 	}
 }
 
@@ -277,6 +357,39 @@ func TestOpenCodeBuildCommandHonoursOptionalSettings(t *testing.T) {
 	}
 	if strings.Contains(joined, "dangerously") {
 		t.Fatalf("default command carries a permission bypass: %v", cmd.Args)
+	}
+}
+
+func TestOpenCodeBuildCommandResumeSplice(t *testing.T) {
+	bin := stubBinary(t)
+	req := Request{
+		Prompt:    "p",
+		WorkDir:   t.TempDir(),
+		Model:     "anthropic/claude#high",
+		ExtraArgs: []string{"--agent", "build"},
+	}
+	resumed := req
+	resumed.ResumeSessionID = "sess-9"
+	cmd, err := NewOpenCode(bin).BuildCommand(context.Background(), resumed)
+	if err != nil {
+		t.Fatalf("BuildCommand with resume: %v", err)
+	}
+	// Resume args sit before the "--" prompt separator, exactly once.
+	want := []string{"run", "--format", "json", "--model", "anthropic/claude#high", "--agent", "build", "--session", "sess-9", "--", "p"}
+	if got := strings.Join(cmd.Args, " "); got != strings.Join(want, " ") {
+		t.Fatalf("Args = %q, want %q", got, want)
+	}
+	if n := strings.Count(strings.Join(cmd.Args, " "), "--session sess-9"); n != 1 {
+		t.Fatalf("Args = %v, want the resume session exactly once", cmd.Args)
+	}
+	// An empty resume id leaves argv byte-identical to today.
+	fresh, err := NewOpenCode(bin).BuildCommand(context.Background(), req)
+	if err != nil {
+		t.Fatalf("BuildCommand without resume: %v", err)
+	}
+	wantFresh := []string{"run", "--format", "json", "--model", "anthropic/claude#high", "--agent", "build", "--", "p"}
+	if got := strings.Join(fresh.Args, " "); got != strings.Join(wantFresh, " ") {
+		t.Fatalf("fresh Args = %q, want %q", got, wantFresh)
 	}
 }
 

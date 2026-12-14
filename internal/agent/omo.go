@@ -31,7 +31,7 @@ func (o *omoAdapter) Name() string { return "omo" }
 
 // Detect implements Agent.
 func (o *omoAdapter) Detect(ctx context.Context) (DetectInfo, error) {
-	info := DetectInfo{Name: "omo", Launch: true}
+	info := DetectInfo{Name: "omo", Launch: true, PluginsNone: true}
 	path, err := resolveAgentBinary("omo", o.binaryPath)
 	if err != nil {
 		return info, nil
@@ -45,14 +45,19 @@ func (o *omoAdapter) Detect(ctx context.Context) (DetectInfo, error) {
 // BuildCommand implements Agent. The prompt is written to stdin unchanged, so
 // orchestrator keywords survive byte for byte.
 func (o *omoAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {
-	if req.AgentPlugins == PluginsNone {
-		return Command{}, PluginsNoneError("omo")
-	}
 	path, err := resolveAgentBinary("omo", o.binaryPath)
 	if err != nil {
 		return Command{}, err
 	}
 	args := []string{"-p", "--mode", "json"}
+	if req.AgentPlugins == PluginsNone {
+		// --no-extensions is a top-level option (usage:
+		// "OmO [options] [--] [@files...] [messages...]"), so it sits
+		// with the other options, after the base argv and before any
+		// caller ExtraArgs, mirroring the generic adapter. The prompt
+		// is on stdin, so there is no positional argument to precede.
+		args = append(args, "--no-extensions")
+	}
 	args = append(args, req.ExtraArgs...)
 	return Command{
 		Path:  path,
@@ -62,6 +67,11 @@ func (o *omoAdapter) BuildCommand(_ context.Context, req Request) (Command, erro
 		Stdin: strings.NewReader(req.Prompt),
 	}, nil
 }
+
+// ValidateRequest implements Validator: omo can disable extension discovery
+// with --no-extensions, so agent_plugins=none is always accepted (mirroring
+// generic.go, where a definition with plugins_none_args is accepted).
+func (o *omoAdapter) ValidateRequest(Request) error { return nil }
 
 // ParseEvent implements Agent. The headless JSON event shape is not pinned by
 // upstream documentation, so this parser accepts the plausible field names and

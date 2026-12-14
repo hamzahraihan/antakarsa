@@ -26,6 +26,10 @@ type Fake struct {
 	ArgPrefix []string
 	// Script is the program the fake agent follows.
 	Script Script
+	// ResumeFunc, when set, scripts Resume: it receives the session ID and
+	// returns the resume arguments and whether resume is supported. Nil
+	// (the default) means resume is unsupported, as before.
+	ResumeFunc func(sessionID string) ([]string, bool)
 }
 
 // Name implements Agent.
@@ -115,8 +119,14 @@ func (f *Fake) ParseEvent(line []byte) (Event, bool) {
 	return ev, true
 }
 
-// Resume implements Agent. The fake agent has no resumable sessions.
-func (f *Fake) Resume(string) ([]string, bool) { return nil, false }
+// Resume implements Agent. Without a ResumeFunc the fake agent has no
+// resumable sessions.
+func (f *Fake) Resume(sessionID string) ([]string, bool) {
+	if f.ResumeFunc != nil {
+		return f.ResumeFunc(sessionID)
+	}
+	return nil, false
+}
 
 // SandboxProfile implements Agent.
 func (f *Fake) SandboxProfile() Profile { return Profile{} }

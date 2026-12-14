@@ -56,8 +56,9 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 	if found != 1 {
 		t.Fatalf("want one detected agent, got %d", found)
 	}
+	// omo is exempt: it implements --no-extensions (omo 5.1.66 help evidence).
 	for _, a := range report.Agents {
-		if a.PluginsNone {
+		if a.PluginsNone && a.Name != "omo" {
 			t.Fatalf("%s claims it can run without host plugins", a.Name)
 		}
 	}

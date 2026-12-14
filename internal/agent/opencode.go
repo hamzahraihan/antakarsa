@@ -62,6 +62,13 @@ func (o *opencodeAdapter) BuildCommand(_ context.Context, req Request) (Command,
 		args = append(args, "--model", req.Model)
 	}
 	args = append(args, req.ExtraArgs...)
+	if req.ResumeSessionID != "" {
+		resumeArgs, ok := o.Resume(req.ResumeSessionID)
+		if !ok {
+			return Command{}, ResumeUnsupportedError("opencode", req.ResumeSessionID)
+		}
+		args = append(args, resumeArgs...)
+	}
 	args = append(args, "--", req.Prompt)
 	return Command{Path: path, Args: args, Dir: req.WorkDir, Env: os.Environ()}, nil
 }

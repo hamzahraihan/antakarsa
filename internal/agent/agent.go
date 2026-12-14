@@ -50,6 +50,10 @@ type Request struct {
 	// AgentPlugins is "inherit" (the default) or "none". An adapter that
 	// cannot start without host plugins rejects "none" with a clear error.
 	AgentPlugins string
+	// ResumeSessionID, when non-empty, asks the adapter to continue the
+	// agent session with this ID (see Agent.Resume). Empty is a fresh run
+	// and leaves argv byte-identical to a run without resume support.
+	ResumeSessionID string
 }
 
 // DetectInfo reports whether an agent is available and which modes it supports.
@@ -116,6 +120,13 @@ func ParsePlugins(value string) (string, error) {
 // without host plugins.
 func PluginsNoneError(name string) error {
 	return fmt.Errorf("agent %s cannot disable host plugins; use agent_plugins=inherit", name)
+}
+
+// ResumeUnsupportedError is the one message an adapter returns when it is
+// asked to resume a session through BuildCommand but its Resume reports no
+// resume support.
+func ResumeUnsupportedError(name, sessionID string) error {
+	return fmt.Errorf("agent %s cannot resume session %q", name, sessionID)
 }
 
 // Validator is implemented by agents that accept a configuration the default

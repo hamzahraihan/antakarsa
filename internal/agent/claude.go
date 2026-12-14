@@ -58,6 +58,13 @@ func (c *claudeAdapter) BuildCommand(_ context.Context, req Request) (Command, e
 		args = append(args, "--permission-mode", req.PermissionMode)
 	}
 	args = append(args, req.ExtraArgs...)
+	if req.ResumeSessionID != "" {
+		resumeArgs, ok := c.Resume(req.ResumeSessionID)
+		if !ok {
+			return Command{}, ResumeUnsupportedError("claude", req.ResumeSessionID)
+		}
+		args = append(args, resumeArgs...)
+	}
 	return Command{Path: path, Args: args, Dir: req.WorkDir, Env: os.Environ()}, nil
 }
 
