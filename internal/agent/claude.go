@@ -7,13 +7,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // claudeAdapter drives Claude Code in headless mode.
 //
-// Completion rule: process exit. `claude -p` prints one stream-json line per
-// event and exits after the final result event; exit 0 is success, any other
-// exit is a failure. Antakarsa never passes a permission-bypass flag.
+// Completion rule: early-settle success on the evidenced result-success
+// event (Type "result", Subtype "success"; see the ParseEvent fixtures in
+// adapters_test.go), with process exit as fallback. `claude -p` prints one
+// stream-json line per event and exits after the final result event; exit 0
+// is success, any other exit is a failure. No failure shape is evidenced
+// in-repo, so failures settle via exit code, not the tracker. Antakarsa
+// never passes a permission-bypass flag.
 type claudeAdapter struct {
 	binaryPath string
 }
@@ -109,6 +114,35 @@ func (c *claudeAdapter) ParseEvent(line []byte) (Event, bool) {
 		ev.Message = strings.Join(parts, "\n")
 	}
 	return ev, true
+}
+
+// NewTracker implements TrackerFactory. It settles success only on the
+// evidenced result-success shape that ParseEvent surfaces from the fixture
+// `{"type":"result","subtype":"success",...}`: Type "result" with Subtype
+// "success". No other event settles; failures keep flowing through exit
+// codes because no failure shape is evidenced in-repo. Observe is called
+// concurrently from the stdout and stderr goroutines, so the tracker is
+// mutex-guarded and latches on the first settle.
+func (c *claudeAdapter) NewTracker() Tracker {
+	return &claudeTracker{}
+}
+
+type claudeTracker struct {
+	mu      sync.Mutex
+	settled bool
+}
+
+func (t *claudeTracker) Observe(ev Event) (bool, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.settled {
+		return false, false
+	}
+	if ev.Type == "result" && ev.Subtype == "success" {
+		t.settled = true
+		return true, true
+	}
+	return false, false
 }
 
 // Resume implements Agent.

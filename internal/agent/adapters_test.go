@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -724,4 +726,109 @@ func FuzzAdapterParseEvent(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestClaudeTrackerSettlesOnlyOnResultSuccess(t *testing.T) {
+	c := NewClaude(stubBinary(t))
+	factory, ok := c.(TrackerFactory)
+	if !ok {
+		t.Fatal("claude adapter does not implement TrackerFactory")
+	}
+	tracker := factory.NewTracker()
+	if tracker == nil {
+		t.Fatal("claude NewTracker returned nil")
+	}
+	observe := func(line string) (bool, bool) {
+		t.Helper()
+		ev, ok := c.ParseEvent([]byte(line))
+		if !ok {
+			t.Fatalf("ParseEvent dropped line %q", line)
+		}
+		return tracker.Observe(ev)
+	}
+	// Fixture lines from TestClaudeParseEvent above, driven through the real
+	// ParseEvent: no settle before the result-success event. The result line
+	// without a subtype is the fuzz seed in FuzzAdapterParseEvent; it must
+	// not settle either, because only Type "result" + Subtype "success" is
+	// evidenced as success.
+	noSettle := []string{
+		`{"type":"system","subtype":"init","session_id":"s-1"}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"one"},{"type":"tool_use"},{"type":"text","text":"two"}]}}`,
+		`plain output`,
+		`{"type":"result","result":"ok"}`,
+	}
+	for _, line := range noSettle {
+		if settled, success := observe(line); settled || success {
+			t.Fatalf("Observe(%s) = settled %v success %v, want no settle", line, settled, success)
+		}
+	}
+	if settled, success := observe(`{"type":"result","subtype":"success","result":"all done"}`); !settled || !success {
+		t.Fatalf("result-success Observe = settled %v success %v, want settle success", settled, success)
+	}
+	// Latched: a later result-success does not settle a second time.
+	if settled, success := observe(`{"type":"result","subtype":"success","result":"done"}`); settled || success {
+		t.Fatalf("second result-success Observe = settled %v success %v, want no settle (latched)", settled, success)
+	}
+
+	// The usage-bearing result-success fixture also settles, on a fresh tracker.
+	fresh := factory.NewTracker()
+	ev, ok := c.ParseEvent([]byte(`{"type":"result","subtype":"success","result":"done","usage":{"input_tokens":123,"output_tokens":45},"total_cost_usd":0.0123}`))
+	if !ok {
+		t.Fatal("ParseEvent dropped result-success usage fixture")
+	}
+	if settled, success := fresh.Observe(ev); !settled || !success {
+		t.Fatalf("usage result-success Observe = settled %v success %v, want settle success", settled, success)
+	}
+}
+
+func TestClaudeTrackerConcurrentObserve(t *testing.T) {
+	c := NewClaude(stubBinary(t))
+	factory, ok := c.(TrackerFactory)
+	if !ok {
+		t.Fatal("claude adapter does not implement TrackerFactory")
+	}
+	tracker := factory.NewTracker()
+	if tracker == nil {
+		t.Fatal("claude NewTracker returned nil")
+	}
+	events := make([]Event, 0, 3)
+	for _, line := range []string{
+		`{"type":"system","subtype":"init","session_id":"s-1"}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}`,
+		`{"type":"result","subtype":"success","result":"all done"}`,
+	} {
+		ev, ok := c.ParseEvent([]byte(line))
+		if !ok {
+			t.Fatalf("ParseEvent dropped line %q", line)
+		}
+		events = append(events, ev)
+	}
+	// supervise.go calls Observe concurrently from stdout and stderr
+	// goroutines; exactly one call may settle, as a success.
+	var settles atomic.Int32
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				for _, ev := range events {
+					if settled, success := tracker.Observe(ev); settled {
+						settles.Add(1)
+						if success {
+							successes.Add(1)
+						}
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := settles.Load(); got != 1 {
+		t.Fatalf("settles = %d, want exactly 1", got)
+	}
+	if got := successes.Load(); got != 1 {
+		t.Fatalf("successes = %d, want exactly 1", got)
+	}
 }
