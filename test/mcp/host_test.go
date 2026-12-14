@@ -241,8 +241,8 @@ func TestEightToolsLifecycle(t *testing.T) {
 
 	list := resultMap(t, c.call(t, "tools/list", map[string]any{}))
 	tools, _ := list["tools"].([]any)
-	if len(tools) != 8 {
-		t.Fatalf("want 8 tools, got %d", len(tools))
+	if len(tools) != 9 {
+		t.Fatalf("want 9 tools, got %d", len(tools))
 	}
 	names := map[string]bool{}
 	for _, raw := range tools {
@@ -253,7 +253,7 @@ func TestEightToolsLifecycle(t *testing.T) {
 			t.Fatalf("tool %s missing schemas: %v", name, tool)
 		}
 	}
-	for _, want := range []string{"create_task", "list_tasks", "get_status", "wait", "get_diff", "check_conflicts", "merge_task", "kill_task"} {
+	for _, want := range []string{"create_task", "list_tasks", "get_status", "wait", "get_diff", "check_conflicts", "merge_task", "kill_task", "resume_task"} {
 		if !names[want] {
 			t.Fatalf("tool %s missing", want)
 		}

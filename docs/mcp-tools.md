@@ -1,9 +1,9 @@
 # MCP tools
 
-`antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the eight task tools
+`antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the nine task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.11.0`; the binary version is `0.1.0`.
+The contract version is `1.12.0`; the binary version is `0.1.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -35,8 +35,9 @@ repository is a caller choice and is never added to `.gitignore`.
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
 | `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |
 | `check_conflicts` | `task_id` | `task_id`, `branch`, `base_branch`, `conflicted`, `conflicts[]` | Runs `git merge-tree --write-tree` without touching any working tree. |
-| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `task_id`, `branch`, `base_branch`, `status`, `merged`, `commit`, `reason`, optional `warning` | Merges only after confirmation, a clean conflict check and a non-empty diff. By default only the base ref advances and no working tree is touched. With `refresh_base: true`, fast-forwards a checked-out base branch when git can do so safely; otherwise it advances the ref and returns a `warning` describing the refresh problem. |
+| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `task_id`, `branch`, `base_branch`, `status`, `merged`, `commit`, `reason`, optional `warning` | Merges only after confirmation, a clean conflict check and a non-empty diff; a still-running task is refused. By default only the base ref advances and no working tree is touched. With `refresh_base: true`, fast-forwards a checked-out base branch when git can do so safely; otherwise it advances the ref and returns a `warning` describing the refresh problem. |
 | `kill_task` | `task_id`, `confirm`, optional `force` | `task_id`, `status`, `worktree_path`, `branch`, `removed`, `reason` | Stops a running agent and removes a worktree. Refuses a dirty or unmerged worktree without `force`. |
+| `resume_task` | `task_id`, `prompt`, optional `timeout` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Resumes a launch task in failed, timed_out, completed or conflicted status by continuing its recorded agent session in the same worktree and branch. The prompt overwrites the stored prompt verbatim; an omitted or zero timeout reuses the stored timeout. Returns immediately with the task running. |
 
 Statuses: `attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
 `conflicted`, `merged`. Outcomes: `unknown`, `clean_exit`, `nonzero_exit`,

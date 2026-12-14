@@ -96,8 +96,12 @@ omo -p --mode json        # prompt on stdin, unchanged
 - **Events:** tolerant JSON parsing (`type`, `subtype`, `session_id`/`sessionId`,
   `message`/`text`/`content`); anything else becomes `raw`.
 - **Resume:** unsupported.
-- **`agent_plugins=none`:** rejected; flag knowledge for disabling omo plugins
-  is not available.
+- **`agent_plugins=none`:** supported by passing `--no-extensions` ("Disable
+  extension discovery and built-in extensions (explicit -e paths still work)",
+  observed in omo 5.1.66 `--help`), inserted after the base `-p --mode json`
+  options and before any extra args. Implementation is present, but runtime
+  session confirmation is pending: no headless omo session has been run with
+  the flag yet, so the claim rests on help-text evidence only.
 - **Sandbox profile:** draft (`~/.omo`, `~/.cache/omo`).
 
 ### `opencode` (OpenCode v2)

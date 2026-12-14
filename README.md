@@ -41,9 +41,9 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.11.0
-node scripts/release.mjs --version 1.11.0 --verify dist/1.11.0
-node scripts/install.mjs --from dist/1.11.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.12.0
+node scripts/release.mjs --version 1.12.0 --verify dist/1.12.0
+node scripts/install.mjs --from dist/1.12.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without
@@ -118,7 +118,7 @@ at launch with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`.
 Register the MCP server with your host — command `antakarsa`, argument `mcp`
 (the OpenCode v2 plugin in `packages/opencode-v2-plugin` does this for you) —
 then prompt the host naturally, e.g. "use antakarsa, sandbox: add auth". The
-host model follows `skills/antakarsa/SKILL.md` and drives the eight MCP tools;
+host model follows `skills/antakarsa/SKILL.md` and drives the nine MCP tools;
 Antakarsa itself parses no keywords, and the prompt reaches the child verbatim.
 Sandboxing is a **server-level** switch, not a per-prompt one: start the server
 with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment (the plugin
@@ -173,9 +173,10 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
+| `resume-task` | Resume a finished launch task in its worktree by continuing its agent session; `--prompt` overwrites the stored prompt, `--timeout` 0 reuses the stored timeout. |
 | `events` | Stream task events as NDJSON with `--json`, resuming from `--since`; `--follow` keeps streaming; `--session` limits the stream to one host session. |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
-| `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
+| `mcp` | Serve MCP over stdio with all nine tools and task-log resources. |
 
 All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2
 invalid input, 3 merge conflict, 4 failed merge checks.
