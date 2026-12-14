@@ -17,7 +17,15 @@ import (
 )
 
 // SchemaVersion is the version of the on-disk schema this package expects.
-const SchemaVersion = "3"
+// Version 4 added the task_reservations table. Version 5 added the
+// created_at/id index that serves the newest-first task listing. Version 6
+// added tasks.pid_identity, the process-identity token captured with a PID
+// so a reused PID is never mistaken for the original agent process.
+// Version 7 added tasks.supervisor_pid and tasks.supervisor_identity: the
+// process identity of the supervisor that owns a launched task, recorded
+// separately from the agent child's PID (see SetSupervisorPID) so reconcile
+// can tell "agent exited, supervisor is finalizing" from "nobody is left".
+const SchemaVersion = "7"
 
 // ErrNotFound means the requested task does not exist.
 var ErrNotFound = errors.New("task not found")
@@ -34,7 +42,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, errors.New("database path is required")
 	}
 	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, fmt.Errorf("create database directory: %w", err)
 		}
 	}
@@ -42,6 +50,14 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
+	}
+	// Permissions are set only at creation time: never chmod a pre-existing
+	// database file or directory tree.
+	dbExisted := false
+	if path != ":memory:" {
+		if _, statErr := os.Stat(abs); statErr == nil {
+			dbExisted = true
+		}
 	}
 	db, err := sql.Open("sqlite", abs)
 	if err != nil {
@@ -62,6 +78,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if path != ":memory:" && !dbExisted {
+		if err := os.Chmod(abs, 0o600); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("restrict database file permissions: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -113,6 +135,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			branch          TEXT NOT NULL,
 			base_branch     TEXT NOT NULL,
 			pid             INTEGER,
+			pid_identity    TEXT NOT NULL DEFAULT '',
 			session_id      TEXT,
 			timeout_seconds INTEGER,
 			exit_code       INTEGER,
@@ -121,10 +144,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			updated_at      TEXT NOT NULL,
 			started_at      TEXT,
 			finished_at     TEXT,
-			violations      TEXT NOT NULL DEFAULT ''
+			violations      TEXT NOT NULL DEFAULT '',
+			supervisor_pid  INTEGER,
+			supervisor_identity TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)`,
+		// List returns tasks newest first, so this index serves its
+		// ORDER BY created_at DESC, id DESC without a sort step.
+		`CREATE INDEX IF NOT EXISTS idx_tasks_created_id ON tasks(created_at DESC, id DESC)`,
 		`CREATE TABLE IF NOT EXISTS task_events (
 			id      INTEGER PRIMARY KEY AUTOINCREMENT,
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -134,6 +162,18 @@ func (s *Store) migrate(ctx context.Context) error {
 			message TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_events_task_seq ON task_events(task_id, seq)`,
+		// A reservation holds a concurrency and per-session slot for a task
+		// that is still being prepared (worktree, branch) before its task row
+		// exists. It is counted with the tasks in the same short transaction
+		// that inserts it, then deleted when the task row is finalized or the
+		// create fails.
+		`CREATE TABLE IF NOT EXISTS task_reservations (
+			id         TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL DEFAULT '',
+			mode       TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_reservations_session ON task_reservations(session_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -148,6 +188,17 @@ func (s *Store) migrate(ctx context.Context) error {
 	// violations was added with the Agentbox runner, which can report blocked
 	// actions. Older databases gain the column with an empty default.
 	if err := s.ensureViolationsColumn(ctx); err != nil {
+		return err
+	}
+	// pid_identity was added in schema v6, so rows written by older binaries
+	// (and their PIDs) migrate with an empty identity: legacy behaviour.
+	if err := s.ensurePIDIdentityColumn(ctx); err != nil {
+		return err
+	}
+	// supervisor_pid/supervisor_identity were added in schema v7. Rows from
+	// older binaries have no supervisor PID: reconcile treats them as legacy
+	// rows (see the task package's legacy grace rule).
+	if err := s.ensureSupervisorColumns(ctx); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -193,6 +244,79 @@ func (s *Store) ensureViolationsColumn(ctx context.Context) error {
 		`ALTER TABLE tasks ADD COLUMN violations TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("add violations column: %w", err)
 	}
+	return nil
+}
+
+// ensurePIDIdentityColumn adds the pid_identity column to a database created
+// before schema v6. Identifiers are compile-time constants, never input.
+func (s *Store) ensurePIDIdentityColumn(ctx context.Context) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'pid_identity'`).Scan(&n); err != nil {
+		return fmt.Errorf("inspect tasks columns: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE tasks ADD COLUMN pid_identity TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add pid_identity column: %w", err)
+	}
+	return nil
+}
+
+// ensureSupervisorColumns adds the supervisor_pid and supervisor_identity
+// columns to a database created before schema v7. Identifiers are
+// compile-time constants, never input.
+func (s *Store) ensureSupervisorColumns(ctx context.Context) error {
+	for _, col := range []struct{ name, ddl string }{
+		{"supervisor_pid", `ALTER TABLE tasks ADD COLUMN supervisor_pid INTEGER`},
+		{"supervisor_identity", `ALTER TABLE tasks ADD COLUMN supervisor_identity TEXT NOT NULL DEFAULT ''`},
+	} {
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = ?`, col.name).Scan(&n); err != nil {
+			return fmt.Errorf("inspect tasks columns: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, col.ddl); err != nil {
+			return fmt.Errorf("add %s column: %w", col.name, err)
+		}
+	}
+	return nil
+}
+
+// withImmediate runs fn inside a BEGIN IMMEDIATE transaction on the store's
+// connection. IMMEDIATE takes the write lock up front, so a count followed by an
+// insert cannot interleave with another process's reservation (a deferred
+// transaction could read a stale snapshot and then fail to upgrade). Callers
+// must keep fn short: the write lock is held until it returns, and other
+// processes wait up to busy_timeout for it.
+func (s *Store) withImmediate(ctx context.Context, fn func(*sql.Conn) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin immediate: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			// Roll back even when ctx is already cancelled.
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	if err := fn(conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	committed = true
 	return nil
 }
 

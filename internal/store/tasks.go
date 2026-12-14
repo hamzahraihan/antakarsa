@@ -39,6 +39,24 @@ type Task struct {
 	// Violations is the JSON array of blocked actions a sandbox reported, as
 	// written by the runner. Empty means no sandbox ran or nothing was blocked.
 	Violations string
+	// PIDIdentity is the process-identity token captured atomically with PID
+	// by SetPID (see pid_identity.go). Empty means legacy: the PID alone, with
+	// no protection against PID reuse. It is a plain string, added at the end
+	// so existing unkeyed literals elsewhere keep compiling.
+	PIDIdentity string
+	// SupervisorPID is the PID of the supervisor process that owns this
+	// launched task (the __supervise process, or the host process when the
+	// supervisor runs in-process), recorded by SetSupervisorPID at supervise
+	// start. It is deliberately separate from PID (the agent child): the
+	// agent exits before its supervisor finishes finalizing, so liveness of
+	// the *task* is liveness of the supervisor, while PID remains the
+	// kill target. Nil means a legacy row written before schema v7 (or a
+	// supervisor that never got to record itself).
+	SupervisorPID *int
+	// SupervisorIdentity is the process-identity token for SupervisorPID,
+	// captured the same way as PIDIdentity. Empty with a non-nil
+	// SupervisorPID means no identity could be read: liveness-only checks.
+	SupervisorIdentity string
 }
 
 // NewID returns a random task identifier with a stable prefix.
@@ -53,13 +71,42 @@ func NewID() string {
 }
 
 const taskColumns = `id, name, title, prompt, mode, status, outcome, agent, agent_plugins,
-	repo_root, worktree_path, branch, base_branch, pid, session_id,
+	repo_root, worktree_path, branch, base_branch, pid, pid_identity, session_id,
 	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at,
-	violations`
+	violations, supervisor_pid, supervisor_identity`
+
+// taskSummaryColumns is the projection the listing consumers need. It leaves
+// out the large payload columns (prompt, violations, error) so a listing does
+// not read them for every task ever stored. Get keeps the full-row path for
+// status and diff.
+const taskSummaryColumns = `id, name, mode, status, branch, worktree_path, base_branch, created_at`
+
+// TaskState is the minimal projection of a task that a wait poll needs.
+type TaskState struct {
+	ID      string
+	Status  string
+	Outcome string
+}
+
+// execer is satisfied by *sql.DB, *sql.Conn and *sql.Tx.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// queryer is satisfied by *sql.DB, *sql.Conn and *sql.Tx.
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
 
 // Create inserts a task. It sets CreatedAt and UpdatedAt when they are zero and
 // fails if the ID already exists.
 func (s *Store) Create(ctx context.Context, t Task) error {
+	return insertTask(ctx, s.db, t)
+}
+
+// insertTask writes one task row through ex, so Create and the finalize step of
+// a reservation share exactly the same columns and error handling.
+func insertTask(ctx context.Context, ex execer, t Task) error {
 	now := time.Now().UTC()
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
@@ -67,16 +114,16 @@ func (s *Store) Create(ctx context.Context, t Task) error {
 	if t.UpdatedAt.IsZero() {
 		t.UpdatedAt = now
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := ex.ExecContext(ctx, `
 		INSERT INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent, t.AgentPlugins,
 		t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
-		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
+		nullableInt(t.PID), t.PIDIdentity, nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.CreatedAt), formatTime(t.UpdatedAt),
 		nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
-		t.Violations,
+		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity,
 	)
 	if err != nil {
 		if isConstraintError(err) {
@@ -89,6 +136,123 @@ func (s *Store) Create(ctx context.Context, t Task) error {
 
 // ErrAlreadyExists means a task with that ID is already stored.
 var ErrAlreadyExists = errors.New("task already exists")
+
+// Reservation is a held slot for a task that is still being prepared. It is
+// counted against the concurrency and per-session caps in the same transaction
+// that inserts it, so two creates can never both pass a check and then both
+// proceed. It is deleted when the task row is finalized or when the create
+// fails.
+type Reservation struct {
+	ID        string
+	SessionID string
+	Mode      string
+	CreatedAt time.Time
+}
+
+// ReserveOptions are the caps a reservation is checked against. A zero or
+// negative MaxConcurrent or MaxPerSession skips that check. Mode is the task
+// mode: only launch reservations count toward the global concurrency cap,
+// because attach tasks have no supervised agent process.
+type ReserveOptions struct {
+	ID            string
+	SessionID     string
+	Mode          string
+	MaxConcurrent int
+	MaxPerSession int
+}
+
+var (
+	// ErrConcurrencyLimit means the global running-agent cap is full.
+	ErrConcurrencyLimit = errors.New("concurrency limit reached")
+	// ErrSessionLimit means the per-session active-task cap is full.
+	ErrSessionLimit = errors.New("session limit reached")
+	// ErrNoReservation means the reservation was already finalized or released.
+	ErrNoReservation = errors.New("reservation not found")
+)
+
+// launchMode mirrors contract.ModeLaunch. The store keeps its own constant so
+// it does not depend on the contract package for a persisted string value.
+const launchMode = "launch"
+
+// Reserve atomically takes a slot for a task that is about to be created. The
+// count and the insert run in one short BEGIN IMMEDIATE transaction, so the
+// check is serialized across goroutines and processes. An empty session ID is
+// its own bucket and is bounded by MaxPerSession like any other session.
+func (s *Store) Reserve(ctx context.Context, opts ReserveOptions) (Reservation, error) {
+	id := opts.ID
+	if id == "" {
+		id = NewID()
+	}
+	r := Reservation{
+		ID:        id,
+		SessionID: opts.SessionID,
+		Mode:      opts.Mode,
+		CreatedAt: time.Now().UTC(),
+	}
+	err := s.withImmediate(ctx, func(conn *sql.Conn) error {
+		if opts.MaxPerSession > 0 {
+			n, err := countSessionActive(ctx, conn, opts.SessionID)
+			if err != nil {
+				return err
+			}
+			if n >= opts.MaxPerSession {
+				return fmt.Errorf("session %q has %d active tasks (limit %d): %w",
+					opts.SessionID, n, opts.MaxPerSession, ErrSessionLimit)
+			}
+		}
+		if opts.MaxConcurrent > 0 && opts.Mode == launchMode {
+			n, err := countGlobalBusy(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if n >= opts.MaxConcurrent {
+				return fmt.Errorf("concurrency cap of %d reached with %d running agents: %w",
+					opts.MaxConcurrent, n, ErrConcurrencyLimit)
+			}
+		}
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO task_reservations (id, session_id, mode, created_at)
+			VALUES (?, ?, ?, ?)`,
+			r.ID, r.SessionID, r.Mode, formatTime(r.CreatedAt)); err != nil {
+			return fmt.Errorf("insert reservation %s: %w", r.ID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Reservation{}, err
+	}
+	return r, nil
+}
+
+// FinalizeReservation turns a reservation into its task row in one short
+// transaction. Either the reservation is gone and the task exists, or neither
+// changed, so a failed finalize can be released without risking a leak.
+func (s *Store) FinalizeReservation(ctx context.Context, t Task) error {
+	return s.withImmediate(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `DELETE FROM task_reservations WHERE id = ?`, t.ID)
+		if err != nil {
+			return fmt.Errorf("finalize task %s: %w", t.ID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("finalize task %s: %w", t.ID, err)
+		}
+		if n == 0 {
+			return fmt.Errorf("finalize task %s: %w", t.ID, ErrNoReservation)
+		}
+		return insertTask(ctx, conn, t)
+	})
+}
+
+// ReleaseReservation gives a slot back after a create failed. It is
+// idempotent, so a deferred call is safe even when the reservation was already
+// finalized.
+func (s *Store) ReleaseReservation(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM task_reservations WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("release reservation %s: %w", id, err)
+	}
+	return nil
+}
 
 // Get returns one task by ID.
 func (s *Store) Get(ctx context.Context, id string) (Task, error) {
@@ -103,10 +267,11 @@ func (s *Store) Get(ctx context.Context, id string) (Task, error) {
 	return t, nil
 }
 
-// List returns tasks newest first. When statuses is non-empty only those
-// statuses are returned.
+// List returns task summaries newest first. When statuses is non-empty only
+// those statuses are returned. Only the columns a listing consumes are read;
+// use Get when the full record of a task is needed.
 func (s *Store) List(ctx context.Context, statuses ...string) ([]Task, error) {
-	query := `SELECT ` + taskColumns + ` FROM tasks`
+	query := `SELECT ` + taskSummaryColumns + ` FROM tasks`
 	var args []any
 	if len(statuses) > 0 {
 		placeholders := make([]string, len(statuses))
@@ -126,7 +291,7 @@ func (s *Store) List(ctx context.Context, statuses ...string) ([]Task, error) {
 
 	var out []Task
 	for rows.Next() {
-		t, err := scanTask(rows)
+		t, err := scanTaskSummary(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -138,6 +303,64 @@ func (s *Store) List(ctx context.Context, statuses ...string) ([]Task, error) {
 	return out, nil
 }
 
+// stateChunk bounds the IDs in one IN (...) lookup. SQLite guarantees at least
+// 999 host parameters per statement, so this stays under the limit in every
+// build while a normal wait pass (a few hundred IDs) is one statement.
+const stateChunk = 500
+
+// States returns the id, status and outcome of the given tasks. The result has
+// no guaranteed order and an ID that does not exist is simply omitted; the
+// caller decides whether a missing task is an error.
+func (s *Store) States(ctx context.Context, ids []string) ([]TaskState, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out := make([]TaskState, 0, len(ids))
+	for start := 0; start < len(ids); start += stateChunk {
+		end := start + stateChunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		states, err := s.queryStates(ctx,
+			`SELECT id, status, outcome FROM tasks WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+			args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, states...)
+	}
+	return out, nil
+}
+
+// queryStates runs one state projection statement and reads every row.
+func (s *Store) queryStates(ctx context.Context, query string, args ...any) ([]TaskState, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read task states: %w", err)
+	}
+	defer rows.Close()
+
+	var out []TaskState
+	for rows.Next() {
+		var st TaskState
+		if err := rows.Scan(&st.ID, &st.Status, &st.Outcome); err != nil {
+			return nil, fmt.Errorf("read task states: %w", err)
+		}
+		out = append(out, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task states: %w", err)
+	}
+	return out, nil
+}
+
 // Update writes every mutable field of the task and bumps UpdatedAt.
 func (s *Store) Update(ctx context.Context, t Task) error {
 	t.UpdatedAt = time.Now().UTC()
@@ -145,15 +368,16 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 		UPDATE tasks SET
 			name = ?, title = ?, prompt = ?, mode = ?, status = ?, outcome = ?,
 			agent = ?, agent_plugins = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
-			pid = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
-			updated_at = ?, started_at = ?, finished_at = ?, violations = ?
+			pid = ?, pid_identity = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
+			updated_at = ?, started_at = ?, finished_at = ?, violations = ?,
+			supervisor_pid = ?, supervisor_identity = ?
 		WHERE id = ?`,
 		t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome,
 		t.Agent, t.AgentPlugins, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
-		nullableInt(t.PID), nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
+		nullableInt(t.PID), t.PIDIdentity, nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.UpdatedAt), nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
-		t.Violations,
+		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity,
 		t.ID,
 	)
 	if err != nil {
@@ -270,15 +494,154 @@ func (s *Store) SetSessionID(ctx context.Context, id, sessionID string) error {
 	return nil
 }
 
-// SetPID records the process ID of a launched agent.
+// SetPID records the process ID of a launched agent together with the
+// process identity captured for that PID at set time, in one UPDATE, so a
+// later kill or reconcile can tell the original process from a stranger
+// that reused the PID. When no identity can be read (process already gone,
+// or a platform without one) the identity is stored empty and the row
+// keeps legacy PID-only behaviour.
 func (s *Store) SetPID(ctx context.Context, id string, pid int) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE tasks SET pid = ?, updated_at = ? WHERE id = ?`,
-		pid, formatTime(time.Now()), id)
+	identity, err := LookupPIDIdentity(pid)
+	if err != nil {
+		identity = ""
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE tasks SET pid = ?, pid_identity = ?, updated_at = ? WHERE id = ?`,
+		pid, identity, formatTime(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("set pid of %s: %w", id, err)
 	}
 	return nil
+}
+
+// SetSupervisorPID records the process ID of the supervisor that owns a
+// launched task, together with its process identity, in one UPDATE. The
+// supervisor calls it for itself (os.Getpid()) at supervise start, before
+// the agent child is spawned, so from that moment reconcile can judge the
+// task by the supervisor's liveness rather than the agent child's: the
+// child normally exits first, while the supervisor is still finalizing
+// (reading the result, committing the task's changes). Like SetPID, a PID
+// whose identity cannot be read is stored with an empty identity
+// (liveness-only). See PIDIdentity/SupervisorPID on Task.
+func (s *Store) SetSupervisorPID(ctx context.Context, id string, pid int) error {
+	identity, err := LookupPIDIdentity(pid)
+	if err != nil {
+		identity = ""
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE tasks SET supervisor_pid = ?, supervisor_identity = ?, updated_at = ? WHERE id = ?`,
+		pid, identity, formatTime(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("set supervisor pid of %s: %w", id, err)
+	}
+	return nil
+}
+
+// RunningPID is the minimal projection reconcile needs for one running
+// task: both PIDs with their identities, plus UpdatedAt, which the legacy
+// grace rule (rows with no supervisor PID) judges age by. PID and
+// SupervisorPID are nil when the corresponding column is NULL; a row is
+// only returned when at least one of them is set.
+type RunningPID struct {
+	ID                 string
+	PID                *int
+	PIDIdentity        string
+	SupervisorPID      *int
+	SupervisorIdentity string
+	UpdatedAt          time.Time
+}
+
+// ListRunningPIDs returns running tasks that carry at least one PID (the
+// agent child's or the supervisor's). It is served by idx_tasks_status
+// (status = 'running') and never scans the whole tasks table, so reconcile
+// stays cheap on a long-lived database. A running task with neither PID
+// (created but supervisor not yet recorded, attach rows excluded by
+// status) has nothing reconcile can judge and is not returned.
+func (s *Store) ListRunningPIDs(ctx context.Context) ([]RunningPID, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, pid, pid_identity, supervisor_pid, supervisor_identity, updated_at
+		 FROM tasks
+		 WHERE status = 'running' AND (pid IS NOT NULL OR supervisor_pid IS NOT NULL)`)
+	if err != nil {
+		return nil, fmt.Errorf("list running pids: %w", err)
+	}
+	defer rows.Close()
+
+	var out []RunningPID
+	for rows.Next() {
+		var (
+			r   RunningPID
+			pid sql.NullInt64
+			sup sql.NullInt64
+			upd string
+		)
+		if err := rows.Scan(&r.ID, &pid, &r.PIDIdentity, &sup, &r.SupervisorIdentity, &upd); err != nil {
+			return nil, fmt.Errorf("list running pids: %w", err)
+		}
+		r.PID = intPtr(pid)
+		r.SupervisorPID = intPtr(sup)
+		at, err := parseTime(upd)
+		if err != nil {
+			return nil, fmt.Errorf("list running pids: parse updated_at: %w", err)
+		}
+		r.UpdatedAt = at
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list running pids: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteOrphanReservationsOlderThan deletes reservations that no task row
+// claims and whose created_at is before cutoff, returning how many were
+// deleted. A reservation whose created_at does not parse is left alone: an
+// unrecognised timestamp is never evidence of age. Rows with a matching
+// task are never touched here; FinalizeReservation owns those transitions.
+func (s *Store) DeleteOrphanReservationsOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT r.id, r.created_at FROM task_reservations r
+		LEFT JOIN tasks t ON t.id = r.id
+		WHERE t.id IS NULL`)
+	if err != nil {
+		return 0, fmt.Errorf("list orphan reservations: %w", err)
+	}
+	defer rows.Close()
+
+	var stale []string
+	for rows.Next() {
+		var id, created string
+		if err := rows.Scan(&id, &created); err != nil {
+			return 0, fmt.Errorf("list orphan reservations: %w", err)
+		}
+		at, err := parseTime(created)
+		if err != nil {
+			continue // unparseable: leave it (see doc comment)
+		}
+		if at.Before(cutoff) {
+			stale = append(stale, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("list orphan reservations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("list orphan reservations: %w", err)
+	}
+
+	deleted := 0
+	for _, id := range stale {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM task_reservations WHERE id = ?`, id)
+		if err != nil {
+			return deleted, fmt.Errorf("delete orphan reservation %s: %w", id, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return deleted, fmt.Errorf("delete orphan reservation %s: %w", id, err)
+		}
+		deleted += int(n)
+	}
+	return deleted, nil
 }
 
 // SetViolations records the JSON array of blocked actions a sandbox reported.
@@ -305,7 +668,8 @@ func (s *Store) SetStarted(ctx context.Context, id string) error {
 }
 
 // CountRunning reports how many tasks currently have a running agent process.
-// It is the number the global concurrency cap is checked against.
+// Reservations are not tasks and are not counted here; Reserve is the cap
+// check, and it counts them together with running tasks.
 func (s *Store) CountRunning(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
@@ -316,19 +680,40 @@ func (s *Store) CountRunning(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// CountActiveForSession reports non-terminal tasks created by a session. It is
-// the number the per-session limit is checked against.
+// CountActiveForSession reports non-terminal tasks plus live reservations for a
+// session. An empty session ID is its own bucket, not an exemption.
 func (s *Store) CountActiveForSession(ctx context.Context, sessionID string) (int, error) {
-	if sessionID == "" {
-		return 0, nil
-	}
+	return countSessionActive(ctx, s.db, sessionID)
+}
+
+// countSessionActive counts the slots a session holds: non-terminal task rows
+// and reservations that have not been finalized yet. session_id is NULL for a
+// task created without a session, so COALESCE puts those in the empty bucket.
+func countSessionActive(ctx context.Context, q queryer, sessionID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM tasks
-		WHERE session_id = ? AND status NOT IN ('completed','failed','timed_out','killed','merged')`,
-		sessionID).Scan(&n)
+	err := q.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM tasks
+			 WHERE COALESCE(session_id, '') = ?
+			   AND status NOT IN ('completed','failed','timed_out','killed','merged')) +
+			(SELECT COUNT(*) FROM task_reservations WHERE session_id = ?)`,
+		sessionID, sessionID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count active tasks for session: %w", err)
+	}
+	return n, nil
+}
+
+// countGlobalBusy counts everything that holds the global concurrency cap:
+// running agent tasks and launch reservations still being prepared.
+func countGlobalBusy(ctx context.Context, q queryer) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM tasks WHERE status = 'running') +
+			(SELECT COUNT(*) FROM task_reservations WHERE mode = ?)`, launchMode).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count busy slots: %w", err)
 	}
 	return n, nil
 }
@@ -361,16 +746,19 @@ func scanTask(sc rowScanner) (Task, error) {
 		updated  string
 		started  sql.NullString
 		finished sql.NullString
+		supPID   sql.NullInt64
 	)
 	err := sc.Scan(
 		&t.ID, &t.Name, &t.Title, &t.Prompt, &t.Mode, &t.Status, &t.Outcome, &t.Agent, &t.AgentPlugins,
 		&t.RepoRoot, &t.WorktreePath, &t.Branch, &t.BaseBranch,
-		&pid, &session, &timeout, &exitCode, &errMsg,
+		&pid, &t.PIDIdentity, &session, &timeout, &exitCode, &errMsg,
 		&created, &updated, &started, &finished, &t.Violations,
+		&supPID, &t.SupervisorIdentity,
 	)
 	if err != nil {
 		return Task{}, err
 	}
+	t.SupervisorPID = intPtr(supPID)
 	t.PID = intPtr(pid)
 	t.SessionID = stringPtr(session)
 	t.TimeoutSeconds = intPtr(timeout)
@@ -387,6 +775,24 @@ func scanTask(sc rowScanner) (Task, error) {
 	}
 	if t.FinishedAt, err = timePtr(finished); err != nil {
 		return Task{}, fmt.Errorf("parse finished_at: %w", err)
+	}
+	return t, nil
+}
+
+// scanTaskSummary reads one task row in taskSummaryColumns order.
+func scanTaskSummary(sc rowScanner) (Task, error) {
+	var (
+		t       Task
+		created string
+	)
+	if err := sc.Scan(
+		&t.ID, &t.Name, &t.Mode, &t.Status, &t.Branch, &t.WorktreePath, &t.BaseBranch, &created,
+	); err != nil {
+		return Task{}, err
+	}
+	var err error
+	if t.CreatedAt, err = parseTime(created); err != nil {
+		return Task{}, fmt.Errorf("parse created_at: %w", err)
 	}
 	return t, nil
 }

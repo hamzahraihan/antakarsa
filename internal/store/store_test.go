@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -43,6 +45,53 @@ func sampleTask(id string) Task {
 		BaseBranch:     "main",
 		PID:            &pid,
 		TimeoutSeconds: &timeout,
+	}
+}
+
+func TestOpenCreatesPrivateDirAndDBFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits are not represented on windows")
+	}
+	dir := filepath.Join(t.TempDir(), ".ak")
+	path := filepath.Join(dir, "tasks.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if info, err := os.Stat(dir); err != nil {
+		t.Fatalf("stat dir: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("db dir perm = %04o, want 0700", got)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat db: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("db file perm = %04o, want 0600", got)
+	}
+	// A pre-existing tree/file must not be chmodded on reopen.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	if info, err := os.Stat(dir); err != nil {
+		t.Fatalf("stat dir after reopen: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o755 {
+		t.Errorf("pre-existing db dir perm = %04o, want unchanged 0755", got)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat db after reopen: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("pre-existing db file perm = %04o, want unchanged 0644", got)
 	}
 }
 
@@ -452,5 +501,137 @@ func TestMigrateAddsAgentPluginsToAnOlderDatabase(t *testing.T) {
 	}
 	if version != SchemaVersion {
 		t.Fatalf("schema version = %q, want %q", version, SchemaVersion)
+	}
+}
+
+func TestReserveEnforcesCapsAtomically(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1, MaxPerSession: 10}); err != nil {
+		t.Fatalf("first Reserve: %v", err)
+	}
+	// The first reservation is not a task row yet, but it still holds the cap.
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1, MaxPerSession: 10}); !errors.Is(err, ErrConcurrencyLimit) {
+		t.Fatalf("second Reserve error = %v, want ErrConcurrencyLimit", err)
+	}
+
+	// An attach reservation has no agent process, so it does not consume the
+	// global cap; it is still bounded per session.
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "attach", MaxConcurrent: 1, MaxPerSession: 10}); err != nil {
+		t.Fatalf("attach Reserve: %v", err)
+	}
+}
+
+func TestReserveCountsRunningTasks(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	if err := s.Create(ctx, sampleTask("t_running")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1}); !errors.Is(err, ErrConcurrencyLimit) {
+		t.Fatalf("Reserve error = %v, want ErrConcurrencyLimit", err)
+	}
+}
+
+func TestReserveEmptySessionIsItsOwnBucket(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "attach", MaxPerSession: 1}); err != nil {
+		t.Fatalf("first Reserve: %v", err)
+	}
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "attach", MaxPerSession: 1}); !errors.Is(err, ErrSessionLimit) {
+		t.Fatalf("second Reserve error = %v, want ErrSessionLimit", err)
+	}
+	// A named session is a different bucket and still has room.
+	if _, err := s.Reserve(ctx, ReserveOptions{SessionID: "sess_b", Mode: "attach", MaxPerSession: 1}); err != nil {
+		t.Fatalf("Reserve for another session: %v", err)
+	}
+}
+
+func TestFinalizeAndReleaseReservation(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	released, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1})
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if err := s.ReleaseReservation(ctx, released.ID); err != nil {
+		t.Fatalf("ReleaseReservation: %v", err)
+	}
+	// Releasing twice is a no-op, which makes the deferred rollback safe.
+	if err := s.ReleaseReservation(ctx, released.ID); err != nil {
+		t.Fatalf("second ReleaseReservation: %v", err)
+	}
+
+	held, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1})
+	if err != nil {
+		t.Fatalf("Reserve after release: %v", err)
+	}
+	task := sampleTask(held.ID)
+	if err := s.FinalizeReservation(ctx, task); err != nil {
+		t.Fatalf("FinalizeReservation: %v", err)
+	}
+	if n, err := s.CountRunning(ctx); err != nil || n != 1 {
+		t.Fatalf("CountRunning = %d, %v; want 1, nil", n, err)
+	}
+	// The reservation became the task row: the cap is still held, and a second
+	// finalize cannot resurrect it.
+	if _, err := s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1}); !errors.Is(err, ErrConcurrencyLimit) {
+		t.Fatalf("Reserve after finalize error = %v, want ErrConcurrencyLimit", err)
+	}
+	if err := s.FinalizeReservation(ctx, task); !errors.Is(err, ErrNoReservation) {
+		t.Fatalf("second FinalizeReservation error = %v, want ErrNoReservation", err)
+	}
+}
+
+// TestReserveIsAtomicAcrossConnections uses two Store handles on the same file,
+// which is the same isolation two Antakarsa processes have: the in-process
+// connection pool cannot serialize them, only SQLite's immediate transaction
+// can.
+func TestReserveIsAtomicAcrossConnections(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "shared.db")
+	s1, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open s1: %v", err)
+	}
+	defer s1.Close()
+	s2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open s2: %v", err)
+	}
+	defer s2.Close()
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s := s1
+			if i%2 == 1 {
+				s = s2
+			}
+			_, errs[i] = s.Reserve(ctx, ReserveOptions{Mode: "launch", MaxConcurrent: 1, MaxPerSession: n})
+		}(i)
+	}
+	wg.Wait()
+
+	ok, limited := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, ErrConcurrencyLimit):
+			limited++
+		default:
+			t.Fatalf("unexpected Reserve error: %v", err)
+		}
+	}
+	if ok != 1 || limited != n-1 {
+		t.Fatalf("reserved = %d, limited = %d; want 1, %d", ok, limited, n-1)
 	}
 }
