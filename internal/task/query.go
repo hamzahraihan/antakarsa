@@ -31,21 +31,13 @@ func (s *Service) List(ctx context.Context, status string) (contract.ListTasksRe
 		return contract.ListTasksResult{}, err
 	}
 
-	// Session scoping: the store's list projection does not carry
-	// session_id, so a scoped service hydrates each summary with a full
-	// Get to decide visibility (unscoped listings keep the cheap path).
-	// Tasks deleted between the two reads are skipped.
+	// Session scoping: the store's summary projection now carries the
+	// host session_id, so visibility is decided on the projection itself
+	// with no per-row Get hydration.
 	if s.sessionScope() != "" {
 		scoped := tasks[:0]
 		for _, t := range tasks {
-			full, err := s.store.Get(ctx, t.ID)
-			if errors.Is(err, store.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return contract.ListTasksResult{}, err
-			}
-			if s.inSessionScope(full) {
+			if s.inSessionScope(t) {
 				scoped = append(scoped, t)
 			}
 		}

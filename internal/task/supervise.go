@@ -121,7 +121,10 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 				return
 			}
 			if event.SessionID != "" {
-				_ = s.store.SetSessionID(bg, taskID, event.SessionID)
+				// The adapter-reported session is the agent's own, not the
+				// host session stamped at create: recording it in
+				// agent_session_id keeps session scoping on session_id.
+				_ = s.store.SetAgentSessionID(bg, taskID, event.SessionID)
 			}
 			if tracker == nil {
 				return

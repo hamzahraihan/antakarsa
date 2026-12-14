@@ -2,11 +2,16 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/runner"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
@@ -33,6 +38,52 @@ func seedSessionTask(t *testing.T, st *store.Store, id string, session *string) 
 
 func strPtr(s string) *string { return &s }
 
+// TestSuperviseAgentSessionDoesNotHideTaskFromHostScope is the regression
+// test for the session conflation: the host session is stamped at create,
+// the agent then reports its own session on an event, and a scoped service
+// for the host session must still list and read its own launched task,
+// with the agent session recorded separately in agent_session_id.
+func TestSuperviseAgentSessionDoesNotHideTaskFromHostScope(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Events: []agent.Event{{Type: "system", Subtype: "init", SessionID: "agent-sess"}},
+	}}
+	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{
+		SessionID:        "host-sess",
+		SessionScope:     "host-sess",
+		LaunchSupervisor: noSupervisor,
+	})
+
+	res, err := launch(t, svc, "agent-session-scope", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	task, err := st.Get(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.SessionID == nil || *task.SessionID != "host-sess" {
+		t.Fatalf("host SessionID = %v, want host-sess untouched by the agent event", task.SessionID)
+	}
+	if task.AgentSessionID != "agent-sess" {
+		t.Fatalf("AgentSessionID = %q, want agent-sess stored separately", task.AgentSessionID)
+	}
+
+	// The scoped service still sees its own task in List (via the summary
+	// projection's session_id) and through the getTask gate in Status.
+	list, err := svc.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("scoped List: %v", err)
+	}
+	if len(list.Tasks) != 1 || list.Tasks[0].TaskID != res.TaskID {
+		t.Fatalf("scoped List = %+v, want only own task %s", list.Tasks, res.TaskID)
+	}
+	if _, err := svc.Status(context.Background(), res.TaskID); err != nil {
+		t.Fatalf("scoped Status own task: %v", err)
+	}
+}
+
 // TestSessionScopeListAndReads covers row-7 session scoping at the service
 // layer: a scoped service lists and reads only its own session's tasks, and
 // another session's task is indistinguishable from a missing one.
@@ -54,6 +105,16 @@ func TestSessionScopeListAndReads(t *testing.T) {
 	}
 	if len(list.Tasks) != 1 || list.Tasks[0].TaskID != "t_scope_a" {
 		t.Fatalf("scoped List = %+v, want only t_scope_a", list.Tasks)
+	}
+	// The projection carries session_id internally, but the serialized
+	// summary must not gain a field: contract.TaskSummary and
+	// schemas/list_tasks.json have no session property.
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("marshal List: %v", err)
+	}
+	if strings.Contains(string(raw), "session") {
+		t.Fatalf("List JSON = %s, want no session field leaked from the projection", raw)
 	}
 
 	// The scoped service's legacy SessionID-only construction scopes too:

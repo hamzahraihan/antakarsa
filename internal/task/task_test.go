@@ -757,8 +757,13 @@ func TestSuperviseCapturesSessionFromAdapterEventShapes(t *testing.T) {
 			if task.Status != string(contract.StatusCompleted) {
 				t.Fatalf("status = %s/%s", task.Status, task.Outcome)
 			}
-			if task.SessionID == nil || *task.SessionID != tc.session {
-				t.Fatalf("session = %v, want %q", task.SessionID, tc.session)
+			// The adapter-reported session lands in AgentSessionID, never in
+			// the host SessionID (stamped at create; unset here).
+			if task.AgentSessionID != tc.session {
+				t.Fatalf("agent session = %q, want %q", task.AgentSessionID, tc.session)
+			}
+			if task.SessionID != nil {
+				t.Fatalf("host session = %v, want nil (agent session must not overwrite it)", *task.SessionID)
 			}
 		})
 	}
