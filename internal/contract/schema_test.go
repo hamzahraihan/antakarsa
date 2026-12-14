@@ -233,6 +233,39 @@ func TestValidArgsAndResults(t *testing.T) {
 	}
 }
 
+// TestGetStatusResultUsageFields pins the usage fields on get_status: the
+// schema accepts a result with the fields present (reported values or
+// nulls) and with them absent, and rejects a wrongly typed field.
+func TestGetStatusResultUsageFields(t *testing.T) {
+	base := `"task_id":"t_1","name":"issue-42","mode":"launch","status":"completed","outcome":"clean_exit","pid":null,"session_id":"s-1","branch":"ak/issue-42","base_branch":"main","worktree_path":".ak/worktree-issue-42","repo_root":"/repo","exit_code":0,"reason":null,"violations":[],"created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:01:00Z"`
+	cases := []struct {
+		name    string
+		result  string
+		wantErr bool
+	}{
+		{"with reported usage", `{` + base + `,"tokens_in":123,"tokens_out":45,"cost_usd":0.0123}`, false},
+		{"with null usage", `{` + base + `,"tokens_in":null,"tokens_out":null,"cost_usd":null}`, false},
+		{"with zero usage", `{` + base + `,"tokens_in":0,"tokens_out":0,"cost_usd":0}`, false},
+		{"without usage fields", `{` + base + `}`, false},
+		{"wrong tokens_in type", `{` + base + `,"tokens_in":"123"}`, true},
+		{"wrong cost_usd type", `{` + base + `,"cost_usd":"0.01"}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateResult("get_status", decodeResult(t, tc.result))
+			if tc.wantErr && err == nil {
+				t.Fatalf("ValidateResult accepted %s, want error", tc.result)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ValidateResult(%s): %v", tc.result, err)
+			}
+			if err != nil && tc.wantErr && !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("errors.Is(%v, ErrInvalidInput) = false, want true", err)
+			}
+		})
+	}
+}
+
 func TestValidateArgsAcceptsPositiveFractionalTimeout(t *testing.T) {
 	// The schema declares timeout as a number with exclusiveMinimum 0, so a
 	// positive fraction is valid; only non-positive values are rejected.

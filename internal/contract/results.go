@@ -98,6 +98,14 @@ type GetStatusResult struct {
 	WorktreePath string     `json:"worktree_path"`
 	RepoRoot     string     `json:"repo_root"`
 	ExitCode     *int       `json:"exit_code"`
+	// TokensIn, TokensOut and CostUSD are the lifetime usage totals the
+	// agent adapter reported for this task, across every run including
+	// resumed ones. They are null when the adapter never reported usage,
+	// and a reported zero when it reported zero; there is deliberately no
+	// omitempty, so the distinction survives serialization.
+	TokensIn  *int64   `json:"tokens_in"`
+	TokensOut *int64   `json:"tokens_out"`
+	CostUSD   *float64 `json:"cost_usd"`
 	// Reason is Antakarsa's explanation of how the task ended, when one was
 	// recorded: a refused launch, an adapter failure, a failed commit. It is
 	// null for a clean exit and whenever no explanation exists.
