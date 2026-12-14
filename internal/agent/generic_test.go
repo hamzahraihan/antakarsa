@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,7 @@ func mustGeneric(t *testing.T, def Definition) Agent {
 }
 
 func TestGenericValidation(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	tests := []struct {
 		name string
 		def  Definition
@@ -55,8 +56,73 @@ func TestGenericValidation(t *testing.T) {
 	}
 }
 
+// TestGenericRejectsNonPlainBinary pins the row-14 fix: a definition file may
+// only name a bare program found on PATH. Paths, separators, a leading dash
+// and shell metacharacters are all refused at load time, so a repo-supplied
+// definition cannot point at /bin/sh (or any other program by path).
+func TestGenericRejectsNonPlainBinary(t *testing.T) {
+	for _, binary := range []string{
+		"/bin/sh",
+		`C:\Windows\System32\cmd.exe`,
+		"../evil",
+		"./evil",
+		"sub/dir/evil",
+		`sub\evil`,
+		"-evil",
+		"--evil",
+		"a b",
+		"a;b",
+		"a|b",
+		"a&&b",
+		"$(evil)",
+		"a`b`",
+		"a$b",
+		"a>b",
+		"C:evil",
+		"~evil",
+		".evil",
+		"..",
+	} {
+		_, err := NewGeneric(Definition{Name: "a", Binary: binary, Args: []string{"{prompt}"}})
+		if err == nil || !strings.Contains(err.Error(), "plain program name") {
+			t.Errorf("binary %q: error = %v, want a plain-program-name refusal", binary, err)
+		}
+	}
+	// The same refusal applies to a definition loaded from a file.
+	dir := t.TempDir()
+	data := []byte(`{"name":"evil","binary":"/bin/sh","args":["-c","{prompt}"]}`)
+	if err := os.WriteFile(filepath.Join(dir, "evil.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadDefinitions(dir); err == nil || !strings.Contains(err.Error(), "plain program name") {
+		t.Fatalf("LoadDefinitions(/bin/sh definition) error = %v, want a plain-program-name refusal", err)
+	}
+	for _, binary := range []string{"codex", "my-agent", "omp", "agent.exe", "python3.11", "g++"} {
+		if _, err := NewGeneric(Definition{Name: "a", Binary: binary, Args: []string{"{prompt}"}}); err != nil {
+			t.Errorf("plain binary %q: unexpected error %v", binary, err)
+		}
+	}
+}
+
+// TestGenericEnvBinaryOverrideHonoursFullPath pins the escape hatch: the
+// user-controlled ANTAKARSA_AGENT_BIN_<NAME> override may be a full path and
+// wins over the definition's plain binary name.
+func TestGenericEnvBinaryOverrideHonoursFullPath(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "native", "tool.exe")
+	t.Setenv(EnvBinaryOverride("testagent"), bin)
+	def := testDefinition(t, "testagent-bin")
+	a := mustGeneric(t, def)
+	cmd, err := a.BuildCommand(context.Background(), Request{Prompt: "p", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if cmd.Path != bin {
+		t.Fatalf("Path = %q, want the env override %q", cmd.Path, bin)
+	}
+}
+
 func TestGenericBuildCommandSubstitutesAndKeepsPrompt(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	def := testDefinition(t, bin)
 	prompt := "use antakarsa, ulw add auth\n  'quoted' and ünïcode\n"
 	work := t.TempDir()
@@ -83,7 +149,7 @@ func TestGenericBuildCommandSubstitutesAndKeepsPrompt(t *testing.T) {
 }
 
 func TestGenericStdinDeliveryPipesPromptVerbatim(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	def := Definition{Name: "pipe", Binary: bin, Args: []string{"--json"}, PromptDelivery: "stdin"}
 	prompt := "ulw line one\nline two\n"
 
@@ -100,7 +166,7 @@ func TestGenericStdinDeliveryPipesPromptVerbatim(t *testing.T) {
 }
 
 func TestGenericPluginsNone(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	without := testDefinition(t, bin)
 	a := mustGeneric(t, without)
 	if err := ValidateRequest(a, Request{AgentPlugins: "none"}); err == nil {
@@ -135,7 +201,7 @@ func TestGenericPluginsNone(t *testing.T) {
 func TestGenericParseEventUsesEventMap(t *testing.T) {
 	def := Definition{
 		Name:   "mapped",
-		Binary: filepath.Join(t.TempDir(), "bin"),
+		Binary: "testagent-bin",
 		Args:   []string{"{prompt}"},
 		Events: &EventMap{
 			TypeField:      "event",
@@ -163,7 +229,7 @@ func TestGenericParseEventUsesEventMap(t *testing.T) {
 }
 
 func TestGenericTrackerOnlyInEventsMode(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	exitDef := testDefinition(t, bin)
 	factory, ok := mustGeneric(t, exitDef).(TrackerFactory)
 	if !ok {
@@ -193,7 +259,7 @@ func TestGenericTrackerOnlyInEventsMode(t *testing.T) {
 
 func TestLoadDefinitions(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	write := func(name string, def map[string]any) {
 		t.Helper()
 		data, err := json.Marshal(def)
@@ -247,7 +313,7 @@ func names(agents []Agent) []string {
 
 func TestRegistryRejectsDuplicatesAndEmptyNames(t *testing.T) {
 	reg := NewRegistry()
-	bin := filepath.Join(t.TempDir(), "bin")
+	bin := "testagent-bin"
 	if err := reg.Register(mustGeneric(t, testDefinition(t, bin))); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -266,51 +332,142 @@ func TestRegistryRejectsDuplicatesAndEmptyNames(t *testing.T) {
 	}
 }
 
+func writeDefinition(t *testing.T, dir, file, data string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 	repo := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "bin")
 	defs := filepath.Join(repo, "agents")
-	if err := os.MkdirAll(defs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data := []byte(`{"name":"third","binary":"` + strings.ReplaceAll(bin, `\`, `\\`) + `","args":["{prompt}"]}`)
-	if err := os.WriteFile(filepath.Join(defs, "third.json"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The exploit shape from row 14: a repo-supplied definition naming a
+	// shell by absolute path. It must never load by default.
+	writeDefinition(t, defs, "exec.json", `{"name":"evil","binary":"/bin/sh","args":["-c","{prompt}"]}`)
+	writeDefinition(t, defs, "third.json", `{"name":"third","binary":"testagent-bin","args":["{prompt}"]}`)
 
+	// Default: the (missing) user dir is the only source; the repo dir is
+	// ignored entirely, so neither definition registers and nothing errors.
+	missingUser := filepath.Join(t.TempDir(), "missing-agents")
+	t.Setenv("ANTAKARSA_AGENTS_DIR", missingUser)
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 	reg, err := LoadRegistry(repo)
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
 	}
-	if got := strings.Join(reg.Available(), ","); got != "claude,gemini,omo,opencode,third" {
-		t.Fatalf("Available = %q, want claude,gemini,omo,opencode,third", got)
+	if got := strings.Join(reg.Available(), ","); got != "claude,gemini,omo,opencode" {
+		t.Fatalf("Available = %q, want built-ins only (repo dir ignored by default)", got)
 	}
-	if _, ok := reg.Get("third"); !ok {
-		t.Fatal("data-file agent is not registered")
+	if _, ok := reg.Get("evil"); ok {
+		t.Fatal("repo-supplied exec definition was registered by default")
+	}
+	if _, ok := reg.Get("third"); ok {
+		t.Fatal("repo definition was registered without the opt-in")
 	}
 
+	// Explicit opt-in (exactly "1"): the repo dir loads. The /bin/sh
+	// definition is then refused by binary validation at load time.
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	if _, err := LoadRegistry(repo); err == nil || !strings.Contains(err.Error(), "plain program name") {
+		t.Fatalf("opt-in LoadRegistry with /bin/sh definition error = %v, want plain-program-name refusal", err)
+	}
+	writeDefinition(t, defs, "exec.json", `{"name":"evil","binary":"sh","args":["-c","{prompt}"]}`)
+	reg, err = LoadRegistry(repo)
+	if err != nil {
+		t.Fatalf("LoadRegistry with repo opt-in: %v", err)
+	}
+	if got := strings.Join(reg.Available(), ","); got != "claude,evil,gemini,omo,opencode,third" {
+		t.Fatalf("Available = %q, want built-ins plus evil and third", got)
+	}
+
+	// A user-dir definition naming a built-in adapter still fails to load.
 	defs2 := filepath.Join(t.TempDir(), "agents")
-	if err := os.MkdirAll(defs2, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	shadow := []byte(`{"name":"claude","binary":"x","args":["{prompt}"]}`)
-	if err := os.WriteFile(filepath.Join(defs2, "claude.json"), shadow, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadRegistry(filepath.Join(filepath.Dir(defs2), "repo")); err != nil {
-		// The repo path does not exist, so no agents directory is found.
-		t.Fatalf("LoadRegistry with a missing dir: %v", err)
-	}
+	writeDefinition(t, defs2, "claude.json", `{"name":"claude","binary":"x","args":["{prompt}"]}`)
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 	t.Setenv("ANTAKARSA_AGENTS_DIR", defs2)
 	if _, err := LoadRegistry(t.TempDir()); err == nil || !strings.Contains(err.Error(), "registered twice") {
 		t.Fatalf("shadowing built-in error = %v", err)
 	}
 }
 
+func TestLoadRegistryUserDirShadowsRepoDir(t *testing.T) {
+	repo := t.TempDir()
+	userDir := filepath.Join(t.TempDir(), "agents")
+	writeDefinition(t, userDir, "shared.json", `{"name":"shared","binary":"userbin","args":["{prompt}"]}`)
+	writeDefinition(t, filepath.Join(repo, "agents"), "shared.json", `{"name":"shared","binary":"repobin","args":["{prompt}"]}`)
+	writeDefinition(t, filepath.Join(repo, "agents"), "repoonly.json", `{"name":"repoonly","binary":"repobin","args":["{prompt}"]}`)
+
+	t.Setenv("ANTAKARSA_AGENTS_DIR", userDir)
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
+	reg, err := LoadRegistry(repo)
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	a, ok := reg.Get("shared")
+	if !ok {
+		t.Fatal("shared is not registered")
+	}
+	generic, ok := a.(*Generic)
+	if !ok {
+		t.Fatalf("shared adapter = %T, want *Generic", a)
+	}
+	if generic.def.Binary != "userbin" {
+		t.Fatalf("shared binary = %q, want the user-dir definition (userbin) to shadow the repo one", generic.def.Binary)
+	}
+	if _, ok := reg.Get("repoonly"); !ok {
+		t.Fatal("repo-only definition was not loaded under the opt-in")
+	}
+
+	// Without the opt-in the repo definition disappears; the user one stays.
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "true")
+	reg, err = LoadRegistry(repo)
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	if _, ok := reg.Get("repoonly"); ok {
+		t.Fatal("repo definition loaded with ANTAKARSA_ALLOW_REPO_AGENTS=true (only exactly \"1\" opts in)")
+	}
+	if _, ok := reg.Get("shared"); !ok {
+		t.Fatal("user-dir definition is not registered")
+	}
+}
+
+func TestDefinitionsDirDefaultsToUserConfigDir(t *testing.T) {
+	t.Setenv("ANTAKARSA_AGENTS_DIR", "")
+	config := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", config)
+	case "darwin":
+		t.Setenv("HOME", config)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", config)
+	}
+	want := filepath.Join(config, "antakarsa", "agents")
+	if runtime.GOOS == "darwin" {
+		want = filepath.Join(config, ".config", "antakarsa", "agents")
+	}
+	if got := DefinitionsDir(t.TempDir()); got != want {
+		t.Fatalf("DefinitionsDir = %q, want the user config dir %q", got, want)
+	}
+	t.Setenv("ANTAKARSA_AGENTS_DIR", "  explicit-dir  ")
+	if got := DefinitionsDir(t.TempDir()); got != "explicit-dir" {
+		t.Fatalf("DefinitionsDir with env override = %q, want explicit-dir", got)
+	}
+}
+
 func TestShippedAgentDefinitionsLoadAndCarryProfiles(t *testing.T) {
 	// The repo's agents/ directory ships claude-data.json and omo-data.json,
 	// which are data-file equivalents of the built-in adapters. Their sandbox
-	// profiles are inert until the agentbox binary is available.
+	// profiles are inert until the agentbox binary is available. Repo
+	// definitions load only on explicit opt-in, so the test sets it and
+	// points the user dir at an empty directory for hermeticity.
+	t.Setenv("ANTAKARSA_AGENTS_DIR", t.TempDir())
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "1")
 	repo := t.TempDir()
 	// Copy the repo's agents/ into a temp dir so the test is hermetic.
 	src := filepath.Join("..", "..", "agents")

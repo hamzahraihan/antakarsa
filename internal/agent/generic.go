@@ -17,7 +17,9 @@ import (
 type Definition struct {
 	// Name is the adapter name used in results and the database.
 	Name string `json:"name"`
-	// Binary is the program to start, either a name looked up in PATH or a path.
+	// Binary is the program to start: a plain program name looked up in PATH.
+	// A path is never accepted from a definition file; point the adapter at a
+	// full path with ANTAKARSA_AGENT_BIN_<NAME> instead.
 	Binary string `json:"binary"`
 	// VersionArgs are the arguments that print the agent version. Defaults to
 	// --version.
@@ -77,6 +79,9 @@ func NewGeneric(def Definition) (Agent, error) {
 	if def.Binary == "" {
 		return nil, fmt.Errorf("generic agent %s: binary is required", def.Name)
 	}
+	if err := validatePlainBinary(def.Name, def.Binary); err != nil {
+		return nil, err
+	}
 	if len(def.Args) == 0 {
 		return nil, fmt.Errorf("generic agent %s: args is required", def.Name)
 	}
@@ -133,6 +138,37 @@ func validAgentName(name string) bool {
 	return agentNamePattern.MatchString(name)
 }
 
+// plainBinaryPattern matches a bare program name: no path separators, no
+// drive or leading slash, no leading dash and no shell metacharacters or
+// whitespace. A definition file must never name a program by path — that is
+// what let a repo-supplied definition point at /bin/sh. The per-agent
+// ANTAKARSA_AGENT_BIN_<NAME> override, controlled by the user running
+// Antakarsa rather than by the definition, remains the way to use a full path.
+var plainBinaryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+func validatePlainBinary(agentName, binary string) error {
+	if !plainBinaryPattern.MatchString(binary) {
+		return fmt.Errorf("generic agent %s: binary %q must be a plain program name (no absolute or relative path, path separator, leading dash, or shell metacharacters); set %s to run a program by full path",
+			agentName, binary, EnvBinaryOverride(agentName))
+	}
+	return nil
+}
+
+// resolveBinary returns the program to run for this definition. The
+// user-controlled ANTAKARSA_AGENT_BIN_<NAME> override wins and may be a full
+// path; otherwise the definition's plain binary name is used (already
+// validated by NewGeneric, re-checked here so a hand-built definition cannot
+// smuggle a path past validation).
+func (g *Generic) resolveBinary() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(EnvBinaryOverride(g.def.Name))); override != "" {
+		return LookupBinary(g.def.Name)
+	}
+	if err := validatePlainBinary(g.def.Name, g.def.Binary); err != nil {
+		return "", err
+	}
+	return resolveAgentBinary(g.def.Name, g.def.Binary)
+}
+
 // Delivery returns the effective prompt delivery mode.
 func (d Definition) Delivery() string {
 	if d.PromptDelivery == "" {
@@ -148,7 +184,7 @@ func (g *Generic) Name() string { return g.def.Name }
 // error, so one absent agent cannot fail the others.
 func (g *Generic) Detect(ctx context.Context) (DetectInfo, error) {
 	info := DetectInfo{Name: g.def.Name, Launch: true, PluginsNone: len(g.def.PluginsNoneArgs) > 0}
-	path, err := resolveAgentBinary(g.def.Name, g.def.Binary)
+	path, err := g.resolveBinary()
 	if err != nil {
 		return info, nil
 	}
@@ -166,7 +202,7 @@ func (g *Generic) Detect(ctx context.Context) (DetectInfo, error) {
 // BuildCommand implements Agent. The prompt is passed byte for byte, either as
 // one argv element or on stdin.
 func (g *Generic) BuildCommand(ctx context.Context, req Request) (Command, error) {
-	path, err := resolveAgentBinary(g.def.Name, g.def.Binary)
+	path, err := g.resolveBinary()
 	if err != nil {
 		return Command{}, err
 	}

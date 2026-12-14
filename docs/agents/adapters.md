@@ -161,15 +161,24 @@ shim is refused with the same message, naming the override as the source.
 
 ## The generic adapter (no Go change)
 
-A third agent is added by dropping a JSON file into `agents/` at the repo root
-(or into `ANTAKARSA_AGENTS_DIR`). Two definitions ship with the repository:
+A third agent is added by dropping a JSON file into the user-scoped agents
+directory: `ANTAKARSA_AGENTS_DIR` when that variable is set, otherwise
+`<UserConfigDir>/antakarsa/agents` (for example `~/.config/antakarsa/agents`
+on Linux, `~/.config/antakarsa/agents` on macOS, and
+`%AppData%\antakarsa\agents` on Windows). The repository's own `agents/`
+directory is **not** loaded by default: a definition names a program to run,
+so a file planted in a cloned repo must never be executed just because the
+repo is opened. Set `ANTAKARSA_ALLOW_REPO_AGENTS=1` (exactly `1`) to opt in to
+loading `<repoRoot>/agents` as well; user-directory definitions then shadow
+repo definitions of the same name. Two definitions ship with the repository:
 `agents/claude-data.json` and `agents/omo-data.json`. They are data-file
 equivalents of the built-in `claude` and `omo` adapters, with the `-data`
 suffix so they do not shadow the built-ins (a data file that uses a built-in
-name fails at load time with "registered twice"). Their `sandbox` fields carry
-the same profiles the built-in adapters report; the Direct runner ignores them,
-and the Agentbox runner enforces them when a real `agentbox` binary is
-configured. The example below is a Codex-shaped
+name fails at load time with "registered twice"). Copy them into the user
+directory to use them, or opt in to the repo directory as above. Their
+`sandbox` fields carry the same profiles the built-in adapters report; the
+Direct runner ignores them, and the Agentbox runner enforces them when a real
+`agentbox` binary is configured. The example below is a Codex-shaped
 definition to copy for a new agent; Codex is not verified (see
 `docs/host-matrix.md`).
 
@@ -200,7 +209,7 @@ definition to copy for a new agent; Codex is not verified (see
 | Field | Meaning |
 |---|---|
 | `name` | Adapter name; letters, digits, `.`, `_`, `-`. Must be unique. Asking for it with `--agent` is the only selection step. |
-| `binary` | Program name (looked up in `PATH`) or an absolute path. |
+| `binary` | Plain program name only, looked up in `PATH`. Absolute or relative paths, path separators, a leading dash, whitespace and shell metacharacters are rejected at load time. To run a program by full path, set `ANTAKARSA_AGENT_BIN_<NAME>` (the user-controlled override above) instead of naming a path here. |
 | `version_args` | Printed for `doctor`; default `["--version"]`. |
 | `args` | `argv[1:]`. Only `{workdir}` and `{prompt}` placeholders exist; unknown ones are an error. |
 | `prompt_delivery` | `argument` (default) or `stdin`. Argument mode needs at least one `{prompt}`; stdin mode forbids it and writes the prompt unchanged. |
@@ -210,7 +219,9 @@ definition to copy for a new agent; Codex is not verified (see
 | `sandbox` | A profile the Agentbox runner enforces; the Direct runner ignores it. |
 
 The definition is argv data only. It cannot add shell strings, retries or
-special cases.
+special cases. A missing user agents directory is not an error (only the
+built-in adapters are registered); a malformed definition file in a loaded
+directory fails the load with the file named.
 
 ### Running an agent under the sandbox
 
