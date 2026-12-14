@@ -119,6 +119,25 @@ func (o *opencodeAdapter) Resume(sessionID string) ([]string, bool) {
 // Direct runner ignores it. OpenCode keeps its configuration, data, state and
 // cache under separate directories, and the credential store lives inside the
 // data directory.
+//
+// No writable path may overlap a read-only one (the runner refuses both an
+// ancestor and a descendant writable path), so the writable config and cache
+// entries name specific subdirectories that are siblings of the read-only
+// file/directory rather than their parents: ~/.config/opencode itself would
+// contain the read-only opencode.json, and ~/.cache/opencode itself would
+// contain the read-only seeded npm tree. The repo's evidence runs do not
+// enumerate which subdirectories a headless run writes under those parents
+// (the 2026-12-08 run completed with no writable profile paths at all inside
+// agentbox's writable sandbox HOME, and the 2026-12-09/10 runs used the
+// parent directories without isolating a subpath need), so the subpaths
+// below are the narrowest defensible ones, not a verified list: the global
+// extension directories under the config dir (skills, commands, plugins —
+// the project-level analogue, .opencode/plugins/, is the name the repo
+// already documents) and the download directories under the cache dir
+// (packages, bin). A real agentbox OpenCode run must verify that a headless
+// run needs no other subpath (for example a cache-root models file, a
+// config-root plugin install, or state a plugin drops at the config root)
+// before this list is treated as complete.
 func (o *opencodeAdapter) SandboxProfile() Profile {
 	home, _ := os.UserHomeDir()
 	if home == "" {
@@ -136,10 +155,13 @@ func (o *opencodeAdapter) SandboxProfile() Profile {
 	return Profile{
 		ReadOnlyPaths: readOnly,
 		WritablePaths: []string{
-			filepath.Join(home, ".config", "opencode"),
+			filepath.Join(home, ".config", "opencode", "skills"),
+			filepath.Join(home, ".config", "opencode", "commands"),
+			filepath.Join(home, ".config", "opencode", "plugins"),
 			filepath.Join(home, ".local", "share", "opencode"),
 			filepath.Join(home, ".local", "state", "opencode"),
-			filepath.Join(home, ".cache", "opencode"),
+			filepath.Join(home, ".cache", "opencode", "packages"),
+			filepath.Join(home, ".cache", "opencode", "bin"),
 		},
 		// opencode.ai serves the model catalog and the built-in providers'
 		// models; a run that names its model needs little else. Custom

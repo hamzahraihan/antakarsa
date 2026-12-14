@@ -335,14 +335,33 @@ func TestOpenCodeSandboxProfile(t *testing.T) {
 	if strings.Join(p.ReadOnlyPaths, ",") != strings.Join(wantReadOnly, ",") {
 		t.Fatalf("read_only_paths = %v, want %v", p.ReadOnlyPaths, wantReadOnly)
 	}
+	// Writable paths are siblings of the read-only paths, never ancestors
+	// of them: ~/.config/opencode would contain the read-only
+	// opencode.json and ~/.cache/opencode would contain the read-only
+	// seeded npm tree, and the runner refuses a writable/read-only overlap
+	// in either direction.
 	want := []string{
-		filepath.Join(home, ".config", "opencode"),
+		filepath.Join(home, ".config", "opencode", "skills"),
+		filepath.Join(home, ".config", "opencode", "commands"),
+		filepath.Join(home, ".config", "opencode", "plugins"),
 		filepath.Join(home, ".local", "share", "opencode"),
 		filepath.Join(home, ".local", "state", "opencode"),
-		filepath.Join(home, ".cache", "opencode"),
+		filepath.Join(home, ".cache", "opencode", "packages"),
+		filepath.Join(home, ".cache", "opencode", "bin"),
 	}
 	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
 		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
+	}
+	within := func(root, path string) bool {
+		rel, err := filepath.Rel(root, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	for _, writable := range p.WritablePaths {
+		for _, readOnly := range p.ReadOnlyPaths {
+			if within(writable, readOnly) || within(readOnly, writable) {
+				t.Fatalf("writable path %q overlaps read-only path %q", writable, readOnly)
+			}
+		}
 	}
 	if len(p.Env) != 0 {
 		t.Fatalf("profile adds env: %v", p.Env)
