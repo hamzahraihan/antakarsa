@@ -334,6 +334,22 @@ func checkAgentboxProfile(profile agent.Profile, spec SandboxSpec) error {
 		// the sandbox HOME by Build; one anywhere else is readable through
 		// agentbox's read-only host mount. Either way it is honoured.
 	}
+	// A path cannot be both writable and read-only: agentbox can only
+	// honour one of the two for an overlapping pair, and silently picking
+	// one would widen the writable boundary or drop the read-only
+	// protection. Overlap in either direction (ancestor, descendant or
+	// equal, all covered by pathWithin) is refused. Sibling paths under a
+	// common parent do not overlap and stay allowed.
+	for _, writable := range profile.WritablePaths {
+		for _, readOnly := range profile.ReadOnlyPaths {
+			if pathWithin(writable, readOnly) || pathWithin(readOnly, writable) {
+				return fmt.Errorf(
+					"runner: agentbox: writable path %q overlaps read-only path %q; a path cannot be both writable and read-only",
+					writable, readOnly,
+				)
+			}
+		}
+	}
 	for _, path := range []string{spec.CommonGitDir, spec.MainTree, spec.Home} {
 		if path != "" && withinWorktree(spec.Worktree, path) {
 			return fmt.Errorf(

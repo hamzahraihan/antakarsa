@@ -381,6 +381,74 @@ func TestAgentboxRefusesUnsupportedProfileFields(t *testing.T) {
 	}
 }
 
+// TestCheckAgentboxProfileRefusesWritableReadOnlyOverlap pins row16: a
+// writable path and a read-only path in one profile must not overlap in
+// either direction (ancestor, descendant or equal), while sibling and
+// disjoint paths stay allowed — built-in profiles name sibling dirs.
+func TestCheckAgentboxProfileRefusesWritableReadOnlyOverlap(t *testing.T) {
+	base := t.TempDir()
+	spec := SandboxSpec{
+		Worktree: filepath.Join(base, "worktree"),
+		Home:     filepath.Join(base, "home"),
+	}
+	cases := []struct {
+		name       string
+		writable   string
+		readOnly   string
+		wantRefuse bool
+	}{
+		{
+			name:       "writable ancestor of read-only refused",
+			writable:   filepath.Join(base, "shared"),
+			readOnly:   filepath.Join(base, "shared", "protected"),
+			wantRefuse: true,
+		},
+		{
+			name:       "read-only ancestor of writable refused",
+			writable:   filepath.Join(base, "shared", "state"),
+			readOnly:   filepath.Join(base, "shared"),
+			wantRefuse: true,
+		},
+		{
+			name:       "equal paths refused",
+			writable:   filepath.Join(base, "same"),
+			readOnly:   filepath.Join(base, "same"),
+			wantRefuse: true,
+		},
+		{
+			name:     "siblings under a common parent allowed",
+			writable: filepath.Join(base, "shared", "state"),
+			readOnly: filepath.Join(base, "shared", "config"),
+		},
+		{
+			name:     "disjoint paths allowed",
+			writable: filepath.Join(base, "state"),
+			readOnly: filepath.Join(base, "config"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := agent.Profile{
+				WritablePaths: []string{tc.writable},
+				ReadOnlyPaths: []string{tc.readOnly},
+			}
+			err := checkAgentboxProfile(profile, spec)
+			if tc.wantRefuse {
+				if err == nil {
+					t.Fatalf("checkAgentboxProfile accepted overlapping writable %q and read-only %q", tc.writable, tc.readOnly)
+				}
+				if !strings.Contains(err.Error(), "overlaps") {
+					t.Errorf("error = %q, want it to mention the overlap", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("checkAgentboxProfile refused non-overlapping writable %q and read-only %q: %v", tc.writable, tc.readOnly, err)
+			}
+		})
+	}
+}
+
 // seedDirOf extracts the staging directory Build passed to the bootstrap
 // wrapper: argv is [..., "--", "/bin/sh", "-c", script, "sh", seedDir, ...].
 func seedDirOf(t *testing.T, args []string) string {
@@ -661,7 +729,9 @@ func TestAgentboxStagesHomeReadOnlyDirectories(t *testing.T) {
 	profile := agent.Profile{
 		ReadOnlyPaths: []string{cfg, filepath.Join(home, ".cache", "opencode", "npm")},
 		WritablePaths: []string{
-			filepath.Join(home, ".cache", "opencode"),
+			// A sibling of the read-only npm tree, not its ancestor:
+			// overlapping writable/read-only pairs are refused (row16).
+			filepath.Join(home, ".cache", "opencode", "state"),
 			filepath.Join(worktree, "state"),
 		},
 		NetworkHosts: []string{"api.example.com"},
