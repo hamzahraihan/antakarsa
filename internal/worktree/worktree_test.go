@@ -232,6 +232,58 @@ func TestEnsureGitignoreWarnsWhenUnwritable(t *testing.T) {
 	}
 }
 
+func TestEnsureGitignoreSkipsSymlinkedGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dangling bool
+	}{
+		{name: "symlink to outside file"},
+		{name: "dangling symlink", dangling: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := t.TempDir()
+			root := filepath.Join(repo, ".ak")
+			outsideDir := t.TempDir()
+			target := filepath.Join(outsideDir, "outside.gitignore")
+			original := []byte("outside\r\n")
+			if !tc.dangling {
+				if err := os.WriteFile(target, original, 0o644); err != nil {
+					t.Fatalf("seed outside target: %v", err)
+				}
+			}
+			link := filepath.Join(repo, ".gitignore")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink not available: %v", err)
+			}
+			checker := fakeChecker{ignored: map[string]bool{}}
+			warning, err := EnsureGitignore(ctx, checker, repo, root)
+			if err != nil {
+				t.Fatalf("EnsureGitignore returned error, want warning: %v", err)
+			}
+			if warning == "" {
+				t.Fatal("expected a warning when .gitignore is a symlink")
+			}
+			if tc.dangling {
+				if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("dangling symlink target was created (stat err = %v)", statErr)
+				}
+			} else {
+				data, readErr := os.ReadFile(target)
+				if readErr != nil {
+					t.Fatalf("read outside target: %v", readErr)
+				}
+				if string(data) != string(original) {
+					t.Errorf("outside target changed to %q, want byte-identical %q", data, original)
+				}
+			}
+			if info, lstatErr := os.Lstat(link); lstatErr != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf(".gitignore should remain a symlink (info=%v err=%v)", info, lstatErr)
+			}
+		})
+	}
+}
+
 func TestEnsureGitignoreSkipsExternalRoot(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()

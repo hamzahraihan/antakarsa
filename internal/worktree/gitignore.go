@@ -52,6 +52,13 @@ func EnsureGitignore(ctx context.Context, checker IgnoreChecker, repoRoot, workt
 	}
 
 	gitignorePath := filepath.Join(repoRoot, ".gitignore")
+	if info, lstatErr := os.Lstat(gitignorePath); lstatErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Sprintf("could not add %s to %s: %s is a symlink", rule, gitignorePath, gitignorePath), nil
+		}
+	} else if !errors.Is(lstatErr, os.ErrNotExist) {
+		return fmt.Sprintf("could not read %s: %v", gitignorePath, lstatErr), nil
+	}
 	existing, readErr := os.ReadFile(gitignorePath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return fmt.Sprintf("could not read %s: %v", gitignorePath, readErr), nil
