@@ -55,6 +55,17 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 	if err != nil {
 		return contract.MergeTaskResult{}, err
 	}
+	if contract.TaskStatus(t.Status) == contract.StatusRunning {
+		reason := "task is still running"
+		return contract.MergeTaskResult{
+			TaskID:     t.ID,
+			Branch:     t.Branch,
+			BaseBranch: t.BaseBranch,
+			Status:     contract.StatusRunning,
+			Merged:     false,
+			Reason:     &reason,
+		}, contract.Wrap(contract.ErrInvalidInput, "task %s is still running; wait for it to finish before merging", t.ID)
+	}
 	if contract.TaskStatus(t.Status) == contract.StatusMerged {
 		return contract.MergeTaskResult{
 			TaskID:     t.ID,

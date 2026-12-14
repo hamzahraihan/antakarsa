@@ -82,7 +82,13 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	defer close(stopWatch)
 	go s.watchKill(runCtx, taskID, cancel, stopWatch)
 
-	cmd, err := a.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath, AgentPlugins: plugins})
+	// A resumed run carries the agent session recorded by its first run:
+	// TryResume deliberately leaves AgentSessionID in place, and a first
+	// run's row always has it empty, so a non-empty value here means this
+	// supervisor invocation continues that session. Threading it through
+	// the loaded row keeps Supervise's signature and the __supervise CLI
+	// unchanged for both in-process and out-of-process supervisors.
+	cmd, err := a.BuildCommand(runCtx, agent.Request{Prompt: t.Prompt, WorkDir: t.WorktreePath, AgentPlugins: plugins, ResumeSessionID: t.AgentSessionID})
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
