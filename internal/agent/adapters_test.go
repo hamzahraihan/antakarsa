@@ -180,10 +180,16 @@ func TestClaudeParseEventUsage(t *testing.T) {
 	if !ok || ev.TokensIn != 123 || ev.TokensOut != 45 || ev.CostUSD != 0.0123 {
 		t.Fatalf("result event with usage = %+v ok=%v", ev, ok)
 	}
+	if !ev.UsageCumulative {
+		t.Fatalf("result event with usage = %+v, want UsageCumulative true (whole-run cumulative)", ev)
+	}
 
 	ev, ok = c.ParseEvent([]byte(`{"type":"result","subtype":"success","result":"done"}`))
 	if !ok || ev.TokensIn != 0 || ev.TokensOut != 0 || ev.CostUSD != 0 {
 		t.Fatalf("result event without usage = %+v ok=%v", ev, ok)
+	}
+	if ev.UsageCumulative {
+		t.Fatalf("result event without usage = %+v, want UsageCumulative false when usage absent", ev)
 	}
 	data, err := json.Marshal(ev)
 	if err != nil {
@@ -831,4 +837,127 @@ func TestClaudeTrackerConcurrentObserve(t *testing.T) {
 	if got := successes.Load(); got != 1 {
 		t.Fatalf("successes = %d, want exactly 1", got)
 	}
+}
+
+// Fixtures below are distilled from the REAL capture
+// G:\Temp\opencode\ak-capture\run2.ndjson (opencode v2.5.1, model
+// opencode/big-pickle): field names preserved exactly, long text payloads
+// trimmed. One step_finish line substitutes a non-zero cost (real cost was 0
+// on the free model) and is labelled where used, so the cost mapping is
+// observable. Session id is the capture's "ses_d8b347a51ffeFGGjJ8ZmGHTnb9".
+
+func TestOpenCodeParseEventRealCaptureShapes(t *testing.T) {
+	o := NewOpenCode(stubBinary(t))
+
+	// Real step_start line 1: sessionID (not session_id).
+	ev, ok := o.ParseEvent([]byte(`{"type":"step_start","timestamp":1797255953948,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cd7e1a001XABjP4Lc1uEYqE","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd6f740011TKDIa4yul8iKI","type":"step-start"}}`))
+	if !ok || ev.Type != "step_start" || ev.SessionID != "ses_d8b347a51ffeFGGjJ8ZmGHTnb9" {
+		t.Fatalf("real step_start = %+v ok=%v", ev, ok)
+	}
+
+	// Legacy synthetic session_id still populates SessionID (existing tests).
+	ev, ok = o.ParseEvent([]byte(`{"type":"text","session_id":"s-1","part":{"type":"text","text":"hi"}}`))
+	if !ok || ev.SessionID != "s-1" || ev.Message != "hi" {
+		t.Fatalf("synthetic session_id event = %+v ok=%v", ev, ok)
+	}
+
+	// Real step_finish line 6 (reason=stop): per-step tokens (input/output).
+	ev, ok = o.ParseEvent([]byte(`{"type":"step_finish","timestamp":1797255964195,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cda623001l6ZMpASeYYdOu0","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd979f001IA1rgDN05x2oPt","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":492,"output":42,"reasoning":26,"cache":{"read":14848,"write":0}}}}`))
+	if !ok || ev.SessionID != "ses_d8b347a51ffeFGGjJ8ZmGHTnb9" || ev.TokensIn != 492 || ev.TokensOut != 42 || ev.CostUSD != 0 {
+		t.Fatalf("real step_finish = %+v ok=%v, want tokens 492/42 cost 0 (free model)", ev, ok)
+	}
+	if ev.UsageCumulative {
+		t.Fatalf("real step_finish = %+v, want UsageCumulative false (per-step deltas, summed by supervise)", ev)
+	}
+
+	// Same real line 6 shape with cost substituted (0.0025) to prove the
+	// part.cost -> CostUSD mapping, which the free-model capture cannot show.
+	ev, ok = o.ParseEvent([]byte(`{"type":"step_finish","timestamp":1797255964195,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cda623001l6ZMpASeYYdOu0","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd979f001IA1rgDN05x2oPt","type":"step-finish","reason":"stop","cost":0.0025,"tokens":{"input":492,"output":42,"reasoning":26,"cache":{"read":14848,"write":0}}}}`))
+	if !ok || ev.TokensIn != 492 || ev.TokensOut != 42 || ev.CostUSD != 0.0025 {
+		t.Fatalf("step_finish cost-substituted = %+v ok=%v", ev, ok)
+	}
+
+	// Real background_wait line 7: no part at all, one subagent job.
+	ev, ok = o.ParseEvent([]byte(`{"type":"background_wait","timestamp":1797255965170,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","jobs":[{"id":"ses_d8b327c23ffeJbi8H1tim71nq6","kind":"subagent","title":"Say hi"}]}`))
+	if !ok || ev.Type != "background_wait" || ev.SessionID != "ses_d8b347a51ffeFGGjJ8ZmGHTnb9" || ev.BackgroundJobs != 1 {
+		t.Fatalf("real background_wait = %+v ok=%v, want BackgroundJobs 1", ev, ok)
+	}
+}
+
+func TestOpenCodeTrackerReplaysRun2NeverSettles(t *testing.T) {
+	o := NewOpenCode(stubBinary(t))
+	factory, ok := o.(TrackerFactory)
+	if !ok {
+		t.Fatal("opencode adapter does not implement TrackerFactory")
+	}
+	tracker := factory.NewTracker()
+	if tracker == nil {
+		t.Fatal("opencode NewTracker returned nil")
+	}
+	pending, ok := tracker.(PendingTracker)
+	if !ok {
+		t.Fatal("opencode tracker does not implement PendingTracker")
+	}
+
+	// run2.ndjson in order (lines 1-10), long text/output trimmed only.
+	steps := []struct {
+		line        string
+		wantPending bool
+	}{
+		{`{"type":"step_start","timestamp":1797255953948,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cd7e1a001XABjP4Lc1uEYqE","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd6f740011TKDIa4yul8iKI","type":"step-start"}}`, false},
+		{`{"type":"tool_use","timestamp":1797255960447,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"partID":"prt_274cd8076001lTPNjBG23hPWTI","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd6f740011TKDIa4yul8iKI","type":"tool","tool":"subagent","state":{"status":"completed","metadata":{"metadata":{"sessionID":"ses_d8b327c23ffeJbi8H1tim71nq6","status":"running"}}}}}`, false},
+		{`{"type":"step_finish","timestamp":1797255960449,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cd9781001K1UOxs6MnkN8RA","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd6f740011TKDIa4yul8iKI","type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"input":15023,"output":31,"reasoning":151,"cache":{"read":0,"write":0}}}}`, false},
+		{`{"type":"step_start","timestamp":1797255963047,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cda1a7001xyxZBpzfde0qXz","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd979f001IA1rgDN05x2oPt","type":"step-start"}}`, false},
+		{`{"type":"text","timestamp":1797255964180,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cda343001hp0tl8awABkbSJ","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd979f001IA1rgDN05x2oPt","type":"text","text":"Delegated the trivial subtask to a subagent."}}`, false},
+		// step_finish reason=stop MID-RUN, before background_wait: never settles.
+		{`{"type":"step_finish","timestamp":1797255964195,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cda623001l6ZMpASeYYdOu0","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cd979f001IA1rgDN05x2oPt","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":492,"output":42,"reasoning":26,"cache":{"read":14848,"write":0}}}}`, false},
+		{`{"type":"background_wait","timestamp":1797255965170,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","jobs":[{"id":"ses_d8b327c23ffeJbi8H1tim71nq6","kind":"subagent","title":"Say hi"}]}`, true},
+		// New step_start (new messageID) resumes after the wait: clears pending.
+		{`{"type":"step_start","timestamp":1797255971646,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cdc33e001LMhocAcqL7NphM","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cdaeb4001sfZf2LRVlduetE","type":"step-start"}}`, false},
+		{`{"type":"text","timestamp":1797255972038,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cdc34b002BVDbDLa4fn3ECp","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cdaeb4001sfZf2LRVlduetE","type":"text","text":"Done"}}`, false},
+		// Final step_finish reason=stop: still never settles (exit code decides).
+		{`{"type":"step_finish","timestamp":1797255972046,"sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","part":{"id":"prt_274cdc4ce001IedALTnVTteQd5","sessionID":"ses_d8b347a51ffeFGGjJ8ZmGHTnb9","messageID":"msg_274cdaeb4001sfZf2LRVlduetE","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":620,"output":10,"reasoning":18,"cache":{"read":14848,"write":0}}}}`, false},
+	}
+	for i, step := range steps {
+		ev, ok := o.ParseEvent([]byte(step.line))
+		if !ok {
+			t.Fatalf("step %d: ParseEvent dropped line", i)
+		}
+		if settled, success := tracker.Observe(ev); settled || success {
+			t.Fatalf("step %d (%s): Observe = settled %v success %v, want never settle", i, ev.Type, settled, success)
+		}
+		if got := pending.Pending(); got != step.wantPending {
+			t.Fatalf("step %d (%s): Pending = %v, want %v", i, ev.Type, got, step.wantPending)
+		}
+	}
+}
+
+func TestOpenCodeTrackerConcurrentObserve(t *testing.T) {
+	o := NewOpenCode(stubBinary(t))
+	factory := o.(TrackerFactory)
+	tracker := factory.NewTracker()
+	pending := tracker.(PendingTracker)
+	events := []Event{
+		{Type: "background_wait", BackgroundJobs: 1},
+		{Type: "step_finish"},
+		{Type: "step_start"},
+		{Type: "tool_use"},
+		{Type: "text"},
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				for _, ev := range events {
+					if settled, success := tracker.Observe(ev); settled || success {
+						t.Errorf("Observe(%s) settled %v/%v, want never", ev.Type, settled, success)
+					}
+					_ = pending.Pending()
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

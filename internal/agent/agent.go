@@ -24,6 +24,14 @@ type Event struct {
 	TokensIn  int64   `json:"tokens_in,omitempty"`
 	TokensOut int64   `json:"tokens_out,omitempty"`
 	CostUSD   float64 `json:"cost_usd,omitempty"`
+	// UsageCumulative reports how the usage fields above aggregate within
+	// one invocation: true = usage fields are whole-run cumulative totals
+	// (take latest); false/absent = per-event deltas (sum within invocation).
+	// Internal semantics only; parsers set it.
+	UsageCumulative bool `json:"usage_cumulative,omitempty"`
+	// BackgroundJobs is the number of background jobs an event reports
+	// outstanding (e.g. OpenCode background_wait). Zero for other events.
+	BackgroundJobs int `json:"background_jobs,omitempty"`
 }
 
 // Command describes how to start an agent process. Path and Args are used

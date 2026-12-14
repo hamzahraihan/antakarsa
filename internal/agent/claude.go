@@ -102,6 +102,9 @@ func (c *claudeAdapter) ParseEvent(line []byte) (Event, bool) {
 	ev := Event{Type: parsed.Type, Subtype: parsed.Subtype, SessionID: parsed.SessionID,
 		TokensIn: parsed.Usage.InputTokens, TokensOut: parsed.Usage.OutputTokens,
 		CostUSD: parsed.TotalCostUSD}
+	if ev.TokensIn != 0 || ev.TokensOut != 0 || ev.CostUSD != 0 {
+		ev.UsageCumulative = true
+	}
 	if parsed.Result != "" {
 		ev.Message = parsed.Result
 	} else {

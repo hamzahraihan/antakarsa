@@ -6,19 +6,28 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // opencodeAdapter drives OpenCode v2 in headless mode.
 //
-// Completion rule: process exit. `opencode run` executes the prompt against a
-// session and exits when the run is over; exit 0 is success, any other exit is
-// a failure. V2 is the only supported major version; the plugin and doctor
-// refuse v1.
+// Completion rule: process exit only. `opencode run` executes the prompt
+// against a session and exits when the run is over; exit 0 is success, any
+// other exit is a failure. No event settles success or failure: in the real
+// capture (opencode v2.5.1, run2.ndjson) step_finish with reason "stop" fires
+// per-step, mid-run, before background work completes, so it is never a
+// settle signal. The main process itself waits for background subagents: a
+// background_wait event (no part, jobs outstanding) sits between a
+// step_finish(stop) and the next step_start, which resumes with a new
+// messageID. The pending tracker (NewTracker) therefore never settles; it
+// only records that a background_wait with jobs outstanding has not yet been
+// followed by step_start, so the supervisor delays its commit decision if
+// the process nonetheless exits while that wait is outstanding. V2 is the
+// only supported major version; the plugin and doctor refuse v1.
 //
-// The `run --format json` record shape is not documented and has not been
-// captured yet, so ParseEvent accepts the shapes it can recognise and falls
-// back to a raw line for everything else. Completion never depends on parsing
-// the output.
+// ParseEvent accepts the captured `run --format json` shapes (sessionID,
+// step_finish tokens/cost, part-less background_wait jobs) plus the legacy
+// synthetic shapes, and falls back to a raw line for everything else.
 type opencodeAdapter struct {
 	binaryPath string
 }
@@ -73,10 +82,11 @@ func (o *opencodeAdapter) BuildCommand(_ context.Context, req Request) (Command,
 	return Command{Path: path, Args: args, Dir: req.WorkDir, Env: os.Environ()}, nil
 }
 
-// ParseEvent implements Agent for `run --format json`. The record shape is not
-// yet verified, so it reads the fields most likely to exist and never fails:
+// ParseEvent implements Agent for `run --format json`. It never fails:
 // anything it cannot decode becomes a raw line, which the supervisor already
-// records as task output.
+// records as task output. Real captures (opencode v2.5.1) use sessionID and
+// put per-step usage on step_finish parts; legacy synthetic lines use
+// session_id. Both are accepted, sessionID first.
 func (o *opencodeAdapter) ParseEvent(line []byte) (Event, bool) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
@@ -89,9 +99,20 @@ func (o *opencodeAdapter) ParseEvent(line []byte) (Event, bool) {
 		SessionID2 string `json:"session_id"`
 		Text       string `json:"text"`
 		Message    string `json:"message"`
-		Part       struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+		// background_wait carries jobs at the top level and no part.
+		Jobs []struct {
+			ID    string `json:"id"`
+			Kind  string `json:"kind"`
+			Title string `json:"title"`
+		} `json:"jobs"`
+		Part struct {
+			Type   string  `json:"type"`
+			Text   string  `json:"text"`
+			Cost   float64 `json:"cost"`
+			Tokens struct {
+				Input  int64 `json:"input"`
+				Output int64 `json:"output"`
+			} `json:"tokens"`
 		} `json:"part"`
 	}
 	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed.Type == "" {
@@ -103,6 +124,18 @@ func (o *opencodeAdapter) ParseEvent(line []byte) (Event, bool) {
 	} else {
 		ev.SessionID = parsed.SessionID2
 	}
+	// step_finish values are PER-STEP (part.cost, part.tokens.input/output
+	// for that one step), not cumulative like claude's result usage, so
+	// UsageCumulative stays false here: supervise sums per-step values
+	// within an invocation (see supervise's usage aggregation).
+	if parsed.Type == "step_finish" || parsed.Part.Type == "step-finish" {
+		ev.TokensIn = parsed.Part.Tokens.Input
+		ev.TokensOut = parsed.Part.Tokens.Output
+		ev.CostUSD = parsed.Part.Cost
+	}
+	if parsed.Type == "background_wait" {
+		ev.BackgroundJobs = len(parsed.Jobs)
+	}
 	switch {
 	case parsed.Part.Type == "text" && parsed.Part.Text != "":
 		ev.Message = parsed.Part.Text
@@ -112,6 +145,50 @@ func (o *opencodeAdapter) ParseEvent(line []byte) (Event, bool) {
 		ev.Message = parsed.Message
 	}
 	return ev, true
+}
+
+// NewTracker implements TrackerFactory. OpenCode completion stays
+// process-exit based (see adapter comment): this tracker NEVER settles an
+// event as success or failure. It only tracks pending background work from
+// the evidenced sequence step_finish(stop) -> background_wait(jobs>0) ->
+// step_start: background_wait with jobs sets pending, the next step_start
+// (which resumes the main agent after the wait) clears it, and every other
+// event (step_finish, text, tool_use, ...) leaves it unchanged. Mutex-guarded
+// because Observe and Pending are called from different goroutines.
+func (o *opencodeAdapter) NewTracker() Tracker {
+	return &opencodeTracker{}
+}
+
+type opencodeTracker struct {
+	mu      sync.Mutex
+	pending bool
+}
+
+var (
+	_ TrackerFactory = (*opencodeAdapter)(nil)
+	_ PendingTracker = (*opencodeTracker)(nil)
+	_ Tracker        = (*opencodeTracker)(nil)
+)
+
+// Observe implements Tracker. It never settles: success/failure remain
+// determined by the process exit code.
+func (t *opencodeTracker) Observe(ev Event) (bool, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case ev.Type == "background_wait" && ev.BackgroundJobs > 0:
+		t.pending = true
+	case ev.Type == "step_start":
+		t.pending = false
+	}
+	return false, false
+}
+
+// Pending implements PendingTracker.
+func (t *opencodeTracker) Pending() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.pending
 }
 
 // Resume implements Agent.
