@@ -37,7 +37,7 @@ func NewHandler(svc *task.Service) *Handler {
 func (h *Handler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
 	switch method {
 	case "tools/list":
-		return h.listTools(), nil
+		return ListTools(), nil
 	case "tools/call":
 		return h.callTool(ctx, params)
 	case "resources/list":
@@ -49,7 +49,10 @@ func (h *Handler) Handle(ctx context.Context, method string, params json.RawMess
 	}
 }
 
-func (h *Handler) listTools() map[string]any {
+// ListTools renders tools/list from the static tool names and schemas. It
+// needs no task service, so a host can discover the tools before the core is
+// wired: no database or git work happens for a discovery call.
+func ListTools() map[string]any {
 	tools := make([]any, 0, len(ToolNames))
 	for _, name := range ToolNames {
 		schema, err := contract.LoadSchema(name)
@@ -116,50 +119,66 @@ func (h *Handler) callTool(ctx context.Context, params json.RawMessage) (any, *E
 	switch request.Name {
 	case "create_task":
 		var args contract.CreateTaskArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.Create(ctx, args)
 		return toolResult(result, err)
 	case "list_tasks":
 		var args contract.ListTasksArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.ListTasks(ctx, args)
 		return toolResult(result, err)
 	case "get_status":
 		var args contract.GetStatusArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.GetStatus(ctx, args)
 		return toolResult(result, err)
 	case "wait":
 		var args contract.WaitArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.WaitArgs(ctx, args)
 		return toolResult(result, err)
 	case "get_diff":
 		var args contract.GetDiffArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.Diff(ctx, args)
 		return toolResult(result, err)
 	case "check_conflicts":
 		var args contract.CheckConflictsArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.CheckConflictsArgs(ctx, args)
 		return toolResult(result, err)
 	case "merge_task":
 		var args contract.MergeTaskArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.Merge(ctx, args)
 		return toolResult(result, err)
 	case "kill_task":
 		var args contract.KillTaskArgs
-		decode(&args, request.Arguments)
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
 		result, err := h.svc.Kill(ctx, args)
 		return toolResult(result, err)
 	}
 	return nil, &Error{Code: CodeInternalError, Message: "tool not implemented: " + request.Name}
 }
 
-func decode(dst any, raw json.RawMessage) {
-	_ = json.Unmarshal(raw, dst)
+func decode(dst any, raw json.RawMessage) error {
+	return json.Unmarshal(raw, dst)
 }
 
 func toolResult(result any, err error) (any, *Error) {
