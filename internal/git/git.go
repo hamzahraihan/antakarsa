@@ -12,10 +12,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
@@ -41,6 +43,14 @@ type Client struct {
 	RepoRoot string
 	// WorkDir is the directory to run commands in. It defaults to RepoRoot.
 	WorkDir string
+
+	// versionMu guards the cached git version below. The probe runs under
+	// the lock so concurrent callers share one probe; a failed probe is not
+	// cached, so a later call retries it.
+	versionMu     sync.Mutex
+	versionMajor  int
+	versionMinor  int
+	versionCached bool
 }
 
 // New returns a Client for the repository at repoRoot.
@@ -71,6 +81,15 @@ func (c *Client) run(ctx context.Context, args ...string) (string, error) {
 // runFull executes git and returns stdout, stderr and any error, so callers
 // that need to inspect stderr (merge-tree, for example) can do so.
 func (c *Client) runFull(ctx context.Context, args ...string) (string, string, error) {
+	var stdout bytes.Buffer
+	stderr, err := c.runStream(ctx, &stdout, args...)
+	return stdout.String(), stderr, err
+}
+
+// runStream executes git with argv, writing stdout to out, and returns stderr
+// and any error. It is the streaming counterpart of runFull for callers that
+// must not buffer unbounded stdout.
+func (c *Client) runStream(ctx context.Context, out io.Writer, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -78,29 +97,36 @@ func (c *Client) runFull(ctx context.Context, args ...string) (string, string, e
 	procutil.HideWindow(cmd)
 	cmd.Dir = c.dir()
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
+	cmd.Stdout = out
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
 		var execErr *exec.Error
 		if errors.As(err, &execErr) {
-			return stdout.String(), stderr.String(), fmt.Errorf("%w: %v", ErrGitNotFound, execErr)
+			return stderr.String(), fmt.Errorf("%w: %v", ErrGitNotFound, execErr)
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return stdout.String(), stderr.String(), fmt.Errorf("git %s: %w", strings.Join(args, " "), ctxErr)
+			return stderr.String(), fmt.Errorf("git %s: %w", strings.Join(args, " "), ctxErr)
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return stdout.String(), stderr.String(), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+		return stderr.String(), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
-	return stdout.String(), stderr.String(), nil
+	return stderr.String(), nil
 }
 
-// Version reports the installed git version as major and minor numbers.
+// Version reports the installed git version as major and minor numbers. The
+// probe runs once per Client and the result is reused; a failed probe is not
+// cached, so the next call retries it.
 func (c *Client) Version(ctx context.Context) (major, minor int, err error) {
+	c.versionMu.Lock()
+	defer c.versionMu.Unlock()
+	if c.versionCached {
+		return c.versionMajor, c.versionMinor, nil
+	}
 	out, err := c.run(ctx, "version")
 	if err != nil {
 		return 0, 0, err
@@ -122,6 +148,7 @@ func (c *Client) Version(ctx context.Context) (major, minor int, err error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("parse git minor version from %q: %w", out, err)
 	}
+	c.versionMajor, c.versionMinor, c.versionCached = major, minor, true
 	return major, minor, nil
 }
 
@@ -313,6 +340,47 @@ func (c *Client) Diff(ctx context.Context, base, branch string, stat bool) (stri
 	return c.run(ctx, args...)
 }
 
+// DiffCapBytes is the most diff output DiffCapped keeps, 2 MiB. A larger change
+// is truncated instead of being buffered in full.
+const DiffCapBytes = 2 << 20
+
+// DiffCapped returns the diff of branch against base, streaming stdout and
+// keeping at most DiffCapBytes of it. truncated reports that git produced more
+// output than the cap; the excess is drained and discarded so the child never
+// blocks on a full pipe.
+func (c *Client) DiffCapped(ctx context.Context, base, branch string) (diff string, truncated bool, err error) {
+	out := &capWriter{limit: DiffCapBytes}
+	_, err = c.runStream(ctx, out, "diff", base+"..."+branch)
+	return out.String(), out.truncated, err
+}
+
+// capWriter keeps at most limit bytes of what is written to it and discards the
+// rest, so a caller can bound memory without stalling the child process.
+type capWriter struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	remaining := w.limit - w.buf.Len()
+	if remaining <= 0 {
+		if len(p) > 0 {
+			w.truncated = true
+		}
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		w.buf.Write(p[:remaining])
+		w.truncated = true
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	return len(p), nil
+}
+
+func (w *capWriter) String() string { return w.buf.String() }
+
 // DiffNameOnly lists the paths changed between base and branch.
 func (c *Client) DiffNameOnly(ctx context.Context, base, branch string) ([]string, error) {
 	out, err := c.run(ctx, "diff", "--name-only", base+"..."+branch)
@@ -373,8 +441,37 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 // on a worktree that has the base branch checked out, so the checkout does not
 // keep a stale index.
 func (c *Client) MergeFastForwardOnly(ctx context.Context, revision string) error {
-	_, err := c.run(ctx, "merge", "--ff-only", "--no-edit", revision)
+	_, err := c.mergeFastForwardOnly(ctx, revision)
 	return err
+}
+
+// mergeFastForwardOnly runs the fast-forward merge and reports git's error
+// (if any) without claiming anything about the resulting ref.
+func (c *Client) mergeFastForwardOnly(ctx context.Context, revision string) (string, error) {
+	return c.run(ctx, "merge", "--ff-only", "--no-edit", revision)
+}
+
+// MergeFastForwardOnlyWithRef is MergeFastForwardOnly plus the ref HEAD
+// points at after the attempt, so a caller does not pay a second rev-parse
+// just to learn the outcome of a clean fast-forward.
+//
+// On success the returned ref is revision itself: a successful
+// `merge --ff-only revision` has moved HEAD to revision, so no extra
+// resolve is spawned. Callers should pass a full commit hash, as the merge
+// gate does, if they compare the result against one.
+//
+// On failure git may or may not have moved the ref (a refusal leaves it
+// untouched; a failure after the update leaves it at revision), so the
+// ref cannot be inferred. Only then is HEAD resolved, exactly as the
+// caller resolved it before; ffErr carries the merge failure and
+// resolveErr is non-nil only when that fallback resolve failed (now is
+// then empty).
+func (c *Client) MergeFastForwardOnlyWithRef(ctx context.Context, revision string) (now string, ffErr error, resolveErr error) {
+	if _, err := c.mergeFastForwardOnly(ctx, revision); err != nil {
+		now, resolveErr = c.ResolveRef(ctx, "HEAD")
+		return now, err, resolveErr
+	}
+	return revision, nil, nil
 }
 
 // MergeCommit merges branch into the current branch with an explicit commit

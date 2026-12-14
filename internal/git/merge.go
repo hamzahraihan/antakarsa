@@ -60,18 +60,38 @@ func (c *Client) MergeBase(ctx context.Context, base, branch, message string, re
 	if err != nil {
 		return MergeResult{}, err
 	}
-	if merged.Tree == "" {
+	return c.mergeBase(ctx, base, branch, message, refresh, baseCommit, branchCommit, merged.Tree)
+}
+
+// MergeBaseWithTree is MergeBase with the merged tree supplied by the caller,
+// so a caller that already ran MergeTree (the merge gate) does not pay for a
+// second merge-tree run. tree must be MergeTreeResult.Tree for the current
+// tips of base and branch; it is not recomputed or revalidated here.
+func (c *Client) MergeBaseWithTree(ctx context.Context, base, branch, message, tree string, refresh bool) (MergeResult, error) {
+	baseCommit, err := c.ResolveRef(ctx, "refs/heads/"+base)
+	if err != nil {
+		return MergeResult{}, fmt.Errorf("resolve base branch %q: %w", base, err)
+	}
+	branchCommit, err := c.ResolveRef(ctx, "refs/heads/"+branch)
+	if err != nil {
+		return MergeResult{}, fmt.Errorf("resolve task branch %q: %w", branch, err)
+	}
+	return c.mergeBase(ctx, base, branch, message, refresh, baseCommit, branchCommit, tree)
+}
+
+func (c *Client) mergeBase(ctx context.Context, base, branch, message string, refresh bool, baseCommit, branchCommit, tree string) (MergeResult, error) {
+	if tree == "" {
 		return MergeResult{}, fmt.Errorf("merge-tree returned no tree for %s and %s", base, branch)
 	}
 
-	commit, err := c.CommitTree(ctx, merged.Tree, []string{baseCommit, branchCommit}, message)
+	commit, err := c.CommitTree(ctx, tree, []string{baseCommit, branchCommit}, message)
 	if err != nil {
 		return MergeResult{}, err
 	}
 
 	result := MergeResult{
 		Commit: commit,
-		Tree:   merged.Tree,
+		Tree:   tree,
 		Base:   base,
 		Branch: branch,
 	}
@@ -114,10 +134,9 @@ func (c *Client) refreshCheckedOutBase(ctx context.Context, base, baseCommit, co
 		return nil, err
 	}
 
-	ffErr := c.InWorktree(path).MergeFastForwardOnly(ctx, commit)
-	now, err := c.ResolveRef(ctx, "refs/heads/"+base)
-	if err != nil {
-		return nil, fmt.Errorf("verify base branch %q after fast-forward: %w", base, err)
+	now, ffErr, resolveErr := c.InWorktree(path).MergeFastForwardOnlyWithRef(ctx, commit)
+	if resolveErr != nil {
+		return nil, fmt.Errorf("verify base branch %q after fast-forward: %w", base, resolveErr)
 	}
 	switch {
 	case ffErr == nil && now == commit:

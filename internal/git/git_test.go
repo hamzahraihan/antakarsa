@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -72,6 +73,74 @@ func TestVersionParses(t *testing.T) {
 		t.Fatalf("major version = %d, want >= 2", major)
 	}
 	_ = minor
+}
+
+// TestVersionCachesSuccessButNotFailure pins the per-Client probe cache: a
+// failed probe (here, a missing working directory) is retried next time,
+// while a successful one is reused without probing again — proven by
+// pointing the client at a directory that cannot run git afterwards.
+func TestVersionCachesSuccessButNotFailure(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+
+	broken := New(filepath.Join(t.TempDir(), "missing"))
+	if _, _, err := broken.Version(ctx); err == nil {
+		t.Fatal("Version in a missing directory should fail")
+	}
+	if broken.versionCached {
+		t.Fatal("failed version probe was cached")
+	}
+
+	broken.RepoRoot = c.RepoRoot
+	major, minor, err := broken.Version(ctx)
+	if err != nil {
+		t.Fatalf("Version after fixing the directory: %v", err)
+	}
+	if major < 2 {
+		t.Fatalf("major version = %d, want >= 2", major)
+	}
+	if !broken.versionCached {
+		t.Fatal("successful version probe was not cached")
+	}
+
+	// A second call must not probe again: this directory cannot run git.
+	broken.WorkDir = filepath.Join(t.TempDir(), "missing-again")
+	gotMajor, gotMinor, err := broken.Version(ctx)
+	if err != nil {
+		t.Fatalf("cached Version: %v", err)
+	}
+	if gotMajor != major || gotMinor != minor {
+		t.Fatalf("cached Version = %d.%d, want %d.%d", gotMajor, gotMinor, major, minor)
+	}
+	if err := broken.CheckMergeTreeSupport(ctx); err != nil {
+		t.Fatalf("cached CheckMergeTreeSupport: %v", err)
+	}
+}
+
+func TestVersionConcurrentCallersShareCache(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := c.Version(ctx); err != nil {
+				errs <- err
+				return
+			}
+			if err := c.CheckMergeTreeSupport(ctx); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
 }
 
 func TestToplevel(t *testing.T) {
@@ -323,6 +392,80 @@ func TestMergeTreeConflict(t *testing.T) {
 	}
 }
 
+// TestMergeBaseWithTreeUsesSuppliedTree proves the supplied tree is used
+// as-is: the base tip's own tree is not what merge-tree would produce (the
+// task branch adds a file), so a re-run of merge-tree inside the merge would
+// produce a different result tree.
+func TestMergeBaseWithTreeUsesSuppliedTree(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-with-tree")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/with-tree", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "feature.txt"), "feature\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "add feature"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	supplied := strings.TrimSpace(runOut(t, c.RepoRoot, "rev-parse", "main^{tree}"))
+	merged, err := c.MergeTree(ctx, "main", "ak/with-tree")
+	if err != nil {
+		t.Fatalf("MergeTree: %v", err)
+	}
+	if supplied == merged.Tree {
+		t.Fatal("test setup: supplied tree must differ from the merge-tree result")
+	}
+
+	res, err := c.MergeBaseWithTree(ctx, "main", "ak/with-tree", "merge ak/with-tree", supplied, false)
+	if err != nil {
+		t.Fatalf("MergeBaseWithTree: %v", err)
+	}
+	if res.Tree != supplied {
+		t.Errorf("result tree = %s, want supplied tree %s", res.Tree, supplied)
+	}
+	commitTree := strings.TrimSpace(runOut(t, c.RepoRoot, "rev-parse", res.Commit+"^{tree}"))
+	if commitTree != supplied {
+		t.Errorf("merge commit tree = %s, want supplied tree %s", commitTree, supplied)
+	}
+	base, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if base != res.Commit {
+		t.Errorf("main = %s, want merge commit %s", base, res.Commit)
+	}
+}
+
+func TestMergeBaseWithTreeRefusesEmptyTree(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-empty-tree")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/empty-tree", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+
+	baseBefore, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if _, err := c.MergeBaseWithTree(ctx, "main", "ak/empty-tree", "merge", "", false); err == nil ||
+		!strings.Contains(err.Error(), "merge-tree returned no tree") {
+		t.Fatalf("MergeBaseWithTree with empty tree error = %v, want the no-tree refusal", err)
+	}
+	baseAfter, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if baseBefore != baseAfter {
+		t.Errorf("base branch moved despite empty tree: %s -> %s", baseBefore, baseAfter)
+	}
+}
+
 func TestMergeBaseWithoutRefreshDoesNotTouchCheckout(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
@@ -416,6 +559,79 @@ func TestMergeBaseRefreshesCheckedOutBase(t *testing.T) {
 	}
 	if status = strings.TrimSpace(status); status != "?? uncommitted.txt" {
 		t.Errorf("status = %q, want only the untracked file", status)
+	}
+}
+
+// TestMergeFastForwardOnlyWithRefSuccess proves the clean path returns the
+// merged revision directly: a successful fast-forward has moved HEAD to
+// revision, so the variant reports it without a follow-up resolve.
+func TestMergeFastForwardOnlyWithRefSuccess(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-ffref")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/ffref", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "ffref.txt"), "done\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	target, err := wt.Commit(ctx, "add ffref file")
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	now, ffErr, resolveErr := c.MergeFastForwardOnlyWithRef(ctx, target)
+	if ffErr != nil || resolveErr != nil {
+		t.Fatalf("MergeFastForwardOnlyWithRef: ffErr=%v resolveErr=%v, want clean fast-forward", ffErr, resolveErr)
+	}
+	if now != target {
+		t.Errorf("returned ref = %s, want the merged revision %s", now, target)
+	}
+	base, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	if base != target {
+		t.Errorf("main = %s, want %s", base, target)
+	}
+}
+
+// TestMergeFastForwardOnlyWithRefRefusal proves the error path still reports
+// the untouched ref: git refused the fast-forward, so the returned ref is the
+// pre-merge tip the caller compares against to spot a stale checkout.
+func TestMergeFastForwardOnlyWithRefRefusal(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	before, err := c.ResolveRef(ctx, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("ResolveRef: %v", err)
+	}
+	wtPath := filepath.Join(t.TempDir(), "worktree-ffref-dirty")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/ffref-dirty", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "README.md"), "task\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	target, err := wt.Commit(ctx, "task edits readme")
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	writeFile(t, filepath.Join(c.RepoRoot, "README.md"), "local\n")
+
+	now, ffErr, resolveErr := c.MergeFastForwardOnlyWithRef(ctx, target)
+	if ffErr == nil {
+		t.Fatal("MergeFastForwardOnlyWithRef succeeded on a dirty checkout, want git's refusal")
+	}
+	if resolveErr != nil {
+		t.Fatalf("resolveErr = %v, want nil (HEAD still resolves)", resolveErr)
+	}
+	if now != before {
+		t.Errorf("returned ref = %s, want the untouched pre-merge tip %s", now, before)
 	}
 }
 
@@ -570,11 +786,64 @@ func TestDiffAndNameOnly(t *testing.T) {
 	if diff == "" {
 		t.Fatal("Diff returned empty output for a changed branch")
 	}
+	capped, truncated, err := c.DiffCapped(ctx, "main", "ak/diff")
+	if err != nil {
+		t.Fatalf("DiffCapped: %v", err)
+	}
+	if truncated {
+		t.Error("DiffCapped truncated = true for a small diff")
+	}
+	if capped != diff {
+		t.Errorf("DiffCapped = %q, want the full diff %q", capped, diff)
+	}
 	names, err := c.DiffNameOnly(ctx, "main", "ak/diff")
 	if err != nil {
 		t.Fatalf("DiffNameOnly: %v", err)
 	}
 	if len(names) != 1 || names[0] != "d.txt" {
 		t.Errorf("DiffNameOnly = %v, want [d.txt]", names)
+	}
+}
+
+func TestDiffCappedTruncates(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-diff-cap")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/diff-cap", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	// Comfortably more output than the cap: one 65-byte added line per line.
+	var big strings.Builder
+	for big.Len() < DiffCapBytes+64*1024 {
+		big.WriteString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n")
+	}
+	writeFile(t, filepath.Join(wtPath, "big.txt"), big.String())
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "add big file"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	full, err := c.Diff(ctx, "main", "ak/diff-cap", false)
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if len(full) <= DiffCapBytes {
+		t.Fatalf("test diff is %d bytes, want more than the %d byte cap", len(full), DiffCapBytes)
+	}
+	got, truncated, err := c.DiffCapped(ctx, "main", "ak/diff-cap")
+	if err != nil {
+		t.Fatalf("DiffCapped: %v", err)
+	}
+	if !truncated {
+		t.Fatal("DiffCapped truncated = false, want true")
+	}
+	if len(got) != DiffCapBytes {
+		t.Errorf("len(DiffCapped) = %d, want the cap %d", len(got), DiffCapBytes)
+	}
+	if !strings.HasPrefix(full, got) {
+		t.Error("capped diff is not a prefix of the full diff")
 	}
 }
