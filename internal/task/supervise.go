@@ -113,6 +113,21 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 	var trackMu sync.Mutex
 	trackSettled, trackSuccess, trackMessage := false, false, ""
+	// Usage aggregation for this run, guarded by usageMu because OnLine
+	// runs on the runner's stdout/stderr goroutines. Adapters report usage
+	// in one of two shapes, marked by Event.UsageCumulative: cumulative
+	// adapters (claude's result event) report whole-run totals, so only
+	// the latest snapshot counts; delta adapters (opencode's per-step
+	// step_finish) report per-event amounts, so they must be summed
+	// within the invocation. Track both, then record one total once,
+	// after the run ends.
+	var usageMu sync.Mutex
+	cumSeen := false
+	var cumIn, cumOut int64
+	var cumCost float64
+	deltaSeen := false
+	var deltaIn, deltaOut int64
+	var deltaCost float64
 	result, err := run.Run(runCtx, cmd, runner.Hooks{
 		OnStart: func(pid int) {
 			bg := context.Background()
@@ -132,6 +147,18 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 				// agent_session_id keeps session scoping on session_id.
 				_ = s.store.SetAgentSessionID(bg, taskID, event.SessionID)
 			}
+			if event.TokensIn != 0 || event.TokensOut != 0 || event.CostUSD != 0 {
+				usageMu.Lock()
+				if event.UsageCumulative {
+					cumSeen, cumIn, cumOut, cumCost = true, event.TokensIn, event.TokensOut, event.CostUSD
+				} else {
+					deltaSeen = true
+					deltaIn += event.TokensIn
+					deltaOut += event.TokensOut
+					deltaCost += event.CostUSD
+				}
+				usageMu.Unlock()
+			}
 			if tracker == nil {
 				return
 			}
@@ -150,6 +177,29 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	// Flush the log tail before the terminal status is read or written: the
 	// sink is the only writer of the task's stream events.
 	sink.Close()
+	// Record the run's usage before any terminal status is written, on
+	// every terminal path below (runner error, killed, commit failure,
+	// normal finish): a run that reported usage keeps it whatever its
+	// outcome. Cumulative wins if both shapes were seen in one run — a
+	// mixed run cannot happen from a single adapter, which reports usage
+	// in only one shape (claude cumulative, opencode per-step deltas),
+	// so this is a defensive precedence, not an expected path; if it ever
+	// happened, double-counting cumulative totals as deltas would be
+	// worse than dropping the deltas. AddUsage adds this invocation's
+	// total to the task's lifetime totals, so a resumed run accumulates
+	// onto the previous run's usage. A failure here never fails the task:
+	// like the SetAgentSessionID call in OnLine above, the error is
+	// deliberately dropped — usage is reporting, not part of the task's
+	// result.
+	usageMu.Lock()
+	seenCum, snapIn, snapOut, snapCost := cumSeen, cumIn, cumOut, cumCost
+	seenDelta, sumIn, sumOut, sumCost := deltaSeen, deltaIn, deltaOut, deltaCost
+	usageMu.Unlock()
+	if seenCum {
+		_ = s.store.AddUsage(context.Background(), taskID, snapIn, snapOut, snapCost)
+	} else if seenDelta {
+		_ = s.store.AddUsage(context.Background(), taskID, sumIn, sumOut, sumCost)
+	}
 	if err != nil {
 		s.finish(taskID, contract.StatusFailed, contract.OutcomeCrashed, nil, err.Error())
 		return err
