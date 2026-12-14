@@ -132,7 +132,7 @@ function tuiContext(
 test("a finished task becomes a toast with its status", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream({ onEvent }) {
@@ -159,7 +159,7 @@ test("a finished task becomes a toast with its status", () => {
 test("the event stream starts at the end so history is not replayed", () => {
   let streamOptions: StreamOptions | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream(options) {
@@ -173,7 +173,7 @@ test("the event stream starts at the end so history is not replayed", () => {
 
 test("the sidebar shows the task summary from the list, and nothing before it loads", async () => {
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => ROWS,
     startStream() {
@@ -198,7 +198,7 @@ test("the sidebar shows the task summary from the list, and nothing before it lo
 
 test("the /antakarsa-tasks command registers for palette and slash, without a keybind", () => {
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream() {
@@ -219,7 +219,7 @@ test("the /antakarsa-tasks command registers for palette and slash, without a ke
 
 test("the command opens a read-only picker and toasts the selected task's detail", async () => {
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => ROWS,
     startStream() {
@@ -254,7 +254,7 @@ test("the command opens a read-only picker and toasts the selected task's detail
 
 test("the command toasts instead of opening an empty picker, and a cancel toasts nothing", async () => {
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream() {
@@ -277,7 +277,7 @@ test("a lifecycle event refreshes the summary even when it has no toast indicato
   let emit: ((event: TaskEvent) => void) | undefined;
   let listCalls = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => {
       listCalls += 1;
@@ -302,7 +302,7 @@ test("a lifecycle event refreshes the summary even when it has no toast indicato
 test("task output is not a status change", () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream({ onEvent }) {
@@ -321,7 +321,7 @@ test("task output is not a status change", () => {
 test("cleanup releases the sidebar claim and keymap layer and stops the stream it started", () => {
   let stops = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream() {
@@ -342,7 +342,7 @@ test("cleanup releases the sidebar claim and keymap layer and stops the stream i
 test("a v1 host is refused before a stream starts", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream() {
@@ -378,7 +378,7 @@ test("a contract mismatch is refused before a stream starts", () => {
 test("followEvents false starts no stream, and an unknown option is refused", () => {
   let starts = 0;
   const plugin = createTuiPlugin({
-    probeContractVersion: () => "1.12.0",
+    probeContractVersion: () => "1.13.0",
     createTextElement,
     listTasks: async () => [],
     startStream() {
@@ -403,7 +403,7 @@ test("the task list is read from the GUI sibling beside the binary, not the cons
     writeFileSync(sibling, "");
     let listedWith: string | undefined;
     const plugin = createTuiPlugin({
-      probeContractVersion: () => "1.12.0",
+      probeContractVersion: () => "1.13.0",
       createTextElement,
       listTasks: async (listedBinary) => {
         listedWith = listedBinary;
@@ -433,7 +433,7 @@ test("a PATH-only binary resolves to the sibling on PATH for list-tasks and even
     let listedWith: string | undefined;
     let streamedWith: string | undefined;
     const plugin = createTuiPlugin({
-      probeContractVersion: () => "1.12.0",
+      probeContractVersion: () => "1.13.0",
       createTextElement,
       listTasks: async (listedBinary) => {
         listedWith = listedBinary;
