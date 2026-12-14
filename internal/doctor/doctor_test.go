@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
@@ -72,6 +73,8 @@ func TestCollectListsDataFileAgent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentsDir, "testagent.json"), []byte(def), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ANTAKARSA_AGENTS_DIR", agentsDir)
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 
 	report := Collect(context.Background(), dir, fakeProber)
 	if len(report.Agents) != 6 {
@@ -99,6 +102,8 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentsDir, "bad.json"), []byte(`{"name":"broken"`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ANTAKARSA_AGENTS_DIR", agentsDir)
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 
 	report := Collect(context.Background(), dir, fakeProber)
 	if report.AgentsError == "" || !strings.Contains(report.AgentsError, "bad.json") {
@@ -136,6 +141,8 @@ func TestReportValidatesAgainstSchema(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agents", "bad.json"), bad, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ANTAKARSA_AGENTS_DIR", filepath.Join(dir, "agents"))
+	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 	report := Collect(context.Background(), dir, fakeProber)
 	if report.AgentsError == "" {
 		t.Fatal("expected a malformed definition to be reported")
@@ -165,19 +172,22 @@ func TestTextContainsEveryField(t *testing.T) {
 
 func TestCollectReportsAgentbox(t *testing.T) {
 	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/opt/agentbox")
+	var sandboxBinary, flagBinary string
 	report := CollectWithOptions(context.Background(), t.TempDir(), fakeProber,
 		func(_ context.Context, binary string) (string, string, bool) {
-			if binary != "/opt/agentbox" {
-				t.Fatalf("prober got binary %q, want the override", binary)
-			}
+			sandboxBinary = binary
 			return binary, "0.4.2", true
 		},
 		func(_ context.Context, binary string) ([]string, error) {
-			if binary != "/opt/agentbox" {
-				t.Fatalf("flag prober got binary %q, want the probed path", binary)
-			}
+			flagBinary = binary
 			return nil, nil
 		})
+	if sandboxBinary != "/opt/agentbox" {
+		t.Fatalf("prober got binary %q, want the override", sandboxBinary)
+	}
+	if flagBinary != "/opt/agentbox" {
+		t.Fatalf("flag prober got binary %q, want the probed path", flagBinary)
+	}
 	if !report.Agentbox.Found || report.Agentbox.Path != "/opt/agentbox" || report.Agentbox.Version != "0.4.2" {
 		t.Fatalf("agentbox = %+v, want the probed binary", report.Agentbox)
 	}
@@ -336,5 +346,35 @@ func TestCollectFallsBackToCompiledVersionsWhenProbeFails(t *testing.T) {
 	}
 	if strings.Contains(report.Text(), "binary_candidate=override path="+report.Binary+" found=true contract_version=") {
 		t.Fatalf("unprobed candidate must not report versions:\n%s", report.Text())
+	}
+}
+
+// Probes are independent, so doctor must not pay their timeouts one after
+// another: every adapter probe sleeps here, and the whole collection stays
+// near one delay instead of their sum. The reported order still follows the
+// adapter list, not completion order.
+func TestCollectProbesAgentsConcurrently(t *testing.T) {
+	const delay = 2 * time.Second
+	slowProber := func(context.Context, string) (string, bool) {
+		time.Sleep(delay)
+		return "", false
+	}
+	fastSandbox := func(context.Context, string) (string, string, bool) { return "", "", false }
+
+	start := time.Now()
+	report := CollectWithOptions(context.Background(), t.TempDir(), slowProber, fastSandbox, nil)
+	elapsed := time.Since(start)
+
+	names := make([]string, 0, len(report.Agents))
+	for _, a := range report.Agents {
+		names = append(names, a.Name)
+	}
+	if got := strings.Join(names, ","); got != "fake,claude,gemini,omo,opencode" {
+		t.Fatalf("adapters = %q, want the adapter list order", got)
+	}
+	// Five serial probes would take 5×delay; even two delays means the probes
+	// did not run concurrently.
+	if elapsed >= 2*delay {
+		t.Fatalf("probing took %v for %d agents at %v each, want them concurrent", elapsed, len(report.Agents), delay)
 	}
 }

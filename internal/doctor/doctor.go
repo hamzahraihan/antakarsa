@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
@@ -129,7 +130,7 @@ type FlagProber func(ctx context.Context, binary string) (missing []string, err 
 func adapterList(repoRoot string) ([]agent.Agent, error) {
 	adapters := []agent.Agent{&agent.Fake{}}
 	adapters = append(adapters, agent.BuiltinAdapters()...)
-	defs, err := agent.LoadDefinitions(agent.DefinitionsDir(repoRoot))
+	defs, err := agent.LoadAllDefinitions(repoRoot)
 	if err != nil {
 		return adapters, err
 	}
@@ -142,18 +143,45 @@ func Collect(ctx context.Context, repoRoot string, prober Prober) Report {
 	return CollectWithOptions(ctx, repoRoot, prober, nil, nil)
 }
 
+// probeConcurrency bounds how many doctor probes run at once. The binary
+// candidates, the sandbox binary and every agent are independent probes, so
+// doctor does not pay their timeouts one after another.
+const probeConcurrency = 8
+
+// probeGroup runs probes concurrently under one shared bound and waits for
+// all of them. Every probe writes only its own result slot, so the report is
+// deterministic regardless of which probe finishes first.
+type probeGroup struct {
+	sem chan struct{}
+	wg  sync.WaitGroup
+}
+
+func newProbeGroup(limit int) *probeGroup {
+	return &probeGroup{sem: make(chan struct{}, limit)}
+}
+
+// run starts fn once a slot is free. It must be called from the goroutine
+// that later calls wait, never from inside a running probe: a probe waiting
+// for slots while holding one could starve the group.
+func (g *probeGroup) run(fn func()) {
+	g.wg.Add(1)
+	g.sem <- struct{}{}
+	go func() {
+		defer g.wg.Done()
+		defer func() { <-g.sem }()
+		fn()
+	}()
+}
+
+func (g *probeGroup) wait() { g.wg.Wait() }
+
 // CollectWithOptions is Collect with seams for the sandbox binary and flag
 // probes.
 func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber, flags FlagProber) Report {
-	candidates := binaryCandidates(ctx)
-	chosen, hasChosen := chooseBinary(candidates)
-	binary, binarySource := "antakarsa", "fallback"
-	if hasChosen {
-		binary, binarySource = chosen.Path, chosen.Source
-	}
+	candidates := binaryCandidates()
 	report := Report{
-		Binary:          binary,
-		BinarySource:    binarySource,
+		Binary:          "antakarsa",
+		BinarySource:    "fallback",
 		BinaryVersion:   contract.BinaryVersion,
 		ContractVersion: contract.ContractVersion,
 		GoVersion:       runtime.Version(),
@@ -161,14 +189,8 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 		Platform:        runtime.GOOS,
 		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
 		Agents:          []AgentInfo{},
-		Agentbox:        probeAgentbox(ctx, sandbox, flags),
+		Agentbox:        AgentboxInfo{ContractVersion: runner.AgentboxContractVersion},
 		candidates:      candidates,
-	}
-	if hasChosen && chosen.ContractVersion != "" {
-		report.ContractVersion = chosen.ContractVersion
-		if chosen.BinaryVersion != "" {
-			report.BinaryVersion = chosen.BinaryVersion
-		}
 	}
 	if !report.Supported {
 		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
@@ -184,25 +206,62 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 	if prober == nil {
 		prober = defaultProber
 	}
+	adapters := mustAdapters(repoRoot, &report)
+	agents := make([]AgentInfo, len(adapters))
 	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	for _, a := range mustAdapters(repoRoot, &report) {
-		info := AgentInfo{
-			Name:        a.Name(),
-			Launch:      false,
-			Attach:      false,
-			PluginsNone: agent.ValidateRequest(a, agent.Request{AgentPlugins: agent.PluginsNone}) == nil,
+
+	group := newProbeGroup(probeConcurrency)
+	for i := range candidates {
+		if !candidates[i].Found {
+			continue
 		}
-		if prober != nil {
-			info.Version, info.Found = prober(probeCtx, a.Name())
-		} else if detected, _ := a.Detect(probeCtx); detected.Found {
-			info.Found, info.Version = true, detected.Version
+		group.run(func() {
+			if binaryVersion, contractVersion, ok := probeBinaryVersions(ctx, candidates[i].Path); ok {
+				candidates[i].BinaryVersion = binaryVersion
+				candidates[i].ContractVersion = contractVersion
+			}
+		})
+	}
+	group.run(func() {
+		report.Agentbox = probeAgentbox(ctx, sandbox, flags)
+	})
+	for i, a := range adapters {
+		group.run(func() { agents[i] = probeAgent(probeCtx, a, prober) })
+	}
+	group.wait()
+	report.Agents = agents
+
+	chosen, hasChosen := chooseBinary(candidates)
+	if hasChosen {
+		report.Binary, report.BinarySource = chosen.Path, chosen.Source
+		if chosen.ContractVersion != "" {
+			report.ContractVersion = chosen.ContractVersion
+			if chosen.BinaryVersion != "" {
+				report.BinaryVersion = chosen.BinaryVersion
+			}
 		}
-		// A mode is only reported for an agent that is actually present.
-		info.Launch = info.Found
-		report.Agents = append(report.Agents, info)
 	}
 	return report
+}
+
+// probeAgent reports one adapter's presence and version, and the workspace
+// modes it supports once it is actually present.
+func probeAgent(ctx context.Context, a agent.Agent, prober Prober) AgentInfo {
+	info := AgentInfo{
+		Name:        a.Name(),
+		Launch:      false,
+		Attach:      false,
+		PluginsNone: agent.ValidateRequest(a, agent.Request{AgentPlugins: agent.PluginsNone}) == nil,
+	}
+	if prober != nil {
+		info.Version, info.Found = prober(ctx, a.Name())
+	} else if detected, _ := a.Detect(ctx); detected.Found {
+		info.Found, info.Version = true, detected.Version
+	}
+	// A mode is only reported for an agent that is actually present.
+	info.Launch = info.Found
+	return info
 }
 
 // mustAdapters is adapterList with the load error recorded on the report.
@@ -305,10 +364,11 @@ func probeFlags(ctx context.Context, binary string, flags FlagProber) ([]string,
 }
 
 // binaryCandidates lists every place the binary lookup looks, in lookup
-// order, and probes each existing candidate for the versions it reports.
-// A candidate that does not exist keeps empty versions: probing is only
-// evidence about a binary that is actually there.
-func binaryCandidates(ctx context.Context) []binaryCandidate {
+// order. Only existence is checked here; the version probes are independent
+// of each other and run through the caller's probe group. A candidate that
+// does not exist keeps empty versions: probing is only evidence about a
+// binary that is actually there.
+func binaryCandidates() []binaryCandidate {
 	var candidates []binaryCandidate
 	appendCandidate := func(source, path string, found bool) {
 		candidates = append(candidates, binaryCandidate{Source: source, Path: path, Found: found})
@@ -328,15 +388,6 @@ func binaryCandidates(ctx context.Context) []binaryCandidate {
 	}
 	if path, err := exec.LookPath("antakarsa"); err == nil {
 		appendCandidate("path", path, true)
-	}
-	for i := range candidates {
-		if !candidates[i].Found {
-			continue
-		}
-		if binaryVersion, contractVersion, ok := probeBinaryVersions(ctx, candidates[i].Path); ok {
-			candidates[i].BinaryVersion = binaryVersion
-			candidates[i].ContractVersion = contractVersion
-		}
 	}
 	return candidates
 }
