@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/mcp"
+	"github.com/hamzahraihan/antakarsa/internal/store"
+	"github.com/hamzahraihan/antakarsa/internal/worktree"
 )
 
 func TestSandboxExtraHosts(t *testing.T) {
@@ -156,6 +158,50 @@ func TestRunEventsWithoutDatabaseIsEmpty(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".ak")); !os.IsNotExist(err) {
 		t.Errorf("stat .ak after RunMCP events: err = %v, want not-exist", err)
+	}
+}
+
+// TestEventsSessionFlagFiltersStream pins the events --session flag: the
+// stream carries only the named host session's tasks, while no flag keeps
+// the legacy see-all stream.
+func TestEventsSessionFlagFiltersStream(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(root, worktree.DefaultRoot, defaultDBName))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, tc := range []struct{ id, session, msg string }{
+		{"t_cli_a", "sess-a", "alpha-event"},
+		{"t_cli_b", "sess-b", "beta-event"},
+	} {
+		sess := tc.session
+		if err := st.Create(ctx, store.Task{
+			ID: tc.id, Name: "cli-test", Mode: "attach", Status: "completed",
+			RepoRoot: root, WorktreePath: filepath.Join(root, ".ak", "wt-"+tc.id),
+			Branch: "ak/" + tc.id, BaseBranch: "main", SessionID: &sess,
+		}); err != nil {
+			t.Fatalf("Create %s: %v", tc.id, err)
+		}
+		if err := st.AppendEvent(ctx, tc.id, "log", tc.msg); err != nil {
+			t.Fatalf("AppendEvent %s: %v", tc.id, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	filtered := captureStdout(t, func() {
+		Run([]string{"events", "--repo", root, "--json", "--session", "sess-a"})
+	})
+	if !strings.Contains(filtered, "alpha-event") || strings.Contains(filtered, "beta-event") {
+		t.Errorf("events --session sess-a = %q, want only alpha-event", filtered)
+	}
+	all := captureStdout(t, func() {
+		Run([]string{"events", "--repo", root, "--json"})
+	})
+	if !strings.Contains(all, "alpha-event") || !strings.Contains(all, "beta-event") {
+		t.Errorf("events without --session = %q, want both events (legacy see-all)", all)
 	}
 }
 

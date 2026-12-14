@@ -173,7 +173,7 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
-| `events` | Stream task events as NDJSON with `--json`, resuming from `--since`; `--follow` keeps streaming. |
+| `events` | Stream task events as NDJSON with `--json`, resuming from `--since`; `--follow` keeps streaming; `--session` limits the stream to one host session. |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all eight tools and task-log resources. |
 

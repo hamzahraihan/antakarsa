@@ -786,6 +786,7 @@ func handleEvents(args []string) {
 	fs := flag.NewFlagSet("events", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
 	taskID := fs.String("task-id", "", "only events for this task")
+	session := fs.String("session", "", "only events for tasks in this host session (empty = all sessions)")
 	since := fs.Int64("since", 0, "only events with an id greater than this")
 	fromEnd := fs.Bool("from-end", false, "start after the newest event instead of the beginning")
 	follow := fs.Bool("follow", false, "keep streaming new events until interrupted")
@@ -826,7 +827,7 @@ func handleEvents(args []string) {
 		}
 	}
 	for {
-		events, err := st.EventsAfter(ctx, cursor, *taskID, eventsBatchLimit)
+		events, err := st.EventsAfterForSession(ctx, cursor, *taskID, *session, eventsBatchLimit)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
