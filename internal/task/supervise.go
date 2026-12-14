@@ -160,6 +160,20 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	settled, success, settleMessage := trackSettled, trackSuccess, trackMessage
 	trackMu.Unlock()
 
+	// Bounded post-exit grace drain. When the main process exits without
+	// settling, an orchestrator's background subagents may still be writing
+	// to the worktree; committing immediately would snapshot a partial tree.
+	// If the tracker implements agent.PendingTracker and reports pending,
+	// delay the result mapping and commit below until it clears or the grace
+	// bound expires. Settled runs skip the drain: the terminal event already
+	// decided the outcome, and the cancel that stopped the process is the
+	// settle mechanism, not a timeout. waitPendingGrace reports whether the
+	// run deadline expired during the drain; then the timeout outcome wins
+	// exactly as it would have during the run (timed_out, no commit).
+	if !settled && waitPendingGrace(runCtx, tracker) {
+		result.TimedOut = true
+	}
+
 	final, err := s.store.Get(context.Background(), taskID)
 	if err == nil && final.Status == string(contract.StatusKilled) {
 		exit := result.ExitCode
@@ -232,6 +246,69 @@ func (s *Service) commitTaskChanges(taskID, worktreePath string) error {
 	}
 	_, err = wc.Commit(ctx, "task "+taskID)
 	return err
+}
+
+// defaultPendingGrace bounds the post-exit grace drain: how long the
+// supervisor may delay its commit decision while a tracker's Pending reports
+// background work still running after the main process exited. pendingGrace
+// is a package variable so tests can shorten it; production always uses the
+// default.
+const defaultPendingGrace = 30 * time.Second
+
+var pendingGrace = defaultPendingGrace
+
+// pendingPollInterval is how often the grace drain re-reads tracker state.
+const pendingPollInterval = 100 * time.Millisecond
+
+// waitPendingGrace polls a PendingTracker's Pending until it clears, the
+// grace bound expires, or runCtx ends, whichever comes first. It returns
+// true only when the run deadline expired during the drain, so the caller
+// maps the timeout outcome instead of the exit code.
+//
+// The drain never extends past runCtx's deadline: ctx.Done is one of the
+// select arms, so an expiring deadline ends the wait immediately however
+// much grace remains.
+//
+// Concurrency: Pending is polled here from the supervisor goroutine.
+// Observe is called from the runner's stdout and stderr line-writer
+// goroutines while the process runs (trackMu guards only the supervisor's
+// settled fields, not the tracker), and after Run returns those writers
+// have normally stopped. Tracker implementations own their synchronisation
+// and must make Pending safe against concurrent Observe; the generic
+// events tracker is stateless and always reports not pending.
+//
+// Grandchild policy: this drain only delays our commit decision; it does
+// not keep anything alive. Run has already returned, and the runner's
+// WaitDelay may already have killed leftover process-group members that
+// were holding the child's pipes open. Detached grandchildren outside the
+// process group are not killed by the runner and may still write during
+// the grace window, but the drain waits on tracker state, not on them.
+func waitPendingGrace(runCtx context.Context, tracker agent.Tracker) bool {
+	pt, ok := tracker.(agent.PendingTracker)
+	if !ok || !pt.Pending() {
+		return false
+	}
+	timer := time.NewTimer(pendingGrace)
+	defer timer.Stop()
+	ticker := time.NewTicker(pendingPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-runCtx.Done():
+			return runCtx.Err() == context.DeadlineExceeded
+		case <-timer.C:
+			// Grace expired; proceed with the exit-code mapping unless the
+			// run deadline also expired in the meantime.
+			return runCtx.Err() == context.DeadlineExceeded
+		case <-ticker.C:
+			if runCtx.Err() == context.DeadlineExceeded {
+				return true
+			}
+			if !pt.Pending() {
+				return false
+			}
+		}
+	}
 }
 
 func mapResult(result runner.Result) (contract.TaskStatus, contract.Outcome) {

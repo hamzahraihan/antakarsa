@@ -155,6 +155,19 @@ type Tracker interface {
 	Observe(ev Event) (settled bool, success bool)
 }
 
+// PendingTracker is an optional interface a Tracker may also implement.
+// Pending reports whether background work the tracker knows about may still
+// be running (for example an orchestrator's subagents) even though the main
+// agent process has exited. The supervisor polls it after process exit and,
+// while it reports pending, delays its commit decision for a bounded grace
+// period. Implementations must be safe for concurrent use: the supervisor
+// polls Pending from its own goroutine while Observe may be called from the
+// runner's stdout and stderr line-writer goroutines, so the tracker owns
+// synchronisation of its state (a stateless tracker simply returns false).
+type PendingTracker interface {
+	Pending() bool
+}
+
 // TrackerFactory is implemented by agents whose completion rule is not only
 // process exit. NewTracker is called once per task; a nil tracker means the
 // agent completes on process exit alone.

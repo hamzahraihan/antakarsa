@@ -335,6 +335,12 @@ func (t *eventTracker) Observe(ev Event) (bool, bool) {
 	return false, false
 }
 
+// Pending implements PendingTracker. The events tracker is stateless apart
+// from its read-only type maps, settles only on a terminal event, and knows
+// of no background work that outlives the process, so it is never pending
+// and the supervisor never delays its commit decision for it.
+func (t *eventTracker) Pending() bool { return false }
+
 // LoadDefinitions reads every *.json definition in dir, sorted by file name.
 // A missing directory is not an error; a malformed file is.
 func LoadDefinitions(dir string) ([]Agent, error) {
