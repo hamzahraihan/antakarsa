@@ -5,3 +5,5 @@
 /antakarsa-mcp.exe
 dist/
 node_modules/
+.guild/
+.opencode/
