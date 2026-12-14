@@ -65,6 +65,8 @@ func Run(args []string) {
 		handleMergeTask(args[1:])
 	case "kill-task":
 		handleKillTask(args[1:])
+	case "resume-task":
+		handleResumeTask(args[1:])
 	case "events":
 		handleEvents(args[1:])
 	case "__fake-agent":
@@ -118,7 +120,7 @@ func RunMCP(args []string) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: antakarsa <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task events doctor mcp version")
+	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task resume-task events doctor mcp version")
 }
 
 func handleVersion(args []string) {
@@ -765,6 +767,30 @@ func handleKillTask(args []string) {
 		printJSON(res)
 	} else {
 		fmt.Printf("removed=%v status=%s\n", res.Removed, res.Status)
+	}
+}
+
+func handleResumeTask(args []string) {
+	fs := flag.NewFlagSet("resume-task", flag.ExitOnError)
+	repo := fs.String("repo", ".", "repository root")
+	id := fs.String("task-id", "", "task id")
+	prompt := fs.String("prompt", "", "prompt passed to the agent verbatim, replacing the stored prompt")
+	timeout := fs.Float64("timeout", 0, "timeout in seconds (0 reuses the task's stored timeout)")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	_ = fs.Parse(args)
+	w, err := wire(*repo, "", agent.FakeName, false)
+	if err != nil {
+		fail(err)
+	}
+	defer w.store.Close()
+	res, err := w.service.Resume(context.Background(), *id, *prompt, *timeout)
+	if err != nil {
+		fail(err)
+	}
+	if *jsonOut {
+		printJSON(res)
+	} else {
+		fmt.Printf("resumed %s (%s) %s\n", res.TaskID, res.Mode, res.WorktreePath)
 	}
 }
 
