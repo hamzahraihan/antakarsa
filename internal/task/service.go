@@ -32,6 +32,15 @@ type Config struct {
 	WorktreeRootDefault string
 	BaseBranch          string
 	SessionID           string
+	// SessionScope optionally confines every read (and, via getTask, every
+	// by-id operation) to tasks whose session_id equals it; tasks with no
+	// session or another session are invisible and report NotFound, so
+	// their existence is not leaked. Empty means see-all (legacy CLI
+	// behaviour). SessionID remains the identity stamped on tasks this
+	// service creates and the quota bucket; when SessionScope is empty it
+	// doubles as the scope, so a service built the way the CLI wires
+	// --session (SessionID set) is scoped with no extra configuration.
+	SessionScope string
 	// LaunchSupervisor starts an out-of-process supervisor for a launched task.
 	// When nil the service supervises the agent in its own process.
 	LaunchSupervisor func(taskID string) error
@@ -110,6 +119,28 @@ func (s *Service) agentFor(name string) (agent.Agent, error) {
 	return s.config.ResolveAgent(name)
 }
 
+// sessionScope returns the effective read scope: the explicit SessionScope
+// when set, otherwise SessionID (the value the CLI wires from --session).
+// Empty means unscoped: legacy see-all behaviour.
+func (s *Service) sessionScope() string {
+	if s.config.SessionScope != "" {
+		return s.config.SessionScope
+	}
+	return s.config.SessionID
+}
+
+// inSessionScope reports whether t is visible to this service. Unscoped
+// services see everything; a scoped service sees only tasks stamped with
+// its session — a task with no session (created before session stamping,
+// or by a session-less CLI) belongs to no scope and is excluded.
+func (s *Service) inSessionScope(t store.Task) bool {
+	scope := s.sessionScope()
+	if scope == "" {
+		return true
+	}
+	return t.SessionID != nil && *t.SessionID == scope
+}
+
 func (s *Service) getTask(ctx context.Context, id string) (store.Task, error) {
 	t, err := s.store.Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -117,6 +148,14 @@ func (s *Service) getTask(ctx context.Context, id string) (store.Task, error) {
 	}
 	if err != nil {
 		return store.Task{}, err
+	}
+	// A task in another session reports the exact NotFound a missing task
+	// gets, so a scoped caller cannot probe for other sessions' task IDs.
+	// Internal supervision is unaffected: the __supervise process is built
+	// with no session (unscoped), and an in-process supervisor works on a
+	// task this same service just stamped with its session.
+	if !s.inSessionScope(t) {
+		return store.Task{}, contract.Wrap(contract.ErrNotFound, "task %s not found", id)
 	}
 	return t, nil
 }
@@ -135,34 +174,61 @@ func (s *Service) baseBranch(ctx context.Context) (string, error) {
 	return branch, nil
 }
 
-func (s *Service) checkLimits(ctx context.Context, mode contract.Mode) error {
-	if s.config.SessionID != "" {
-		n, err := s.store.CountActiveForSession(ctx, s.config.SessionID)
-		if err != nil {
-			return err
-		}
-		if n >= s.config.MaxTasksPerSession {
-			return contract.Wrap(contract.ErrMaxTasks,
-				"session %s already has %d active tasks", s.config.SessionID, n)
-		}
+// reserve takes an atomic slot before any worktree or git work. The
+// reservation counts against the per-session limit (an empty session ID is its
+// own bucket) and, for launch mode, the global concurrency cap. The reservation
+// ID becomes the task ID.
+func (s *Service) reserve(ctx context.Context, id string, mode contract.Mode) error {
+	opts := store.ReserveOptions{
+		ID:            id,
+		SessionID:     s.config.SessionID,
+		Mode:          string(mode),
+		MaxPerSession: s.config.MaxTasksPerSession,
 	}
 	if mode == contract.ModeLaunch {
-		n, err := s.store.CountRunning(ctx)
-		if err != nil {
-			return err
-		}
-		if n >= s.config.MaxConcurrent {
+		opts.MaxConcurrent = s.config.MaxConcurrent
+	}
+	if _, err := s.store.Reserve(ctx, opts); err != nil {
+		switch {
+		case errors.Is(err, store.ErrSessionLimit):
+			return contract.Wrap(contract.ErrMaxTasks,
+				"session %s reached its limit of %d active tasks", s.sessionLabel(), s.config.MaxTasksPerSession)
+		case errors.Is(err, store.ErrConcurrencyLimit):
 			return contract.Wrap(contract.ErrMaxTasks,
 				"concurrency cap of %d running agents reached", s.config.MaxConcurrent)
 		}
+		return err
 	}
 	return nil
 }
 
+// sessionLabel names the session bucket in an error, including the default
+// bucket used when no session was given.
+func (s *Service) sessionLabel() string {
+	if s.config.SessionID == "" {
+		return "(default)"
+	}
+	return s.config.SessionID
+}
+
 func recursionGuard() error {
-	depth, err := strconv.Atoi(os.Getenv("ANTAKARSA_DEPTH"))
+	raw := os.Getenv("ANTAKARSA_DEPTH")
+	if raw == "" {
+		return nil
+	}
+	// Fail closed: a non-empty value that is not a strict non-negative
+	// decimal (digits only) is refused rather than treated as depth 0, so a
+	// malformed guard cannot silently allow a nested launch.
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return contract.Wrap(contract.ErrRecursion,
+				"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw)
+		}
+	}
+	depth, err := strconv.Atoi(raw)
 	if err != nil {
-		depth = 0
+		return contract.Wrap(contract.ErrRecursion,
+			"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw)
 	}
 	if depth > 0 {
 		return contract.Wrap(contract.ErrRecursion,

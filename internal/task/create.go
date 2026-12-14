@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -29,6 +30,17 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	if err != nil {
 		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "%v", err)
 	}
+	// Bound the timeout before any worktree exists: an out-of-range value
+	// must be rejected, never overflow into a negative duration. A
+	// non-positive timeout keeps the configured default, as before.
+	timeout := s.config.DefaultTimeout
+	if args.Timeout > 0 || math.IsNaN(args.Timeout) {
+		d, err := secondsToDuration(args.Timeout)
+		if err != nil {
+			return contract.CreateTaskResult{}, err
+		}
+		timeout = d
+	}
 	// A configuration the adapter cannot run is rejected before a worktree or
 	// process exists, so a rejected request leaves nothing behind.
 	a, err := s.agentFor(args.Agent)
@@ -41,9 +53,19 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	if err := recursionGuard(); err != nil {
 		return contract.CreateTaskResult{}, err
 	}
-	if err := s.checkLimits(ctx, mode); err != nil {
+	// Reserve a slot before any worktree or git work. The reservation is held
+	// for the whole create and released if anything below fails, so a slow
+	// worktree add does not hold a database transaction (and its write lock).
+	taskID := store.NewID()
+	if err := s.reserve(ctx, taskID, mode); err != nil {
 		return contract.CreateTaskResult{}, err
 	}
+	finalized := false
+	defer func() {
+		if !finalized {
+			_ = s.store.ReleaseReservation(context.Background(), taskID)
+		}
+	}()
 	base, err := s.baseBranch(ctx)
 	if err != nil {
 		return contract.CreateTaskResult{}, err
@@ -71,13 +93,8 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		return contract.CreateTaskResult{}, fmt.Errorf("create worktree %s: %w", path, err)
 	}
 
-	timeout := s.config.DefaultTimeout
-	if args.Timeout > 0 {
-		timeout = time.Duration(args.Timeout * float64(time.Second))
-	}
-
 	t := store.Task{
-		ID:           store.NewID(),
+		ID:           taskID,
 		Name:         prepared.Slug,
 		Title:        args.Name,
 		Prompt:       args.Prompt,
@@ -102,11 +119,12 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		t.TimeoutSeconds = &seconds
 	}
 
-	if err := s.store.Create(ctx, t); err != nil {
+	if err := s.store.FinalizeReservation(ctx, t); err != nil {
 		_ = s.git.WorktreeRemove(ctx, path, true)
 		_ = s.git.DeleteBranch(ctx, branch, true)
 		return contract.CreateTaskResult{}, fmt.Errorf("record task: %w", err)
 	}
+	finalized = true
 	_ = s.store.AppendEvent(ctx, t.ID, "lifecycle", "task created")
 
 	if mode == contract.ModeLaunch {
