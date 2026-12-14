@@ -118,7 +118,8 @@ func (c *client) read(t *testing.T) map[string]any {
 			t.Fatalf("unexpected jsonrpc field: %v", msg["jsonrpc"])
 		}
 		return msg
-	case <-time.After(10 * time.Second):
+	// 30s (not 10s) guards against full-suite parallel-load scheduling; the lifecycle test is ~10s isolated.
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for JSON-RPC response")
 		return nil
 	}
