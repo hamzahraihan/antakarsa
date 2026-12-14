@@ -3,7 +3,7 @@
 package runner
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,11 +24,10 @@ const (
 	StreamStderr Stream = "stderr"
 )
 
-// waitDelay bounds two waits: how long os/exec waits for its output
-// copying after the context is done, and how long Run drains the output
-// pipes after the process exits. The drain bound is what settles a task
-// whose child exited but left a grandchild holding the pipes: the exit
-// code is already known, so pipe EOF is best-effort, never mandatory.
+// waitDelay bounds how long os/exec waits for its output copying after the
+// process exits or the context is done. It is what settles a task whose child
+// exited but left a grandchild holding the pipes: the exit code is already
+// known, so pipe EOF is best-effort, never mandatory.
 const waitDelay = 5 * time.Second
 
 // Hooks receive lifecycle callbacks while the process runs. Both are optional.
@@ -112,14 +111,11 @@ func (Direct) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Result, 
 	group := newProcessGroup()
 	group.beforeStart(c)
 
-	stdout, err := c.StdoutPipe()
-	if err != nil {
-		return Result{}, fmt.Errorf("runner: stdout pipe: %w", err)
-	}
-	stderr, err := c.StderrPipe()
-	if err != nil {
-		return Result{}, fmt.Errorf("runner: stderr pipe: %w", err)
-	}
+	// Hand os/exec writers rather than pipes: Wait then waits for its copy
+	// goroutines (bounded by WaitDelay) instead of closing the pipes the line
+	// readers are still draining, so a slow consumer cannot lose the tail.
+	c.Stdout = &lineWriter{stream: StreamStdout, onLine: hooks.OnLine}
+	c.Stderr = &lineWriter{stream: StreamStderr, onLine: hooks.OnLine}
 
 	start := time.Now()
 	// Install cancellation before Start: os/exec starts its watchCtx goroutine
@@ -143,35 +139,14 @@ func (Direct) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Result, 
 		hooks.OnStart(pid)
 	}
 
-	done := make(chan struct{}, 2)
-	go func() {
-		streamLines(stdout, StreamStdout, hooks.OnLine)
-		done <- struct{}{}
-	}()
-	go func() {
-		streamLines(stderr, StreamStderr, hooks.OnLine)
-		done <- struct{}{}
-	}()
-
 	waitErr := c.Wait()
-	// The exit outcome is known now. Pipe EOF is best-effort from here: a
-	// grandchild that inherited the pipes (for example a backgrounded
-	// shell moved out of the process group) can hold them open forever,
-	// and the task must still settle. Drain for up to waitDelay, then
-	// kill the group on a best-effort basis and close our read ends so
-	// the line readers unblock and exit instead of leaking.
-	timer := time.NewTimer(waitDelay)
-	defer timer.Stop()
-	for remaining := 2; remaining > 0; {
-		select {
-		case <-done:
-			remaining--
-		case <-timer.C:
-			_ = group.kill()
-			_ = stdout.Close()
-			_ = stderr.Close()
-			remaining = 0
-		}
+	// If the child exited but something else held its pipes open (a
+	// grandchild), Wait reports ErrWaitDelay after closing them. The exit
+	// status is still known, and the held pipe is not a task failure: kill
+	// the leftover group and keep the real outcome.
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		_ = group.kill()
+		waitErr = nil
 	}
 
 	res := Result{
@@ -179,13 +154,10 @@ func (Direct) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Result, 
 		Duration: time.Since(start),
 		WaitErr:  waitErr,
 	}
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			res.ExitCode = exitErr.ExitCode()
-		} else {
-			res.ExitCode = -1
-		}
+	if c.ProcessState != nil {
+		res.ExitCode = c.ProcessState.ExitCode()
+	} else if waitErr != nil {
+		res.ExitCode = -1
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -196,24 +168,80 @@ func (Direct) Run(ctx context.Context, cmd agent.Command, hooks Hooks) (Result, 
 	return res, nil
 }
 
-// streamLines reads complete lines from r and passes them to onLine. The final
-// partial line, if any, is delivered when the pipe closes.
-func streamLines(r io.Reader, stream Stream, onLine func(Stream, []byte)) {
-	if onLine == nil {
-		_, _ = io.Copy(io.Discard, r)
+// maxLineBytes bounds one output line held in memory. A longer line is
+// delivered truncated, with a marker, and the rest of it is discarded, so a
+// child that never emits a newline cannot grow the reader without bound.
+const maxLineBytes = 256 << 10
+
+// lineTruncatedMarker ends a line that was cut at maxLineBytes.
+const lineTruncatedMarker = " ...[line truncated]"
+
+// lineWriter splits a child's output into lines for onLine. It holds at most
+// maxLineBytes of one line: a longer line is delivered truncated, with a
+// marker, and the rest of it is discarded, so a child that never emits a
+// newline cannot grow memory without bound. The slice passed to onLine is only
+// valid during the call; onLine must copy it to keep it.
+type lineWriter struct {
+	stream    Stream
+	onLine    func(Stream, []byte)
+	line      []byte
+	truncated bool
+}
+
+// Write implements io.Writer for os/exec's output copying.
+func (w *lineWriter) Write(p []byte) (int, error) {
+	total := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			w.append(p)
+			break
+		}
+		w.append(p[:i])
+		w.deliver()
+		p = p[i+1:]
+	}
+	return total, nil
+}
+
+func (w *lineWriter) append(chunk []byte) {
+	if w.truncated {
 		return
 	}
-	br := bufio.NewReaderSize(r, 64*1024)
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			line = trimLineEnding(line)
-			onLine(stream, line)
-		}
-		if err != nil {
-			return
-		}
+	remaining := maxLineBytes - len(w.line)
+	if len(chunk) > remaining {
+		w.line = append(w.line, chunk[:remaining]...)
+		w.truncated = true
+		return
 	}
+	w.line = append(w.line, chunk...)
+}
+
+func (w *lineWriter) deliver() {
+	out := trimLineEnding(w.line)
+	if w.truncated {
+		out = append(out, lineTruncatedMarker...)
+	}
+	if w.onLine != nil {
+		w.onLine(w.stream, out)
+	}
+	w.line = w.line[:0]
+	w.truncated = false
+}
+
+// flush delivers a final line that had no terminator, if there is one.
+func (w *lineWriter) flush() {
+	if len(w.line) > 0 || w.truncated {
+		w.deliver()
+	}
+}
+
+// streamLines reads lines from r and passes them to onLine. The final partial
+// line, if any, is delivered at EOF.
+func streamLines(r io.Reader, stream Stream, onLine func(Stream, []byte)) {
+	w := &lineWriter{stream: stream, onLine: onLine}
+	_, _ = io.Copy(w, r)
+	w.flush()
 }
 
 func trimLineEnding(line []byte) []byte {
