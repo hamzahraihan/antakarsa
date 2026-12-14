@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import {
   archiveName,
   binaryName,
   buildLdflags,
+  collectSumsEntries,
   formatSums,
   mcpBinaryName,
   parseSums,
@@ -24,7 +25,9 @@ function tempDir(t) {
 }
 
 function writeFile(dir, name, content) {
-  writeFileSync(join(dir, name), content);
+  const path = join(dir, name);
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, content);
 }
 
 function hash(content) {
@@ -94,4 +97,50 @@ test('verifyDir rejects an unlisted archive and another release', (t) => {
   assert.equal(result.ok, false);
   assert.ok(result.problems.includes('unlisted artifact: antakarsa-1.3.0-linux-amd64.tar.gz'));
   assert.ok(result.problems.includes('artifact from another release: antakarsa-1.3.0-linux-amd64.tar.gz'));
+});
+
+test('collectSumsEntries covers top-level archives and loose bin/ binaries', (t) => {
+  const dir = tempDir(t);
+  writeFile(dir, 'antakarsa-1.4.0-linux-amd64.tar.gz', 'archive');
+  writeFile(dir, 'bin/linux-amd64/antakarsa', 'linux-binary');
+  writeFile(dir, 'bin/linux-amd64/antakarsa-mcp', 'linux-mcp');
+  writeFile(dir, 'bin/windows-amd64/antakarsa.exe', 'windows-binary');
+  writeFile(dir, 'bin/windows-amd64/antakarsa-mcp.exe', 'windows-mcp');
+
+  const entries = collectSumsEntries(dir);
+
+  assert.deepEqual(entries.map((entry) => entry.name), [
+    'antakarsa-1.4.0-linux-amd64.tar.gz',
+    'bin/linux-amd64/antakarsa',
+    'bin/linux-amd64/antakarsa-mcp',
+    'bin/windows-amd64/antakarsa-mcp.exe',
+    'bin/windows-amd64/antakarsa.exe',
+  ]);
+  writeFile(dir, 'SHA256SUMS', formatSums(entries));
+  assert.deepEqual(verifyDir(dir, '1.4.0'), { ok: true, problems: [] });
+  // Regenerating over an existing SHA256SUMS does not list the sums file.
+  assert.ok(!collectSumsEntries(dir).some((entry) => entry.name === 'SHA256SUMS'));
+});
+
+test('verifyDir re-hashes listed entries under subdirectories', (t) => {
+  const dir = tempDir(t);
+  writeFile(dir, 'bin/linux-amd64/antakarsa', 'linux-binary');
+  writeFile(dir, 'SHA256SUMS', formatSums([
+    { hash: hash('tampered'), name: 'bin/linux-amd64/antakarsa' },
+  ]));
+  const result = verifyDir(dir);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.problems, ['checksum mismatch: bin/linux-amd64/antakarsa']);
+});
+
+test('verifyDir refuses an unlisted file under bin/ even without a version', (t) => {
+  const dir = tempDir(t);
+  writeFile(dir, 'bin/linux-amd64/antakarsa', 'linux-binary');
+  writeFile(dir, 'bin/linux-amd64/antakarsa-mcp', 'linux-mcp');
+  writeFile(dir, 'SHA256SUMS', formatSums([
+    { hash: sha256File(join(dir, 'bin/linux-amd64/antakarsa')), name: 'bin/linux-amd64/antakarsa' },
+  ]));
+  const result = verifyDir(dir);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.problems, ['unlisted artifact: bin/linux-amd64/antakarsa-mcp']);
 });

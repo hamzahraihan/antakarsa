@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -64,6 +64,69 @@ export function parseSums(text) {
   return entries;
 }
 
+// SHA256SUMS names are platform-relative paths with forward slashes, so a
+// sums file verifies the same release tree on every host. Listed names read
+// back may use either separator; normalize before comparing.
+export function toPosixPath(path) {
+  return path.split(/[\\/]+/).join('/');
+}
+
+function walkFiles(root) {
+  const files = [];
+  const walk = (current) => {
+    const entries = readdirSync(current, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(path);
+      } else if (entry.isFile()) {
+        files.push(path);
+      } else {
+        // Symlinks and friends: follow once, so a linked file under bin/
+        // cannot hide from the unlisted-file check.
+        try {
+          if (statSync(path).isDirectory()) {
+            walk(path);
+          } else if (statSync(path).isFile()) {
+            files.push(path);
+          }
+        } catch {
+          // Broken link: nothing to hash or list.
+        }
+      }
+    }
+  };
+  walk(root);
+  return files;
+}
+
+// collectSumsEntries hashes every top-level file in dir plus, recursively,
+// every file under bin/ (bin/<goos>-<goarch>/antakarsa[.exe] and its
+// antakarsa-mcp[.exe] sibling), so the loose binaries install.mjs copies
+// are covered by SHA256SUMS exactly like the archives. The top-level
+// archive names and line format are unchanged; bin/ names sort in with them.
+export function collectSumsEntries(dir) {
+  const entries = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (name === sumsName) {
+      continue;
+    }
+    const path = join(dir, name);
+    if (statSync(path).isFile()) {
+      entries.push({ name, hash: sha256File(path) });
+    }
+  }
+  const binDir = join(dir, 'bin');
+  if (existsSync(binDir) && statSync(binDir).isDirectory()) {
+    for (const path of walkFiles(binDir)) {
+      entries.push({ name: toPosixPath(relative(dir, path)), hash: sha256File(path) });
+    }
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return entries;
+}
+
 // verifyDir re-hashes every file named in <dir>/SHA256SUMS and reports each
 // missing file or mismatch. With a version, archives from another release are
 // rejected too, so a mixed-version artifact set never installs.
@@ -78,7 +141,7 @@ export function verifyDir(dir, version) {
   const problems = [];
   const listed = new Set();
   for (const entry of entries) {
-    listed.add(entry.name);
+    listed.add(toPosixPath(entry.name));
     const path = join(dir, entry.name);
     let actual;
     try {
@@ -93,6 +156,21 @@ export function verifyDir(dir, version) {
     }
     if (actual !== entry.hash) {
       problems.push(`checksum mismatch: ${entry.name}`);
+    }
+  }
+  // Loose binaries under bin/ are what install.mjs copies and later
+  // executes, so they get the same fail-closed treatment as archives:
+  // every file there must be listed, with or without a version. Listed
+  // entries under subdirectories are already re-hashed by the loop above
+  // via join(dir, entry.name), which accepts the forward-slash names
+  // collectSumsEntries writes.
+  const binDir = join(dir, 'bin');
+  if (existsSync(binDir) && statSync(binDir).isDirectory()) {
+    for (const path of walkFiles(binDir)) {
+      const name = toPosixPath(relative(dir, path));
+      if (!listed.has(name)) {
+        problems.push(`unlisted artifact: ${name}`);
+      }
     }
   }
   if (version !== undefined) {
@@ -253,10 +331,7 @@ function buildAndPackage(version, outDir) {
     rmSync(stage, { recursive: true, force: true });
   }
 
-  const entries = readdirSync(releaseDir)
-    .filter((name) => name !== sumsName && statSync(join(releaseDir, name)).isFile())
-    .sort()
-    .map((name) => ({ name, hash: sha256File(join(releaseDir, name)) }));
+  const entries = collectSumsEntries(releaseDir);
   writeFileSync(join(releaseDir, sumsName), formatSums(entries));
   return releaseDir;
 }

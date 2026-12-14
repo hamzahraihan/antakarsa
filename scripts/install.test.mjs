@@ -102,6 +102,35 @@ test('refuses a missing file and never removes an existing installation', (t) =>
   assert.equal(readFileSync(join(to, 'sentinel'), 'utf8'), 'keep');
 });
 
+test('refuses a tampered antakarsa-mcp sibling and leaves no partial package', (t) => {
+  const from = release(t, { [platform]: 'linux-binary', [platformMcp]: 'linux-mcp-binary' });
+  writeFileSync(join(from, platformMcp), 'tampered');
+  const to = join(tempDir(t), 'install');
+
+  const result = install(from, to, { goos: 'linux', goarch: 'amd64' });
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.problems, [`checksum mismatch: ${platformMcp}`]);
+  assert.equal(existsSync(to), false);
+});
+
+test('refuses a loose binary with no checksum entry', (t) => {
+  // Old-style sums: only the archive is listed; the loose bin/ binary the
+  // install would copy has no entry and must not be trusted on sight.
+  const from = release(
+    t,
+    { 'antakarsa-1.4.0-linux-amd64.tar.gz': 'archive' },
+    [{ name: platform, content: 'linux-binary' }],
+  );
+  const to = join(tempDir(t), 'install');
+
+  const result = install(from, to, { goos: 'linux', goarch: 'amd64' });
+
+  assert.equal(result.ok, false);
+  assert.ok(result.problems.some((problem) => /unlisted artifact: bin\/linux-amd64\/antakarsa$/.test(problem)), result.problems.join('; '));
+  assert.equal(existsSync(to), false);
+});
+
 test('refuses a platform the release does not contain', (t) => {
   const from = release(t, { [platform]: 'linux-binary' });
   const to = join(tempDir(t), 'install');
