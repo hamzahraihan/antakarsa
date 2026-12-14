@@ -25,7 +25,10 @@ import (
 // process identity of the supervisor that owns a launched task, recorded
 // separately from the agent child's PID (see SetSupervisorPID) so reconcile
 // can tell "agent exited, supervisor is finalizing" from "nobody is left".
-const SchemaVersion = "7"
+// Version 8 added tasks.agent_session_id: the session ID the agent adapter
+// reports for its own run, kept separate from tasks.session_id, which is the
+// host session that created the task (see SetSessionID/SetAgentSessionID).
+const SchemaVersion = "8"
 
 // ErrNotFound means the requested task does not exist.
 var ErrNotFound = errors.New("task not found")
@@ -146,7 +149,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			finished_at     TEXT,
 			violations      TEXT NOT NULL DEFAULT '',
 			supervisor_pid  INTEGER,
-			supervisor_identity TEXT NOT NULL DEFAULT ''
+			supervisor_identity TEXT NOT NULL DEFAULT '',
+			agent_session_id TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)`,
@@ -199,6 +203,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	// older binaries have no supervisor PID: reconcile treats them as legacy
 	// rows (see the task package's legacy grace rule).
 	if err := s.ensureSupervisorColumns(ctx); err != nil {
+		return err
+	}
+	// agent_session_id was added in schema v8, separate from the host
+	// session_id written at create time. Older rows migrate with an empty
+	// agent session: no agent-reported session was ever recorded for them.
+	if err := s.ensureAgentSessionIDColumn(ctx); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -284,6 +294,24 @@ func (s *Store) ensureSupervisorColumns(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, col.ddl); err != nil {
 			return fmt.Errorf("add %s column: %w", col.name, err)
 		}
+	}
+	return nil
+}
+
+// ensureAgentSessionIDColumn adds the agent_session_id column to a database
+// created before schema v8. Identifiers are compile-time constants, never input.
+func (s *Store) ensureAgentSessionIDColumn(ctx context.Context) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'agent_session_id'`).Scan(&n); err != nil {
+		return fmt.Errorf("inspect tasks columns: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE tasks ADD COLUMN agent_session_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add agent_session_id column: %w", err)
 	}
 	return nil
 }

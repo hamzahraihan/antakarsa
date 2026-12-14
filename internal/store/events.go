@@ -134,6 +134,33 @@ func (s *Store) EventsAfter(ctx context.Context, afterID int64, taskID string, l
 	return s.queryEvents(ctx, query, args...)
 }
 
+// EventsAfterForSession is EventsAfter restricted to tasks stamped with
+// the given host session (tasks.session_id, in the JOIN). An empty session
+// is the legacy see-all behaviour, exactly like EventsAfter. The limit
+// rules match EventsAfter.
+func (s *Store) EventsAfterForSession(ctx context.Context, afterID int64, taskID, sessionID string, limit int) ([]Event, error) {
+	if sessionID == "" {
+		return s.EventsAfter(ctx, afterID, taskID, limit)
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	query := `SELECT e.id, e.task_id, e.seq, e.at, e.kind, e.message
+		FROM task_events e JOIN tasks t ON t.id = e.task_id
+		WHERE e.id > ? AND COALESCE(t.session_id, '') = ?`
+	args := []any{afterID, sessionID}
+	if taskID != "" {
+		query += ` AND e.task_id = ?`
+		args = append(args, taskID)
+	}
+	query += ` ORDER BY e.id ASC LIMIT ?`
+	args = append(args, limit)
+	return s.queryEvents(ctx, query, args...)
+}
+
 // LastEventID returns the newest event ID, or zero when none exists. A live
 // stream starts after it so a fresh reader does not replay history.
 func (s *Store) LastEventID(ctx context.Context) (int64, error) {

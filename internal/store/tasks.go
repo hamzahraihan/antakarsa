@@ -57,6 +57,14 @@ type Task struct {
 	// captured the same way as PIDIdentity. Empty with a non-nil
 	// SupervisorPID means no identity could be read: liveness-only checks.
 	SupervisorIdentity string
+	// AgentSessionID is the session ID the agent adapter reports for its
+	// own run, recorded by SetAgentSessionID when the supervisor observes
+	// it on an agent event. It is deliberately separate from SessionID,
+	// which is the host session that created the task: overwriting the
+	// host stamp with the agent's session made a session-scoped service
+	// blind to its own launched tasks. Empty until an agent reports one
+	// (or forever, for legacy rows from before schema v8).
+	AgentSessionID string
 }
 
 // NewID returns a random task identifier with a stable prefix.
@@ -73,13 +81,13 @@ func NewID() string {
 const taskColumns = `id, name, title, prompt, mode, status, outcome, agent, agent_plugins,
 	repo_root, worktree_path, branch, base_branch, pid, pid_identity, session_id,
 	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at,
-	violations, supervisor_pid, supervisor_identity`
+	violations, supervisor_pid, supervisor_identity, agent_session_id`
 
 // taskSummaryColumns is the projection the listing consumers need. It leaves
 // out the large payload columns (prompt, violations, error) so a listing does
 // not read them for every task ever stored. Get keeps the full-row path for
 // status and diff.
-const taskSummaryColumns = `id, name, mode, status, branch, worktree_path, base_branch, created_at`
+const taskSummaryColumns = `id, name, mode, status, branch, worktree_path, base_branch, created_at, session_id`
 
 // TaskState is the minimal projection of a task that a wait poll needs.
 type TaskState struct {
@@ -116,14 +124,14 @@ func insertTask(ctx context.Context, ex execer, t Task) error {
 	}
 	_, err := ex.ExecContext(ctx, `
 		INSERT INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent, t.AgentPlugins,
 		t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), t.PIDIdentity, nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.CreatedAt), formatTime(t.UpdatedAt),
 		nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
-		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity,
+		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity, t.AgentSessionID,
 	)
 	if err != nil {
 		if isConstraintError(err) {
@@ -370,14 +378,14 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 			agent = ?, agent_plugins = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
 			pid = ?, pid_identity = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
 			updated_at = ?, started_at = ?, finished_at = ?, violations = ?,
-			supervisor_pid = ?, supervisor_identity = ?
+			supervisor_pid = ?, supervisor_identity = ?, agent_session_id = ?
 		WHERE id = ?`,
 		t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome,
 		t.Agent, t.AgentPlugins, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), t.PIDIdentity, nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.UpdatedAt), nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
-		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity,
+		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity, t.AgentSessionID,
 		t.ID,
 	)
 	if err != nil {
@@ -483,13 +491,28 @@ func (s *Store) MarkStatus(ctx context.Context, id, status string) error {
 	return nil
 }
 
-// SetSessionID records the agent session ID reported by the adapter.
+// SetSessionID records the host session ID that created the task. It is
+// stamped at create time and is the identity session scoping matches on;
+// the agent's own reported session goes in SetAgentSessionID instead, so a
+// scoped service never loses sight of its own launched tasks.
 func (s *Store) SetSessionID(ctx context.Context, id, sessionID string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
 		sessionID, formatTime(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("set session id of %s: %w", id, err)
+	}
+	return nil
+}
+
+// SetAgentSessionID records the agent session ID reported by the adapter,
+// leaving the host session_id untouched.
+func (s *Store) SetAgentSessionID(ctx context.Context, id, sessionID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE tasks SET agent_session_id = ?, updated_at = ? WHERE id = ?`,
+		sessionID, formatTime(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("set agent session id of %s: %w", id, err)
 	}
 	return nil
 }
@@ -753,7 +776,7 @@ func scanTask(sc rowScanner) (Task, error) {
 		&t.RepoRoot, &t.WorktreePath, &t.Branch, &t.BaseBranch,
 		&pid, &t.PIDIdentity, &session, &timeout, &exitCode, &errMsg,
 		&created, &updated, &started, &finished, &t.Violations,
-		&supPID, &t.SupervisorIdentity,
+		&supPID, &t.SupervisorIdentity, &t.AgentSessionID,
 	)
 	if err != nil {
 		return Task{}, err
@@ -779,17 +802,22 @@ func scanTask(sc rowScanner) (Task, error) {
 	return t, nil
 }
 
-// scanTaskSummary reads one task row in taskSummaryColumns order.
+// scanTaskSummary reads one task row in taskSummaryColumns order. The
+// trailing session_id is the host session, carried so a listing can be
+// session-filtered on the projection itself; it is not part of the
+// serialized summary output (contract.TaskSummary has no such field).
 func scanTaskSummary(sc rowScanner) (Task, error) {
 	var (
 		t       Task
 		created string
+		session sql.NullString
 	)
 	if err := sc.Scan(
-		&t.ID, &t.Name, &t.Mode, &t.Status, &t.Branch, &t.WorktreePath, &t.BaseBranch, &created,
+		&t.ID, &t.Name, &t.Mode, &t.Status, &t.Branch, &t.WorktreePath, &t.BaseBranch, &created, &session,
 	); err != nil {
 		return Task{}, err
 	}
+	t.SessionID = stringPtr(session)
 	var err error
 	if t.CreatedAt, err = parseTime(created); err != nil {
 		return Task{}, fmt.Errorf("parse created_at: %w", err)
