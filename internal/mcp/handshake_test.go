@@ -61,6 +61,19 @@ func errorCode(resp Response) int {
 	return resp.Error.Code
 }
 
+// responseByID finds a response by its JSON-RPC id. Requests run
+// concurrently, so responses may legitimately arrive out of request order.
+func responseByID(t *testing.T, resps []Response, id string) Response {
+	t.Helper()
+	for _, resp := range resps {
+		if string(resp.ID) == id {
+			return resp
+		}
+	}
+	t.Fatalf("no response with id %s in %+v", id, resps)
+	return Response{}
+}
+
 func resultMap(t *testing.T, resp Response) map[string]any {
 	t.Helper()
 	m, ok := resp.Result.(map[string]any)
@@ -243,11 +256,11 @@ func TestServerRequests(t *testing.T) {
 			}},
 			check: func(t *testing.T, resps []Response, errOut string) {
 				requireResponses(t, resps, 3)
-				if got := errorCode(resps[1]); got != CodeInternalError {
+				if got := errorCode(responseByID(t, resps, "4")); got != CodeInternalError {
 					t.Errorf("error code = %d, want %d", got, CodeInternalError)
 				}
-				if resps[2].Error != nil {
-					t.Errorf("ping after panic failed: %+v", resps[2].Error)
+				if resp := responseByID(t, resps, "2"); resp.Error != nil {
+					t.Errorf("ping after panic failed: %+v", resp.Error)
 				}
 				if !strings.Contains(errOut, "panic") {
 					t.Errorf("panic was not logged to errOut: %q", errOut)
