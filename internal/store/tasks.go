@@ -65,6 +65,14 @@ type Task struct {
 	// blind to its own launched tasks. Empty until an agent reports one
 	// (or forever, for legacy rows from before schema v8).
 	AgentSessionID string
+	// TokensIn, TokensOut and CostUSD are the lifetime usage totals the
+	// agent adapter reported for this task (see AddUsage). Nil means the
+	// adapter never reported usage (NULL in the database); a non-nil zero
+	// means it reported zero. Appended at the end, like the fields above,
+	// so existing unkeyed literals elsewhere keep compiling.
+	TokensIn  *int64   `json:"tokens_in"`
+	TokensOut *int64   `json:"tokens_out"`
+	CostUSD   *float64 `json:"cost_usd"`
 }
 
 // NewID returns a random task identifier with a stable prefix.
@@ -81,7 +89,8 @@ func NewID() string {
 const taskColumns = `id, name, title, prompt, mode, status, outcome, agent, agent_plugins,
 	repo_root, worktree_path, branch, base_branch, pid, pid_identity, session_id,
 	timeout_seconds, exit_code, error, created_at, updated_at, started_at, finished_at,
-	violations, supervisor_pid, supervisor_identity, agent_session_id`
+	violations, supervisor_pid, supervisor_identity, agent_session_id,
+	tokens_in, tokens_out, cost_usd`
 
 // taskSummaryColumns is the projection the listing consumers need. It leaves
 // out the large payload columns (prompt, violations, error) so a listing does
@@ -124,7 +133,7 @@ func insertTask(ctx context.Context, ex execer, t Task) error {
 	}
 	_, err := ex.ExecContext(ctx, `
 		INSERT INTO tasks (`+taskColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome, t.Agent, t.AgentPlugins,
 		t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
 		nullableInt(t.PID), t.PIDIdentity, nullableString(t.SessionID), nullableInt(t.TimeoutSeconds),
@@ -132,6 +141,7 @@ func insertTask(ctx context.Context, ex execer, t Task) error {
 		formatTime(t.CreatedAt), formatTime(t.UpdatedAt),
 		nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
 		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity, t.AgentSessionID,
+		nullableInt64(t.TokensIn), nullableInt64(t.TokensOut), nullableFloat64(t.CostUSD),
 	)
 	if err != nil {
 		if isConstraintError(err) {
@@ -475,7 +485,8 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 			agent = ?, agent_plugins = ?, repo_root = ?, worktree_path = ?, branch = ?, base_branch = ?,
 			pid = ?, pid_identity = ?, session_id = ?, timeout_seconds = ?, exit_code = ?, error = ?,
 			updated_at = ?, started_at = ?, finished_at = ?, violations = ?,
-			supervisor_pid = ?, supervisor_identity = ?, agent_session_id = ?
+			supervisor_pid = ?, supervisor_identity = ?, agent_session_id = ?,
+			tokens_in = ?, tokens_out = ?, cost_usd = ?
 		WHERE id = ?`,
 		t.Name, t.Title, t.Prompt, t.Mode, t.Status, t.Outcome,
 		t.Agent, t.AgentPlugins, t.RepoRoot, t.WorktreePath, t.Branch, t.BaseBranch,
@@ -483,6 +494,7 @@ func (s *Store) Update(ctx context.Context, t Task) error {
 		nullableInt(t.ExitCode), nullableString(t.Error),
 		formatTime(t.UpdatedAt), nullableTime(t.StartedAt), nullableTime(t.FinishedAt),
 		t.Violations, nullableInt(t.SupervisorPID), t.SupervisorIdentity, t.AgentSessionID,
+		nullableInt64(t.TokensIn), nullableInt64(t.TokensOut), nullableFloat64(t.CostUSD),
 		t.ID,
 	)
 	if err != nil {
@@ -610,6 +622,27 @@ func (s *Store) SetAgentSessionID(ctx context.Context, id, sessionID string) err
 		sessionID, formatTime(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("set agent session id of %s: %w", id, err)
+	}
+	return nil
+}
+
+// AddUsage adds one run's reported usage snapshot to the task's lifetime
+// totals. Each column accumulates independently from COALESCE(col, 0), so a
+// NULL (never reported) becomes the reported value on first use and later
+// runs (including resumed runs) add to it. The caller passes the latest
+// snapshot for the run, not per-line increments: adapters such as claude
+// report whole-invocation cumulative usage on their result event.
+func (s *Store) AddUsage(ctx context.Context, id string, in, out int64, cost float64) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET
+			tokens_in = COALESCE(tokens_in, 0) + ?,
+			tokens_out = COALESCE(tokens_out, 0) + ?,
+			cost_usd = COALESCE(cost_usd, 0) + ?,
+			updated_at = ?
+		WHERE id = ?`,
+		in, out, cost, formatTime(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("add usage to %s: %w", id, err)
 	}
 	return nil
 }
@@ -867,6 +900,9 @@ func scanTask(sc rowScanner) (Task, error) {
 		started  sql.NullString
 		finished sql.NullString
 		supPID   sql.NullInt64
+		tokIn    sql.NullInt64
+		tokOut   sql.NullInt64
+		cost     sql.NullFloat64
 	)
 	err := sc.Scan(
 		&t.ID, &t.Name, &t.Title, &t.Prompt, &t.Mode, &t.Status, &t.Outcome, &t.Agent, &t.AgentPlugins,
@@ -874,10 +910,14 @@ func scanTask(sc rowScanner) (Task, error) {
 		&pid, &t.PIDIdentity, &session, &timeout, &exitCode, &errMsg,
 		&created, &updated, &started, &finished, &t.Violations,
 		&supPID, &t.SupervisorIdentity, &t.AgentSessionID,
+		&tokIn, &tokOut, &cost,
 	)
 	if err != nil {
 		return Task{}, err
 	}
+	t.TokensIn = int64Ptr(tokIn)
+	t.TokensOut = int64Ptr(tokOut)
+	t.CostUSD = float64Ptr(cost)
 	t.SupervisorPID = intPtr(supPID)
 	t.PID = intPtr(pid)
 	t.SessionID = stringPtr(session)

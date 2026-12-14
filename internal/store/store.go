@@ -28,7 +28,11 @@ import (
 // Version 8 added tasks.agent_session_id: the session ID the agent adapter
 // reports for its own run, kept separate from tasks.session_id, which is the
 // host session that created the task (see SetSessionID/SetAgentSessionID).
-const SchemaVersion = "8"
+// Version 9 added tasks.tokens_in, tasks.tokens_out and tasks.cost_usd:
+// nullable usage totals reported by the agent adapter (see AddUsage). NULL
+// means the adapter never reported usage; a zero value means it reported
+// zero.
+const SchemaVersion = "9"
 
 // ErrNotFound means the requested task does not exist.
 var ErrNotFound = errors.New("task not found")
@@ -150,7 +154,10 @@ func (s *Store) migrate(ctx context.Context) error {
 			violations      TEXT NOT NULL DEFAULT '',
 			supervisor_pid  INTEGER,
 			supervisor_identity TEXT NOT NULL DEFAULT '',
-			agent_session_id TEXT NOT NULL DEFAULT ''
+			agent_session_id TEXT NOT NULL DEFAULT '',
+			tokens_in       INTEGER,
+			tokens_out      INTEGER,
+			cost_usd        REAL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)`,
@@ -209,6 +216,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	// session_id written at create time. Older rows migrate with an empty
 	// agent session: no agent-reported session was ever recorded for them.
 	if err := s.ensureAgentSessionIDColumn(ctx); err != nil {
+		return err
+	}
+	// tokens_in/tokens_out/cost_usd were added in schema v9. Older rows
+	// migrate with NULL usage: their adapters never reported usage to the
+	// store, so "never reported" stays distinguishable from reported zero.
+	if err := s.ensureUsageColumns(ctx); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -316,6 +329,30 @@ func (s *Store) ensureAgentSessionIDColumn(ctx context.Context) error {
 	return nil
 }
 
+// ensureUsageColumns adds the tokens_in, tokens_out and cost_usd columns to
+// a database created before schema v9. Identifiers are compile-time
+// constants, never input.
+func (s *Store) ensureUsageColumns(ctx context.Context) error {
+	for _, col := range []struct{ name, ddl string }{
+		{"tokens_in", `ALTER TABLE tasks ADD COLUMN tokens_in INTEGER`},
+		{"tokens_out", `ALTER TABLE tasks ADD COLUMN tokens_out INTEGER`},
+		{"cost_usd", `ALTER TABLE tasks ADD COLUMN cost_usd REAL`},
+	} {
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = ?`, col.name).Scan(&n); err != nil {
+			return fmt.Errorf("inspect tasks columns: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, col.ddl); err != nil {
+			return fmt.Errorf("add %s column: %w", col.name, err)
+		}
+	}
+	return nil
+}
+
 // withImmediate runs fn inside a BEGIN IMMEDIATE transaction on the store's
 // connection. IMMEDIATE takes the write lock up front, so a count followed by an
 // insert cannot interleave with another process's reservation (a deferred
@@ -392,6 +429,38 @@ func nullableTime(t *time.Time) any {
 		return nil
 	}
 	return formatTime(*t)
+}
+
+// int64Ptr converts a nullable integer column to an optional int64.
+func int64Ptr(ni sql.NullInt64) *int64 {
+	if !ni.Valid {
+		return nil
+	}
+	v := ni.Int64
+	return &v
+}
+
+// float64Ptr converts a nullable real column to an optional float64.
+func float64Ptr(nf sql.NullFloat64) *float64 {
+	if !nf.Valid {
+		return nil
+	}
+	v := nf.Float64
+	return &v
+}
+
+func nullableInt64(i *int64) any {
+	if i == nil {
+		return nil
+	}
+	return *i
+}
+
+func nullableFloat64(f *float64) any {
+	if f == nil {
+		return nil
+	}
+	return *f
 }
 
 func nullableInt(i *int) any {

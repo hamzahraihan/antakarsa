@@ -70,8 +70,8 @@ func TestMigrateV7ToV8PreservesRows(t *testing.T) {
 	if err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != SchemaVersion || SchemaVersion != "8" {
-		t.Fatalf("schema version = %q, want %q (8)", version, SchemaVersion)
+	if version != SchemaVersion || SchemaVersion != "9" {
+		t.Fatalf("schema version = %q, want %q (9)", version, SchemaVersion)
 	}
 }
 
