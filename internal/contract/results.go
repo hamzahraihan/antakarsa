@@ -191,6 +191,29 @@ type KillTaskArgs struct {
 	Force   bool   `json:"force,omitempty"`
 }
 
+// ResumeTaskArgs are the arguments accepted by resume_task. Prompt overwrites
+// the stored prompt verbatim. Timeout is optional: omitted or zero reuses the
+// task's stored timeout.
+type ResumeTaskArgs struct {
+	TaskID  string  `json:"task_id"`
+	Prompt  string  `json:"prompt"`
+	Timeout float64 `json:"timeout,omitempty"`
+}
+
+// ResumeTaskResult is the immediate result of resume_task, mirroring
+// CreateTaskResult for the resumed launch run.
+type ResumeTaskResult struct {
+	TaskID           string     `json:"task_id"`
+	WorktreePath     string     `json:"worktree_path"`
+	Branch           string     `json:"branch"`
+	RepoRoot         string     `json:"repo_root"`
+	Mode             Mode       `json:"mode"`
+	Status           TaskStatus `json:"status"`
+	PID              *int       `json:"pid"`
+	Timeout          *float64   `json:"timeout"`
+	GitignoreWarning *string    `json:"gitignore_warning"`
+}
+
 // KillTaskResult is the payload of kill_task.
 type KillTaskResult struct {
 	TaskID       string     `json:"task_id"`

@@ -19,6 +19,7 @@ var ToolNames = []string{
 	"check_conflicts",
 	"merge_task",
 	"kill_task",
+	"resume_task",
 }
 
 // Handler adapts JSON-RPC tool and resource methods to task.Service. It holds
@@ -33,7 +34,7 @@ func NewHandler(svc *task.Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-// Handle implements MethodHandler for the eight tools and task-log resources.
+// Handle implements MethodHandler for the nine tools and task-log resources.
 func (h *Handler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
 	switch method {
 	case "tools/list":
@@ -172,6 +173,13 @@ func (h *Handler) callTool(ctx context.Context, params json.RawMessage) (any, *E
 			return ToolError(err), nil
 		}
 		result, err := h.svc.Kill(ctx, args)
+		return toolResult(result, err)
+	case "resume_task":
+		var args contract.ResumeTaskArgs
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
+		result, err := h.svc.ResumeTask(ctx, args)
 		return toolResult(result, err)
 	}
 	return nil, &Error{Code: CodeInternalError, Message: "tool not implemented: " + request.Name}

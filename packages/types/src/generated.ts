@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.11.0" as const;
+export const CONTRACT_VERSION = "1.12.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -10,6 +10,7 @@ export const TOOL_NAMES = [
   "kill_task",
   "list_tasks",
   "merge_task",
+  "resume_task",
   "wait",
 ] as const;
 export type ToolName = typeof TOOL_NAMES[number];
@@ -123,6 +124,24 @@ export interface MergeTaskResult {
   status: "merged" | "failed";
   task_id: string;
   warning?: string | null;
+}
+
+export interface ResumeTaskArgs {
+  prompt: string;
+  task_id: string;
+  timeout?: number;
+}
+
+export interface ResumeTaskResult {
+  branch: string;
+  gitignore_warning?: string | null;
+  mode: "launch" | "attach";
+  pid?: number | null;
+  repo_root: string;
+  status: "running";
+  task_id: string;
+  timeout?: number | null;
+  worktree_path: string;
 }
 
 export interface WaitArgs {

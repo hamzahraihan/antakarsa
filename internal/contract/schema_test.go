@@ -241,6 +241,38 @@ func TestValidateArgsAcceptsPositiveFractionalTimeout(t *testing.T) {
 	}
 }
 
+func TestValidateArgsTimeoutMaximumBoundary(t *testing.T) {
+	// Timeout arguments carry maximum 9223372036: the boundary itself is
+	// valid, anything above it is invalid input, for every tool whose
+	// timeout arg declares the bound.
+	valid := []struct{ tool, args string }{
+		{"create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":9223372036}`},
+		{"wait", `{"task_ids":["t_1"],"timeout":9223372036}`},
+		{"resume_task", `{"task_id":"t_1","prompt":"again","timeout":9223372036}`},
+	}
+	for _, tc := range valid {
+		if err := ValidateArgs(tc.tool, []byte(tc.args)); err != nil {
+			t.Errorf("ValidateArgs(%s, at-maximum) = %v, want valid", tc.tool, err)
+		}
+	}
+	invalid := []struct{ tool, args string }{
+		{"create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":9223372037}`},
+		{"wait", `{"task_ids":["t_1"],"timeout":9223372037}`},
+		{"resume_task", `{"task_id":"t_1","prompt":"again","timeout":9223372037}`},
+		{"create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":9223372036.5}`},
+	}
+	for _, tc := range invalid {
+		err := ValidateArgs(tc.tool, []byte(tc.args))
+		if err == nil {
+			t.Errorf("ValidateArgs(%s, above-maximum) succeeded, want error", tc.tool)
+			continue
+		}
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("ValidateArgs(%s, above-maximum) error = %v, want ErrInvalidInput", tc.tool, err)
+		}
+	}
+}
+
 func TestInvalidArgs(t *testing.T) {
 	cases := []struct {
 		name string

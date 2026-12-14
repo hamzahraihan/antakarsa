@@ -34,7 +34,8 @@
     "timeout": {
       "type": "number",
       "description": "Optional wall-clock timeout in seconds for the launched agent. launch mode only; ignored for attach.",
-      "exclusiveMinimum": 0
+      "exclusiveMinimum": 0,
+      "maximum": 9223372036
     },
     "agent_plugins": {
       "type": "string",

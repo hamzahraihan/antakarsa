@@ -1,6 +1,20 @@
 package mcp
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/runner"
+	"github.com/hamzahraihan/antakarsa/internal/store"
+	"github.com/hamzahraihan/antakarsa/internal/task"
+)
 
 // ListTools answers tools/list without a task service, so a host can
 // discover the tools before the core is wired. It must still carry every
@@ -40,6 +54,83 @@ func TestListToolsNeedsNoService(t *testing.T) {
 
 // The handler's tools/list is the same static result, so serving it before or
 // after wiring cannot change what a host sees.
+// TestResumeTaskRoundTrip drives resume_task through the handler over a real
+// repo: a completed launch task with a recorded agent session resumes and
+// returns the create-shaped result, running.
+func TestResumeTaskRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.name", "Antakarsa Test")
+	run("config", "user.email", "test@antakarsa.invalid")
+	run("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("initial\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "README.md")
+	run("commit", "-m", "initial")
+
+	st, err := store.Open(ctx, filepath.Join(dir, ".ak", "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	fake := &agent.Fake{ResumeFunc: func(sessionID string) ([]string, bool) {
+		return []string{"--resume", sessionID}, sessionID != ""
+	}}
+	svc := task.New(dir, st, git.New(dir), fake, runner.Direct{}, task.Config{
+		LaunchSupervisor: func(string) error { return nil },
+	})
+	h := NewHandler(svc)
+
+	out, rpcErr := h.Handle(ctx, "tools/call", json.RawMessage(`{"name":"create_task","arguments":{"name":"resume-mcp","prompt":"first","mode":"launch","timeout":30}}`))
+	if rpcErr != nil {
+		t.Fatalf("create_task rpc error: %+v", rpcErr)
+	}
+	created, ok := out.(map[string]any)["structuredContent"].(contract.CreateTaskResult)
+	if !ok {
+		t.Fatalf("create_task result = %T, want CreateTaskResult", out)
+	}
+	if err := st.SetAgentSessionID(ctx, created.TaskID, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkStatus(ctx, created.TaskID, string(contract.StatusCompleted)); err != nil {
+		t.Fatal(err)
+	}
+
+	out, rpcErr = h.Handle(ctx, "tools/call", json.RawMessage(`{"name":"resume_task","arguments":{"task_id":"`+created.TaskID+`","prompt":"second prompt"}}`))
+	if rpcErr != nil {
+		t.Fatalf("resume_task rpc error: %+v", rpcErr)
+	}
+	res, ok := out.(map[string]any)["structuredContent"].(contract.ResumeTaskResult)
+	if !ok {
+		t.Fatalf("resume_task result = %T, want ResumeTaskResult", out)
+	}
+	if res.TaskID != created.TaskID || res.Status != contract.StatusRunning || res.Branch != created.Branch {
+		t.Fatalf("resume result = %+v, want the same task running on %s", res, created.Branch)
+	}
+	if res.Timeout == nil || *res.Timeout != 30 {
+		t.Fatalf("resume timeout = %v, want the stored 30 reused", res.Timeout)
+	}
+	taskRow, err := st.Get(ctx, created.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taskRow.Prompt != "second prompt" || taskRow.Status != string(contract.StatusRunning) {
+		t.Fatalf("stored task = status %s prompt %q, want running with the new prompt", taskRow.Status, taskRow.Prompt)
+	}
+}
+
 func TestHandleToolsListMatchesListTools(t *testing.T) {
 	res, rpcErr := (&Handler{}).Handle(t.Context(), "tools/list", nil)
 	if rpcErr != nil {

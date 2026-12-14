@@ -26,7 +26,7 @@
         "status": { "type": "string", "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"] },
         "outcome": { "type": "string", "enum": ["unknown", "clean_exit", "nonzero_exit", "crashed", "timed_out", "killed"] },
         "pid": { "type": ["integer", "null"], "description": "Process ID while running; null once exited or for attach." },
-        "session_id": { "type": "string", "description": "Agent session ID reported by the adapter, empty when unavailable." },
+        "session_id": { "type": "string", "description": "Host session ID that created the task, empty when unavailable or unscoped." },
         "branch": { "type": "string" },
         "base_branch": { "type": "string" },
         "worktree_path": { "type": "string" },

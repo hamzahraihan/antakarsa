@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/resume_task.json",
+  "title": "resume_task",
+  "description": "Resume a finished launch task in its existing worktree and branch by continuing the agent session recorded on its first run. Only tasks in failed, timed_out, completed or conflicted status with a recorded agent session can be resumed. The given prompt overwrites the stored prompt verbatim. Returns immediately with the resumed task running; it never blocks on agent work.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id", "prompt"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Task to resume.",
+      "minLength": 1
+    },
+    "prompt": {
+      "type": "string",
+      "description": "Prompt passed to the agent verbatim, replacing the stored prompt. Orchestrator keywords such as ulw are never parsed, stripped or rewritten."
+    },
+    "timeout": {
+      "type": "number",
+      "description": "Optional wall-clock timeout in seconds for the resumed run. Omitted or zero reuses the task's stored timeout.",
+      "exclusiveMinimum": 0,
+      "maximum": 9223372036
+    }
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Immediate resume_task result, mirroring create_task.",
+      "additionalProperties": false,
+      "required": ["task_id", "worktree_path", "branch", "repo_root", "mode", "status"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "worktree_path": { "type": "string" },
+        "branch": { "type": "string" },
+        "repo_root": { "type": "string" },
+        "mode": { "type": "string", "enum": ["launch", "attach"] },
+        "status": { "type": "string", "enum": ["running"] },
+        "pid": { "type": ["integer", "null"], "description": "Process ID of the launched agent when already known; null otherwise." },
+        "timeout": { "type": ["number", "null"], "description": "Effective wall-clock timeout in seconds for the resumed run." },
+        "gitignore_warning": { "type": ["string", "null"], "description": "Always null for resume: no worktree is created, so .gitignore is not touched." }
+      }
+    }
+  }
+}

@@ -35,6 +35,7 @@ var supportedSchemaKeywords = map[string]bool{
 	"minItems":             true,
 	"minLength":            true,
 	"exclusiveMinimum":     true,
+	"maximum":              true,
 	"format":               true,
 	"default":              true,
 	"$defs":                true,
@@ -210,7 +211,7 @@ func checkSchemaKeywords(node any, path string) error {
 			if _, ok := val.([]any); !ok {
 				return fmt.Errorf("schema %s.%s must be an array: %w", path, key, ErrInvalidInput)
 			}
-		case "minItems", "minLength", "exclusiveMinimum":
+		case "minItems", "minLength", "exclusiveMinimum", "maximum":
 			if _, ok := asRat(val); !ok {
 				return fmt.Errorf("schema %s.%s must be a number: %w", path, key, ErrInvalidInput)
 			}
@@ -358,22 +359,33 @@ func validateEnumConst(schema map[string]any, value any, path string) error {
 	return nil
 }
 
-// validateNumber checks the exclusiveMinimum keyword.
+// validateNumber checks the exclusiveMinimum and maximum keywords.
 func validateNumber(schema map[string]any, value any, path string) error {
-	raw, present := schema["exclusiveMinimum"]
-	if !present {
-		return nil
+	if raw, present := schema["exclusiveMinimum"]; present {
+		bound, ok := asRat(raw)
+		if !ok {
+			return schemaError(path, "exclusiveMinimum must be a number")
+		}
+		n, ok := asRat(value)
+		if !ok {
+			return schemaError(path, "exclusiveMinimum applies to numbers, got %T", value)
+		}
+		if n.Cmp(bound) <= 0 {
+			return schemaError(path, "value %v must be greater than exclusiveMinimum %v", value, raw)
+		}
 	}
-	bound, ok := asRat(raw)
-	if !ok {
-		return schemaError(path, "exclusiveMinimum must be a number")
-	}
-	n, ok := asRat(value)
-	if !ok {
-		return schemaError(path, "exclusiveMinimum applies to numbers, got %T", value)
-	}
-	if n.Cmp(bound) <= 0 {
-		return schemaError(path, "value %v must be greater than exclusiveMinimum %v", value, raw)
+	if raw, present := schema["maximum"]; present {
+		bound, ok := asRat(raw)
+		if !ok {
+			return schemaError(path, "maximum must be a number")
+		}
+		n, ok := asRat(value)
+		if !ok {
+			return schemaError(path, "maximum applies to numbers, got %T", value)
+		}
+		if n.Cmp(bound) > 0 {
+			return schemaError(path, "value %v must be at most maximum %v", value, raw)
+		}
 	}
 	return nil
 }
