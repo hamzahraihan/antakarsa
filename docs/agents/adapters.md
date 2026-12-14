@@ -44,8 +44,10 @@ claude -p <prompt> --output-format stream-json --verbose
 Antakarsa never passes a permission-bypass flag by default. The prompt is one
 argv element, byte for byte, so `ulw` reaches the child untouched.
 
-- **Completion rule:** process exit. `claude -p` exits after the final
-  `result` event; exit 0 is success and any other exit is a failure.
+- **Completion rule:** process exit, settling early on a `result`
+  event with `subtype` `success` (process-exit fallback otherwise).
+  `claude -p` exits after the final `result` event; exit 0 is success
+  and any other exit is a failure.
 - **Events:** `stream-json` lines (`system`, `assistant`, `result`) map to our
   types; `session_id` is stored, assistant text is joined, and unknown lines are
   kept as `raw` events.
