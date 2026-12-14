@@ -3,6 +3,7 @@ package contract
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -120,6 +121,29 @@ func TestLoadSchemaCommonDefinitions(t *testing.T) {
 	}
 	if err := ValidateResult("common", map[string]any{"ok": true}); err == nil {
 		t.Fatal("ValidateResult(common) should fail: common has no $defs.result")
+	}
+}
+
+func TestLoadSchemaReturnsCachedSchema(t *testing.T) {
+	first, err := LoadSchema("list_tasks")
+	if err != nil {
+		t.Fatalf("LoadSchema(list_tasks): %v", err)
+	}
+	second, err := LoadSchema("list_tasks")
+	if err != nil {
+		t.Fatalf("second LoadSchema(list_tasks): %v", err)
+	}
+	// The embedded schema is immutable, so a repeat load must serve the
+	// same cached map rather than re-reading and re-decoding it.
+	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
+		t.Error("repeated LoadSchema did not return the cached schema")
+	}
+	// The cached schema still validates correctly.
+	if err := ValidateArgs("list_tasks", []byte(`{}`)); err != nil {
+		t.Errorf("ValidateArgs with cached schema: %v", err)
+	}
+	if err := ValidateArgs("list_tasks", []byte(`{"status":"bogus"}`)); err == nil {
+		t.Error("ValidateArgs accepted invalid args against the cached schema")
 	}
 }
 

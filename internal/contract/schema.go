@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -39,11 +40,25 @@ var supportedSchemaKeywords = map[string]bool{
 	"$defs":                true,
 }
 
+// schemaCache holds one cached load per schema name. The embedded FS is
+// immutable for the life of the process, so a schema decoded once never
+// changes and can be reused by every later caller instead of being read,
+// decoded and keyword-walked on each request.
+var schemaCache sync.Map // map[string]func() (map[string]any, error)
+
 // LoadSchema reads <name>.json from the embedded schemas.FS and checks that
 // every keyword in the document is implemented. Extra files in the embedded
-// set are harmless: only the requested name is read.
+// set are harmless: only the requested name is read. Each named schema is
+// loaded once per process and the same result (including any error) is
+// served from the cache thereafter; the returned map is therefore shared
+// and callers must not mutate it. loadSchema stays uncached so tests can
+// inject a different document under the same name.
 func LoadSchema(name string) (map[string]any, error) {
-	return loadSchema(schemas.FS, name)
+	load := func() (map[string]any, error) {
+		return loadSchema(schemas.FS, name)
+	}
+	cached, _ := schemaCache.LoadOrStore(name, sync.OnceValues(load))
+	return cached.(func() (map[string]any, error))()
 }
 
 // loadSchema is the filesystem-independent implementation used by LoadSchema
