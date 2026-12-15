@@ -728,14 +728,12 @@ func (a *eventShapeAgent) ParseEvent(line []byte) (agent.Event, bool) { return a
 
 func TestSuperviseCapturesSessionFromAdapterEventShapes(t *testing.T) {
 	claude := agent.NewClaude("claude")
-	omo := agent.NewOmo("omo")
 	cases := []struct {
 		name    string
 		parse   func([]byte) (agent.Event, bool)
 		session string
 	}{
 		{"claude", claude.ParseEvent, "claude-session"},
-		{"omo", omo.ParseEvent, "omo-session"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

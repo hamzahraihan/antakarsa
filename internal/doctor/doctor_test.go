@@ -50,15 +50,17 @@ func TestCollectReportsVersionsAndAdapters(t *testing.T) {
 			}
 		}
 	}
-	if names := strings.Join(got, ","); names != "fake,claude,gemini,omo,opencode" {
-		t.Fatalf("adapters = %q, want fake,claude,gemini,omo,opencode", names)
+	if names := strings.Join(got, ","); names != "fake,claude,gemini,opencode" {
+		t.Fatalf("adapters = %q, want fake,claude,gemini,opencode", names)
 	}
 	if found != 1 {
 		t.Fatalf("want one detected agent, got %d", found)
 	}
-	// omo is exempt: it implements --no-extensions (omo 5.1.66 help evidence).
+	// No built-in (and not the fake, whose Detect does not claim it either)
+	// claims plugins-none support: the sole built-in claimant was removed
+	// in 1.14.0, so plugins-none is now generic-only.
 	for _, a := range report.Agents {
-		if a.PluginsNone && a.Name != "omo" {
+		if a.PluginsNone {
 			t.Fatalf("%s claims it can run without host plugins", a.Name)
 		}
 	}
@@ -78,11 +80,11 @@ func TestCollectListsDataFileAgent(t *testing.T) {
 	t.Setenv("ANTAKARSA_ALLOW_REPO_AGENTS", "")
 
 	report := Collect(context.Background(), dir, fakeProber)
-	if len(report.Agents) != 6 {
-		t.Fatalf("adapters = %d, want 6: %+v", len(report.Agents), report.Agents)
+	if len(report.Agents) != 5 {
+		t.Fatalf("adapters = %d, want 5: %+v", len(report.Agents), report.Agents)
 	}
-	if report.Agents[5].Name != "testagent" {
-		t.Fatalf("data-file agent = %+v", report.Agents[5])
+	if report.Agents[4].Name != "testagent" {
+		t.Fatalf("data-file agent = %+v", report.Agents[4])
 	}
 	for _, a := range report.Agents {
 		if a.Launch != a.Found {
@@ -110,7 +112,7 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	if report.AgentsError == "" || !strings.Contains(report.AgentsError, "bad.json") {
 		t.Fatalf("agents error = %q, want it to name the file", report.AgentsError)
 	}
-	if len(report.Agents) != 5 {
+	if len(report.Agents) != 4 {
 		t.Fatalf("built-in adapters were lost: %+v", report.Agents)
 	}
 	if !strings.Contains(report.Text(), "agents_error=") {
@@ -370,10 +372,10 @@ func TestCollectProbesAgentsConcurrently(t *testing.T) {
 	for _, a := range report.Agents {
 		names = append(names, a.Name)
 	}
-	if got := strings.Join(names, ","); got != "fake,claude,gemini,omo,opencode" {
+	if got := strings.Join(names, ","); got != "fake,claude,gemini,opencode" {
 		t.Fatalf("adapters = %q, want the adapter list order", got)
 	}
-	// Five serial probes would take 5×delay; even two delays means the probes
+	// Four serial probes would take 4×delay; even two delays means the probes
 	// did not run concurrently.
 	if elapsed >= 2*delay {
 		t.Fatalf("probing took %v for %d agents at %v each, want them concurrent", elapsed, len(report.Agents), delay)
