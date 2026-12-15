@@ -27,8 +27,8 @@ say so — never describe Direct work or `attach` as sandboxed.
 A launch uses the scripted `fake` agent unless `create_task` names an `agent`,
 the server is started with `--agent <name>`, or `ANTAKARSA_AGENT` is set. A
 per-task `agent` wins over the server default and is validated against the
-registry before a worktree exists. Built-in adapters are `claude`, `gemini`,
-`omo` and `opencode`; a JSON definition in `agents/` adds any other headless agent without a Go change.
+registry before a worktree exists. Built-in adapters are `claude`, `gemini` and
+`opencode`; a JSON definition in `agents/` adds any other headless agent without a Go change.
 See `docs/agents/adapters.md` for flags, completion rules and plugin support.
 
 ## Workflow
@@ -75,7 +75,7 @@ true` only after reviewing what would be discarded.
 OpenCode v2 `launch` through MCP works for the main agent, and subagents inherit
 the working directory but did not inherit our MCP tools in the Phase 0 checks.
 Still **unverified**: `attach` for every host, and `launch` from Claude Code or
-Pi hosts. Do not promote a demo into a support claim beyond what was observed.
+Pi hosts. Do not extend a demo into a support claim beyond what was observed.
 
 Which subagents in your host can reach MCP tools varies by host and is
 unverified. Do not assume every subagent can call them.

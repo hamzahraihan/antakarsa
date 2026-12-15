@@ -9,7 +9,7 @@ The core, the stdio MCP server, the host skills and the real-agent adapters are
 implemented and tested. Every launched agent runs through the `Direct` runner
 by default; opting in with `--sandbox` (per task on the CLI, or `ANTAKARSA_SANDBOX=1`
 / `--sandbox` on the MCP server) runs it through the `Agentbox` runner instead.
-The `claude`, `gemini`, native `omo` and `opencode` adapters are built in, and any
+The `claude`, `gemini` and `opencode` adapters are built in, and any
 other headless agent is added with a data file in `agents/`. The agentbox binary
 is **not** bundled with an Antakarsa release: install `agentbox` ≥ 0.5.0 separately
 (from the [agentbox releases](https://github.com/hamzahraihan/agentbox/releases))
@@ -41,9 +41,9 @@ amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
 manifest covering every artifact:
 
 ```bash
-node scripts/release.mjs --version 1.13.0
-node scripts/release.mjs --version 1.13.0 --verify dist/1.13.0
-node scripts/install.mjs --from dist/1.13.0 --to ~/.local/antakarsa
+node scripts/release.mjs --version 1.14.0
+node scripts/release.mjs --version 1.14.0 --verify dist/1.14.0
+node scripts/install.mjs --from dist/1.14.0 --to ~/.local/antakarsa
 ```
 
 The installer verifies checksums before writing, refuses a mismatch without
@@ -131,7 +131,7 @@ always needs `--force`. Only `launch` mode can be sandboxed.
 
 The launched agent is chosen per task with `create_task`'s `agent` argument, or
 for every task with `--agent <name>` or `ANTAKARSA_AGENT`; without any of them,
-the scripted `fake` agent runs. Built-in adapters are `claude`, `gemini`, `omo` and
+the scripted `fake` agent runs. Built-in adapters are `claude`, `gemini` and
 `opencode`; any other headless agent is added by dropping a JSON definition into `agents/`
 (or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
 adapter it finds with its version and whether it accepts `agent_plugins=none`.
@@ -142,7 +142,7 @@ for a built-in adapter — an npm shim on Windows, a second install — set
 executable to run; see [docs/agents/adapters.md](docs/agents/adapters.md).
 
 Launching a real agent costs real tokens. A launched child also loads the user's
-normal plugins, so an orchestrator such as OmO works inside the worktree; its
+normal plugins, so an orchestrator works inside the worktree; its
 own subagents multiply cost and are not counted against the concurrency cap.
 
 To drive Antakarsa from an MCP host, register the server with command

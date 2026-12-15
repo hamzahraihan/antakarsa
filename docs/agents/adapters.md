@@ -17,7 +17,7 @@ the server default.
 
 ```bash
 antakarsa create-task --name fix-auth --prompt "use antakarsa, ulw add auth" --agent claude
-ANTAKARSA_AGENT=omo antakarsa create-task ...
+ANTAKARSA_AGENT=gemini antakarsa create-task ...
 ```
 
 - `create_task`'s `agent` argument names a per-task adapter and wins over both
@@ -84,27 +84,6 @@ cannot answer. Trust is scoped to the session and approves no action by itself.
   settings from `~/.gemini`.
 - **Sandbox profile:** a draft (`~/.gemini` writable). The Direct runner
   ignores it.
-
-### `omo` (native omo)
-
-```
-omo -p --mode json        # prompt on stdin, unchanged
-```
-
-- **Completion rule:** process exit. The headless CLI is reported to finish only
-  after its background agents and todos are done. That report is unverified, so
-  the adapter trusts the exit code alone and the task timeout covers a child
-  that never exits.
-- **Events:** tolerant JSON parsing (`type`, `subtype`, `session_id`/`sessionId`,
-  `message`/`text`/`content`); anything else becomes `raw`.
-- **Resume:** unsupported.
-- **`agent_plugins=none`:** supported by passing `--no-extensions` ("Disable
-  extension discovery and built-in extensions (explicit -e paths still work)",
-  observed in omo 5.1.66 `--help`), inserted after the base `-p --mode json`
-  options and before any extra args. Implementation is present, but runtime
-  session confirmation is pending: no headless omo session has been run with
-  the flag yet, so the claim rests on help-text evidence only.
-- **Sandbox profile:** draft (`~/.omo`, `~/.cache/omo`).
 
 ### `opencode` (OpenCode v2)
 
@@ -176,13 +155,13 @@ directory is **not** loaded by default: a definition names a program to run,
 so a file planted in a cloned repo must never be executed just because the
 repo is opened. Set `ANTAKARSA_ALLOW_REPO_AGENTS=1` (exactly `1`) to opt in to
 loading `<repoRoot>/agents` as well; user-directory definitions then shadow
-repo definitions of the same name. Two definitions ship with the repository:
-`agents/claude-data.json` and `agents/omo-data.json`. They are data-file
-equivalents of the built-in `claude` and `omo` adapters, with the `-data`
-suffix so they do not shadow the built-ins (a data file that uses a built-in
-name fails at load time with "registered twice"). Copy them into the user
-directory to use them, or opt in to the repo directory as above. Their
-`sandbox` fields carry the same profiles the built-in adapters report; the
+repo definitions of the same name. One definition ships with the repository:
+`agents/claude-data.json`. It is a data-file
+equivalent of the built-in `claude` adapter, with the `-data`
+suffix so it does not shadow the built-in (a data file that uses a built-in
+name fails at load time with "registered twice"). Copy it into the user
+directory to use it, or opt in to the repo directory as above. Its
+`sandbox` field carries the same profile the built-in adapter reports; the
 Direct runner ignores them, and the Agentbox runner enforces them when a real
 `agentbox` binary is configured. The example below is a Codex-shaped
 definition to copy for a new agent; Codex is not verified (see
@@ -308,9 +287,9 @@ proven with a scripted agent.
 
 ## Orchestrators calling Antakarsa as host
 
-Host agents may bring their own orchestration: oh-my-openagent (OmO, which
-ships as a native `omo` agent and as an OpenCode plugin), oh-my-pi's `task`
-subagents, Claude Code subagents, or other plugins. Antakarsa touches them in
+Host agents may bring their own orchestration: an orchestrator's background
+agents or `task` subagents, Claude Code subagents, or other plugins.
+Antakarsa touches them in
 two ways only: as a **host** (it calls our MCP tools) and as a **child** (we
 launch it headless; see "Completion, timeouts and blocked actions" and "Host
 plugins and subagents" above). Any tool that can call MCP tools can be a host,
@@ -365,8 +344,7 @@ defensive for that reason.
 What that run does not cover: no sandbox or write confinement (the Direct
 runner only), no `attach`, and no rendering of indicators by a host binding —
 so the `attach` cell in `docs/host-matrix.md` stays unverified. The three-child
-demo in `ROADMAP.md` (Claude Code, native omo with `ulw`, and a data-file agent)
-is the phase exit step and has not been recorded.
+demo in `ROADMAP.md` is the phase exit step and has not been recorded.
 
 A second real-host check covered the plugin side: with a throwaway repo holding
 `.opencode/plugins/antakarsa/` (the package source plus an `exports` field), a

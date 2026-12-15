@@ -2,10 +2,10 @@
 
 No `attach` binding is verified for any host. Cells below record only what was
 actually observed — `unverified` means no real-host check has proved that cell
-yet, and a demo on a real host does not promote a claim beyond what it showed.
+yet, and a demo on a real host does not extend a claim beyond what it showed.
 (OpenCode v2 `launch` is the one observed cell; see its row.)
 
-Phase 3 adds launch adapters for `opencode`, `claude` and native `omo`, plus data-file agents
+Phase 3 adds launch adapters for `opencode`, `claude` and `gemini`, plus data-file agents
 through the generic adapter. Those adapters run through the Direct
 runner unless a task asks for `--sandbox`; Direct is not a sandbox. With a real
 `agentbox` binary, the optional `Agentbox` runner confines the child to the
@@ -49,7 +49,6 @@ including completion rules and how to add an agent with a data file, are in
 | Claude Code | unverified | unverified | Native `EnterWorktree` candidate; needs Phase 0 check. |
 | OpenCode v2 | unverified | `launch` | Only v2 is in scope; the v1 plugin and adapter were removed. A built-in `launch` task ran against real `opencode v2.4.3` end to end, and the v2 server plugin loaded in a headless `opencode run --standalone`, registered `antakarsa` with all 8 MCP tools. The toast-only TUI part loads in a real TUI, follows the event stream and rendered a task toast in a captured frame. `attach` remains unverified: the v2 plugin API does expose `session.move` and a live session was moved into a directory by a plugin (2026-12-08). Round 3 (2026-12-10) found a guard shape that does cover subagents for structured file tools — wrapping native tool `execute` through `ctx.tool.transform` — but the shell tool defeats it (see round 3 below), so no complete write guard has been demonstrated. |
 | Codex | unverified | unverified | Interactive `/cd` cannot be invoked by the agent; default to `launch`. |
-| native omo | unverified | unverified | Needs a Phase 0 check. |
 | oh-my-pi / Pi | unverified | unverified | `launch` only until a binding is proven. |
 | Gemini CLI | unverified | unverified | Built-in adapter exists (`docs/agents/adapters.md`); not yet run end to end. |
 | Copilot CLI | unverified | unverified | Adapter still to be written. |
@@ -70,7 +69,6 @@ which keeps only the host-binding principles.)
 | Claude Code | Native `EnterWorktree` tool moves cwd, write access and project config; possibly limited to worktrees under `.claude/worktrees/`. Worktree-creation hooks may let Antakarsa create the tree. | `claude -p` (headless) | Can it enter a worktree Antakarsa created? Do subagents inherit it? |
 | OpenCode v2 | `ctx.session.move` moves a live session into a worktree (verified from a plugin tool). Write guards from config `permissions`, `session.update` rules and agent transforms confine the main session but not subagents; a round-3 `ctx.tool.transform` guard that wraps tool `execute` does intercept subagent file-tool calls, but not the shell tool, so `attach` stays unverified. A TUI plugin can render indicators through `ui.toast.show` and `ui.slot`. | `opencode run` | Can any in-process guard also cover the shell tool? Does the TUI plugin load under headless `run`? Phase 0 observed: `launch` works in a linked worktree, a slow MCP server is not dropped, subagents inherit the working directory but not our MCP tools; attach probes are recorded below. |
 | Codex | Interactive `/cd` exists as a user command in recent versions, so the agent cannot call it. Default to `launch`. | `codex exec` with `--cd` | Does workspace-write keep `.git` read-only inside a linked worktree, and what does that do to Antakarsa's own commit step? |
-| omo (native) | None known. Default to `launch`. | `omo -p --mode json`, prompt on stdin (reported by third-party tooling, unverified) | Does it wait for its background agents and todos before exiting? Does it load our MCP server from `.omo/mcp.json` or `~/.omo/agent/mcp.json`, and can its subagents call it? Does `ulw` in the user's message to a host session also trigger ultrawork in the host? |
 | oh-my-pi (omp) | `/move` and `/wt` slash commands exist; unknown whether the agent can invoke them. Default to `launch`. | `omp -p` | Does omp load our MCP server natively, or only through `pi-plugin`? |
 | Pi | None known. | headless mode | |
 | Others | None. | their headless mode, if any, or the `generic` adapter | |
@@ -89,7 +87,7 @@ the end of this section).
 | `gemini` | installed (npm shim) | installed (npm shim via `/mnt/c`) |
 | `agentbox` | not installed | installed (`~/.cargo/bin`) |
 | `bwrap` | n/a | installed |
-| `omo`, `codex`, `omp`/`pi` | not installed | not installed |
+| `codex`, `omp`/`pi` | not installed | not installed |
 
 **Check 4 (git in a linked worktree whose common git dir is read-only).**
 WSL2, git 2.43.0. From the worktree, `git status`, `git diff` and `git log`
@@ -104,16 +102,15 @@ not been observed yet.
 
 **Check 6 (MCP startup, Antakarsa half).** The `initialize` round trip of
 `antakarsa mcp`, measured from process start on Windows: 72.5, 39.8 and 45.0 ms,
-fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget. The
-omo half (whether omo drops slow MCP servers) is not tested.
+fastest 39.8 ms. Well under the roughly 250 ms headless-discovery budget.
 
 **Still blocked:** check 5 needs `claude` and `codex`, and the paid-model
 question keeps it from running for now.
 
 ### opencode as the worked example
 
-`omo` is not available on this machine, so the checks are re-pointed at
-`opencode v2.4.3` in WSL2, which is the host agent used here.
+The checks are re-pointed at `opencode v2.4.3` in WSL2, which is the host
+agent used here.
 
 - **Checks 1 and 8 (headless run in a linked worktree).** Observed. A headless
   `opencode run --standalone --auto --format json` in a linked worktree (`.git`
@@ -272,8 +269,8 @@ none would change the shell verdict.
 ### Issue #8 demo, opencode-only (2026-12-09)
 
 WSL2 Ubuntu-24.04, `antakarsa` @7c7eb54 built with `CGO_ENABLED=0`,
-`opencode v2.4.3`, scratch repo `~/ak-demo`. The planned claude/omo/gemini
-children did not run: there is no paid account for claude or omo here
+`opencode v2.4.3`, scratch repo `~/ak-demo`. The planned claude/gemini
+children did not run: there is no paid account for claude here
 (Gemini's free AI Studio key path exists but was not used). Both tasks got
 the prompt `use antakarsa, ulw add auth` verbatim — `ulw` loaded the
 ultrawork skill in both child logs, so the prompt was not stripped.
@@ -315,9 +312,9 @@ ultrawork skill in both child logs, so the prompt was not stripped.
   a full real run is not proven by this run (the generic adapter's loop
   above, and earlier runs noted in the table, are); the follow-up re-run
   below proves it.
-- **Detection:** `doctor` in the demo repo detects claude 2.1.337, omo
-  5.1.101, opencode v2.4.3 and agentbox 0.1.0 (installed for the originally
-  planned demo; omo was then skipped).
+- **Detection:** `doctor` in the demo repo detects claude 2.1.337,
+  opencode v2.4.3 and agentbox 0.1.0 (installed for the originally
+  planned demo).
 
 ### Issue #8 follow-up: built-in opencode re-run (2026-12-09)
 
@@ -355,7 +352,7 @@ Caveats, honestly:
   refreshing the checked-out tree (`git status` shows the merged files
   as deleted in the checkout). The worktree and branch remain after
   merge until removed.
-- The claude, omo and gemini children still have not run (no paid
+- The claude and gemini children still have not run (no paid
   account on this host), so the three-child Phase 3 exit criterion in
   #8 remains unmet; this closes only the built-in-opencode leg.
 
