@@ -224,100 +224,6 @@ func TestClaudeDetectMissingBinary(t *testing.T) {
 	}
 }
 
-func TestOmoBuildCommandPipesPromptVerbatim(t *testing.T) {
-	bin := stubBinary(t)
-	prompt := "use antakarsa, ulw add auth\n  keep 'quotes'\r\n"
-	work := t.TempDir()
-
-	cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
-	if err != nil {
-		t.Fatalf("BuildCommand: %v", err)
-	}
-	if cmd.Path != bin {
-		t.Errorf("Path = %q, want %q", cmd.Path, bin)
-	}
-	if got, want := strings.Join(cmd.Args, " "), "-p --mode json"; got != want {
-		t.Fatalf("Args = %q, want %q", got, want)
-	}
-	if cmd.Dir != work {
-		t.Errorf("Dir = %q, want %q", cmd.Dir, work)
-	}
-	if got := readStdin(t, cmd); got != prompt {
-		t.Fatalf("stdin = %q, want %q", got, prompt)
-	}
-}
-
-func TestOmoPluginsNone(t *testing.T) {
-	bin := stubBinary(t)
-	work := t.TempDir()
-	if err := ValidateRequest(NewOmo(bin), Request{AgentPlugins: "none"}); err != nil {
-		t.Fatalf("ValidateRequest rejected agent_plugins=none for omo: %v", err)
-	}
-	info, err := NewOmo(bin).Detect(context.Background())
-	if err != nil {
-		t.Fatalf("Detect: %v", err)
-	}
-	if !info.PluginsNone {
-		t.Errorf("DetectInfo.PluginsNone = false, want true: %+v", info)
-	}
-
-	cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{
-		Prompt: "p", WorkDir: work, AgentPlugins: "none", ExtraArgs: []string{"--verbose"},
-	})
-	if err != nil {
-		t.Fatalf("BuildCommand: %v", err)
-	}
-	// --no-extensions exactly once, after the base options and before ExtraArgs.
-	if got, want := strings.Join(cmd.Args, " "), "-p --mode json --no-extensions --verbose"; got != want {
-		t.Fatalf("Args = %q, want %q", got, want)
-	}
-	if n := strings.Count(strings.Join(cmd.Args, " "), "--no-extensions"); n != 1 {
-		t.Fatalf("Args = %v, want --no-extensions exactly once", cmd.Args)
-	}
-
-	// Inherit (and the empty default) argv is unchanged byte for byte.
-	for _, plugins := range []string{"", PluginsInherit} {
-		cmd, err := NewOmo(bin).BuildCommand(context.Background(), Request{
-			Prompt: "p", WorkDir: work, AgentPlugins: plugins, ExtraArgs: []string{"--verbose"},
-		})
-		if err != nil {
-			t.Fatalf("BuildCommand(%q): %v", plugins, err)
-		}
-		if got, want := strings.Join(cmd.Args, " "), "-p --mode json --verbose"; got != want {
-			t.Fatalf("Args(%q) = %q, want %q", plugins, got, want)
-		}
-	}
-}
-
-func TestOmoParseEvent(t *testing.T) {
-	o := NewOmo(stubBinary(t))
-
-	ev, ok := o.ParseEvent([]byte(`{"type":"message","sessionId":"s-2","message":"hello"}`))
-	if !ok || ev.Type != "message" || ev.SessionID != "s-2" || ev.Message != "hello" {
-		t.Fatalf("event = %+v ok=%v", ev, ok)
-	}
-
-	ev, ok = o.ParseEvent([]byte(`{"type":"log","content":"text output"}`))
-	if !ok || ev.Message != "text output" {
-		t.Fatalf("content event = %+v ok=%v", ev, ok)
-	}
-
-	ev, ok = o.ParseEvent([]byte(`{"no_type":true}`))
-	if !ok || ev.Type != "raw" {
-		t.Fatalf("typeless event = %+v ok=%v", ev, ok)
-	}
-
-	if _, ok := o.ParseEvent(nil); ok {
-		t.Error("empty line should be ignored")
-	}
-}
-
-func TestOmoResumeUnsupported(t *testing.T) {
-	if args, ok := NewOmo(stubBinary(t)).Resume("sess-1"); ok || args != nil {
-		t.Fatalf("Resume = %v, %v; want nil, false", args, ok)
-	}
-}
-
 func TestOpenCodeBuildCommandPinsFlagsAndPrompt(t *testing.T) {
 	bin := stubBinary(t)
 	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
@@ -557,42 +463,6 @@ func TestGeminiSandboxProfile(t *testing.T) {
 	}
 }
 
-func TestOmoSandboxProfile(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		t.Skip("no home directory to expand ~")
-	}
-	p := NewOmo(stubBinary(t)).SandboxProfile()
-	// ~/.omo/omo.jsonc (the config both editions read, per ROADMAP.md) is
-	// seeded read-only only where one exists on this host, mirroring
-	// claude's ~/.claude.json check: a host that has never run omo must not
-	// be refused for having no config.
-	var wantReadOnly []string
-	if info, err := os.Stat(filepath.Join(home, ".omo", "omo.jsonc")); err == nil && !info.IsDir() {
-		wantReadOnly = append(wantReadOnly, filepath.Join(home, ".omo", "omo.jsonc"))
-	}
-	if strings.Join(p.ReadOnlyPaths, ",") != strings.Join(wantReadOnly, ",") {
-		t.Fatalf("read_only_paths = %v, want %v", p.ReadOnlyPaths, wantReadOnly)
-	}
-	// ~/.omo itself would contain the read-only omo.jsonc and the runner
-	// refuses an ancestor writable path, so the writable list names the
-	// evidenced subdir ~/.omo/agent plus the cache dir ~/.cache/omo.
-	want := []string{
-		filepath.Join(home, ".omo", "agent"),
-		filepath.Join(home, ".cache", "omo"),
-	}
-	if strings.Join(p.WritablePaths, ",") != strings.Join(want, ",") {
-		t.Fatalf("writable_paths = %v, want %v", p.WritablePaths, want)
-	}
-	assertProfileNoOverlap(t, p)
-	if len(p.Env) != 0 {
-		t.Fatalf("profile adds env: %v", p.Env)
-	}
-	if len(p.NetworkHosts) != 0 {
-		t.Fatalf("profile adds network hosts: %v", p.NetworkHosts)
-	}
-}
-
 func TestGeminiBuildCommandPinsFlagsAndPrompt(t *testing.T) {
 	bin := stubBinary(t)
 	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
@@ -717,7 +587,7 @@ func FuzzAdapterParseEvent(f *testing.F) {
 	if err != nil {
 		f.Fatalf("NewGeneric: %v", err)
 	}
-	adapters := []Agent{NewClaude("bin"), NewGemini("bin"), NewOmo("bin"), NewOpenCode("bin"), generic}
+	adapters := []Agent{NewClaude("bin"), NewGemini("bin"), NewOpenCode("bin"), generic}
 	for _, seed := range []string{`{"type":"result","result":"ok"}`, `{"type":""}`, `not json`, `{"message":{"content":"text"}}`, `{"type":"done","message":"m"}`} {
 		f.Add(seed)
 	}

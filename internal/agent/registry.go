@@ -59,7 +59,7 @@ func (r *Registry) Available() []string {
 // BuiltinAdapters returns the adapters compiled into the binary. The fake
 // agent is not a built-in: callers register it with the script they want.
 func BuiltinAdapters() []Agent {
-	return []Agent{NewClaude(""), NewGemini(""), NewOmo(""), NewOpenCode("")}
+	return []Agent{NewClaude(""), NewGemini(""), NewOpenCode("")}
 }
 
 // DefinitionsDir returns the primary directory generic adapter definitions

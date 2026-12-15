@@ -359,7 +359,7 @@ func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
 	}
-	if got := strings.Join(reg.Available(), ","); got != "claude,gemini,omo,opencode" {
+	if got := strings.Join(reg.Available(), ","); got != "claude,gemini,opencode" {
 		t.Fatalf("Available = %q, want built-ins only (repo dir ignored by default)", got)
 	}
 	if _, ok := reg.Get("evil"); ok {
@@ -380,7 +380,7 @@ func TestLoadRegistryReadsDefinitionsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRegistry with repo opt-in: %v", err)
 	}
-	if got := strings.Join(reg.Available(), ","); got != "claude,evil,gemini,omo,opencode,third" {
+	if got := strings.Join(reg.Available(), ","); got != "claude,evil,gemini,opencode,third" {
 		t.Fatalf("Available = %q, want built-ins plus evil and third", got)
 	}
 
@@ -461,8 +461,8 @@ func TestDefinitionsDirDefaultsToUserConfigDir(t *testing.T) {
 }
 
 func TestShippedAgentDefinitionsLoadAndCarryProfiles(t *testing.T) {
-	// The repo's agents/ directory ships claude-data.json and omo-data.json,
-	// which are data-file equivalents of the built-in adapters. Their sandbox
+	// The repo's agents/ directory ships claude-data.json,
+	// a data-file equivalent of a built-in adapter. Its sandbox
 	// profiles are inert until the agentbox binary is available. Repo
 	// definitions load only on explicit opt-in, so the test sets it and
 	// points the user dir at an empty directory for hermeticity.
@@ -496,11 +496,11 @@ func TestShippedAgentDefinitionsLoadAndCarryProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
 	}
-	want := "claude,claude-data,gemini,omo,omo-data,opencode"
+	want := "claude,claude-data,gemini,opencode"
 	if got := strings.Join(reg.Available(), ","); got != want {
 		t.Fatalf("Available = %q, want %q", got, want)
 	}
-	for _, name := range []string{"claude-data", "omo-data"} {
+	for _, name := range []string{"claude-data"} {
 		a, ok := reg.Get(name)
 		if !ok {
 			t.Fatalf("%s is not registered", name)
