@@ -17,6 +17,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/platform"
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
 )
@@ -195,9 +196,9 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 	if !report.Supported {
 		report.Reason = "native " + runtime.GOOS + " is not a supported setup; use Linux, macOS or WSL2"
 	}
-	if runtime.GOOS == "windows" && (isWSLPath(repoRoot) || os.Getenv("WSL_DISTRO_NAME") != "") {
+	if refused, detail := platform.CrossBoundary(repoRoot); refused {
 		report.CrossBoundary = true
-		report.Reason = "cross-boundary setup refused: Windows host with a WSL repository; run the binary, plugin and repo in one environment"
+		report.Reason = platform.Reason(detail)
 	}
 
 	if maj, min, err := git.New(repoRoot).Version(ctx); err == nil {
@@ -271,13 +272,6 @@ func mustAdapters(repoRoot string, report *Report) []agent.Agent {
 		report.AgentsError = err.Error()
 	}
 	return adapters
-}
-
-func isWSLPath(path string) bool {
-	lower := strings.ToLower(filepath.ToSlash(path))
-	return strings.HasPrefix(lower, "//wsl$/") ||
-		strings.HasPrefix(lower, "//wsl.localhost/") ||
-		strings.HasPrefix(lower, "/mnt/")
 }
 
 // defaultProber resolves an adapter's binary exactly the way a launch does, so

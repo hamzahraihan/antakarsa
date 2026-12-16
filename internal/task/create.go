@@ -4,14 +4,22 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/platform"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/worktree"
 )
+
+// hostGOOS is the host platform the cross-boundary check classifies. It is a
+// variable so tests can force a Windows host on any CI platform, where
+// runtime.GOOS is never windows.
+var hostGOOS = runtime.GOOS
 
 // Create prepares a worktree and branch, records the task and, in launch mode,
 // starts supervising the agent. It returns as soon as the task exists.
@@ -52,6 +60,12 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	}
 	if err := recursionGuard(); err != nil {
 		return contract.CreateTaskResult{}, err
+	}
+	// A cross-boundary host and repo (a Windows host with a WSL repository)
+	// cannot share files or processes reliably, so refuse before any worktree
+	// is created. doctor reports the same condition.
+	if refused, detail := platform.Classify(hostGOOS, s.repoRoot, os.Getenv("WSL_DISTRO_NAME")); refused {
+		return contract.CreateTaskResult{}, fmt.Errorf("%w: %s", contract.ErrCrossBoundary, detail)
 	}
 	// Reserve a slot before any worktree or git work. The reservation is held
 	// for the whole create and released if anything below fails, so a slow

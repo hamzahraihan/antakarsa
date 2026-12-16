@@ -153,6 +153,64 @@ func TestCreateRefusesRecursion(t *testing.T) {
 	}
 }
 
+// TestCreateRefusesCrossBoundary covers the guard doctor already reports: a
+// Windows host with a WSL repository is refused before any worktree exists.
+func TestCreateRefusesCrossBoundary(t *testing.T) {
+	t.Setenv("ANTAKARSA_DEPTH", "")
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	orig := hostGOOS
+	hostGOOS = "windows"
+	t.Cleanup(func() { hostGOOS = orig })
+
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{LaunchSupervisor: noSupervisor})
+	res, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "cross-boundary", Prompt: "p", Mode: contract.ModeLaunch,
+	})
+	if !errors.Is(err, contract.ErrCrossBoundary) {
+		t.Fatalf("Create error = %v, want ErrCrossBoundary", err)
+	}
+	if !strings.Contains(err.Error(), "cross-boundary") {
+		t.Fatalf("error = %v, want it to name the cross-boundary refusal", err)
+	}
+	wantMessage := "cross-boundary setup refused: Windows host with a WSL repository; run the binary, plugin and repo in one environment"
+	if err.Error() != wantMessage {
+		t.Fatalf("error = %q, want %q", err.Error(), wantMessage)
+	}
+	if res.TaskID != "" {
+		t.Fatalf("Create returned a task despite refusing: %+v", res)
+	}
+	matches, globErr := filepath.Glob(filepath.Join(dir, ".ak", "worktree-*"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("worktree was created before the cross-boundary check: %v", matches)
+	}
+}
+
+// TestCreateAllowsWSLHost is the peer case: running inside WSL (a Linux host
+// with WSL_DISTRO_NAME set) is the supported setup, so Create proceeds.
+func TestCreateAllowsWSLHost(t *testing.T) {
+	t.Setenv("ANTAKARSA_DEPTH", "")
+	t.Setenv("WSL_DISTRO_NAME", "Ubuntu")
+	orig := hostGOOS
+	hostGOOS = "linux"
+	t.Cleanup(func() { hostGOOS = orig })
+
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{LaunchSupervisor: noSupervisor})
+	res, err := svc.Create(context.Background(), contract.CreateTaskArgs{
+		Name: "wsl-host", Prompt: "p", Mode: contract.ModeLaunch,
+	})
+	if err != nil {
+		t.Fatalf("Create in WSL: %v", err)
+	}
+	if res.TaskID == "" {
+		t.Fatal("Create returned no task for a supported WSL host")
+	}
+}
+
 func TestCreateEnforcesConcurrencyCap(t *testing.T) {
 	dir, st := newTestRepo(t)
 	svc := testService(dir, st, Config{

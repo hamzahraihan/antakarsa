@@ -265,29 +265,6 @@ func TestBinarySourceIsOneOfTheKnownValues(t *testing.T) {
 	}
 }
 
-func TestIsWSLPathRecognisesCrossBoundaryRoots(t *testing.T) {
-	crossBoundary := []string{
-		`//wsl$/Ubuntu/home/dev/repo`,
-		`//WSL.LOCALHOST/Ubuntu/home/dev/repo`,
-		`/mnt/c/go-projects/antakarsa`,
-	}
-	for _, path := range crossBoundary {
-		if !isWSLPath(path) {
-			t.Fatalf("%s should be treated as a WSL path", path)
-		}
-	}
-	native := []string{
-		`C:\go-projects\antakarsa`,
-		`/home/dev/repo`,
-		`/mntx/repo`,
-	}
-	for _, path := range native {
-		if isWSLPath(path) {
-			t.Fatalf("%s should not be treated as a WSL path", path)
-		}
-	}
-}
-
 // TestMain makes binary probing deterministic: no test executes a real
 // antakarsa found on PATH. Tests that need probed versions stub
 // probeBinaryVersions themselves (see stubBinaryProber).

@@ -33,6 +33,9 @@ var (
 	ErrRecursion = errors.New("recursion guard triggered")
 	// ErrDirtyWorktree means a worktree still holds changes that would be lost.
 	ErrDirtyWorktree = errors.New("worktree has uncommitted changes or unmerged commits")
+	// ErrCrossBoundary means the host and repository live in different
+	// environments, such as a Windows host with a WSL repository.
+	ErrCrossBoundary = errors.New("cross-boundary setup refused")
 )
 
 // ExitCodeFor maps an error to the CLI exit code that reports it. Unrecognised
