@@ -9,16 +9,16 @@ merge gate. It does not care which agent or orchestrator does the work.
 - **Parallel, not serial.** Every task gets its own worktree, branch and SQLite
   record, so two agents can work one repo at once.
 - **Supervised, not fire-and-forget.** The child runs headless with a timeout, a
-  concurrency cap and a recursion guard; `wait`, `events`, `get-status` and task
-  logs tell you what happened.
-- **A merge gate, not a blind merge.** `get-diff` shows the reviewable change,
-  `check-conflicts` uses `git merge-tree` without touching a tree, and
-  `merge-task` needs `--confirm`, a clean check and a non-empty diff.
+  concurrency cap and a recursion guard, and every step is observable
+  ([Task events](#task-events)).
+- **A merge gate, not a blind merge.** Review the diff, check conflicts without
+  touching a tree, and merge only when the gate passes
+  ([Merge gate and safety](#merge-gate-and-safety)).
 - **No agent lock-in.** Built-in adapters for Claude Code, Gemini CLI and
   OpenCode v2, a scripted `fake` agent, and any headless CLI through a JSON file.
 - **A sandbox when you ask for one.** `--sandbox` runs the agent under
-  `agentbox` with the worktree as its primary writable directory. Opt-in, never
-  a silent default.
+  `agentbox`, confined to the worktree. Opt-in, never a silent default
+  ([Sandboxed run](#sandboxed-run-on-linux-or-wsl2)).
 
 ## The 30-second version
 
@@ -85,17 +85,16 @@ gate, merge, clean up.
    its working directory set to the worktree. The prompt goes in byte for byte:
    `ulw` and any other orchestrator keyword are never parsed or stripped.
 3. **Observe.** `wait` returns when any listed task finishes (the only call
-   that blocks on agent work). `events` streams lifecycle records, `get-status`
-   reports state and outcome, and task logs are on the CLI and as the MCP
-   resource `antakarsa://task/<task_id>/log`.
+   that blocks on agent work); `events`, `get-status` and task logs (MCP
+   resource `antakarsa://task/<task_id>/log`) report what happened
+   ([Task events](#task-events)).
 4. **Commit.** On a clean exit, Antakarsa stages and commits the agent's
    changes on the task branch from outside the agent process.
 5. **Review.** `get-diff` shows the diff against the base branch.
    `check-conflicts` asks `git merge-tree` whether it would merge cleanly,
    without changing any working tree.
-6. **Gate.** `merge-task --confirm` refuses a running task, a conflicted one or
-   an empty diff. By default only the base ref moves; `--refresh-base` also
-   fast-forwards a checked-out base when safe, and warns when it cannot.
+6. **Gate.** `merge-task --confirm` merges only through the gate
+   ([Merge gate and safety](#merge-gate-and-safety)).
 7. **Clean up or continue.** `kill-task --confirm` stops and removes a task
    (`--force` for dirty or unmerged work). `resume-task` continues a finished
    session in the same worktree.
@@ -152,18 +151,16 @@ subagents and the shell tool, and no observed guard does both. Skills use
   or `none` where the adapter supports it.
 - `get-status` separates clean exit, non-zero exit, crash, timeout and kill, and
   reports exit code, reason, and tokens/cost when the adapter reports usage.
-- Task logs from the CLI and as MCP resources; `events` streams NDJSON
-  (`--task-id`, `--since`, `--from-end`, `--follow`, `--session`) with lifecycle
-  records for create, start, merge, kill and the terminal `finished …`, so a
-  host waits on an event instead of polling.
+- Task logs from the CLI and as MCP resources; `events` streams lifecycle
+  records as NDJSON, so a host waits on an event instead of polling
+  ([Task events](#task-events)).
 
 ### Merge gate and safety
 
-- Antakarsa commits from outside after a clean exit; launched agents do not
-  commit by default.
-- Every commit on a task branch is treated as untrusted.
-- `merge-task` requires `--confirm`, a clean conflict check and a non-empty
-  diff, and refuses a running task.
+- Every commit on a task branch is treated as untrusted. Antakarsa commits
+  from outside after a clean exit; launched agents do not commit by default.
+- **The merge gate:** `merge-task` requires `--confirm`, a clean conflict
+  check and a non-empty diff, and refuses a running task.
 - Default merge moves only the base ref. `--refresh-base` fast-forwards a
   checked-out base only when safe and warns otherwise; without it, the
   checkout may stay stale.
@@ -190,19 +187,11 @@ subagents and the shell tool, and no observed guard does both. Skills use
 - The core has no agent-specific logic: adapters build the command, parse
   output into Antakarsa's own event type, and report detection.
 
-### Optional sandbox
-
-`--sandbox` per task, or `ANTAKARSA_SANDBOX=1` / `--sandbox` on the MCP server,
-runs the agent through the `Agentbox` runner. The `Direct` runner is the
-default and **is not a sandbox**. A missing, too-old or profile-less agentbox
-refuses the launch; it never silently downgrades to an unsandboxed run. Details
-in [Sandboxed run](#sandboxed-run-on-linux-or-wsl2) below and
-[docs/security.md](docs/security.md).
-
 ### Host integration
 
 - `antakarsa mcp`: stdio MCP server with all nine tools and task-log resources.
-  It answers `initialize` before the database or git (about 40 ms), so a
+  It answers `initialize` before the database or git (72.5, 39.8 and 45.0 ms
+  measured on Windows; see [docs/host-matrix.md](docs/host-matrix.md)), so a
   headless host does not drop it.
 - The OpenCode v2 plugin
   ([packages/opencode-v2-plugin](packages/opencode-v2-plugin)) registers the MCP
@@ -285,6 +274,12 @@ rules: [docs/agents/adapters.md](docs/agents/adapters.md).
 
 ## Sandboxed run on Linux or WSL2
 
+`--sandbox` per task, or `ANTAKARSA_SANDBOX=1` / `--sandbox` on the MCP server,
+runs the agent through the `Agentbox` runner. The `Direct` runner is the
+default and **is not a sandbox**: a missing, too-old or profile-less agentbox
+refuses the launch rather than silently downgrading to an unsandboxed run
+([docs/security.md](docs/security.md)).
+
 `agentbox` is **not bundled**: install `agentbox` ≥ 0.5.0 separately (from the
 [agentbox releases](https://github.com/hamzahraihan/agentbox/releases)) and put
 it on `PATH` or point `ANTAKARSA_AGENTBOX_BIN` at it. Antakarsa drives it through
@@ -322,8 +317,6 @@ Inside the sandbox:
   opt-in exposes it read-only.
 - `ANTAKARSA_SANDBOX_CPUS` and `ANTAKARSA_SANDBOX_MEMORY_MB` set resource
   limits (zero lets the sandbox choose).
-- A missing binary, an old one lacking a required flag, or an unusable profile
-  refuses the launch. There is no unconfined fallback.
 
 Violation reporting is partial: a headless `agentbox run` does not emit
 `denied` events, so an empty `violations[]` does **not** mean nothing was
@@ -343,9 +336,9 @@ The host model follows [skills/antakarsa/SKILL.md](skills/antakarsa/SKILL.md)
 and drives the nine tools. Antakarsa itself parses no keywords, and the prompt
 reaches the child verbatim.
 
-- **Sandboxing is a server-level switch,** not a per-prompt one: start the
-  server with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment. The
-  plugin registers a plain `antakarsa mcp`, so the env var is the switch there.
+- **Sandboxing is a server-level switch,** not a per-prompt one: the OpenCode
+  v2 plugin registers a plain `antakarsa mcp`, so set `ANTAKARSA_SANDBOX=1` in
+  its environment ([Sandboxed run](#sandboxed-run-on-linux-or-wsl2)).
 - **Agent choice inside a host:** `create_task`'s `agent` argument wins over the
   server's `--agent`.
 - **Cost note:** a launched child loads your normal plugins (`agent_plugins:
@@ -363,10 +356,10 @@ reaches the child verbatim.
 | `wait` | Block until any listed task finishes or a timeout expires. |
 | `get-diff` | Show the reviewable diff of a task branch. |
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
-| `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
+| `merge-task` | Merge a reviewed task into its base branch through the gate ([Merge gate and safety](#merge-gate-and-safety)); `--refresh-base` refreshes a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
-| `events` | Stream task events as NDJSON with `--json`; `--follow` keeps streaming, `--since` resumes, `--from-end` starts after the newest, `--task-id` narrows, `--session` limits to one host session. |
+| `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all nine tools and task-log resources. |
 
@@ -383,8 +376,9 @@ All commands accept `--repo` (default `.`).
 It reads the same `.ak/` database as every other command, so no server is
 involved. `--task-id` narrows the stream, `--since <id>` resumes after the last
 record a reader saw, `--from-end` starts after the newest record so a live
-reader does not replay history, and `--follow` keeps streaming until
-interrupted; a repo with no database yet prints nothing. `lifecycle` records
+reader does not replay history, `--follow` keeps streaming until interrupted,
+and `--session` limits the stream to one host session; a repo with no database
+yet prints nothing. `lifecycle` records
 cover creation, agent start, merge, kill and the terminal `finished
 status=… outcome=…`, so a host can wait on that event instead of polling
 `get_status`.
@@ -404,8 +398,10 @@ This README claims only what the docs and recorded runs show (roadmap status
 - Merge gate, conflict check, guarded removal and resume, all covered by tests.
 - OpenCode v2 plugin registering MCP and rendering task toasts and a sidebar
   entry in a real TUI.
-- Sandbox contract v8 mechanics (env staging, directory seeding, persistent
-  home, writable paths, `/mnt` opt-in), demonstrated against a real agentbox.
+- Sandbox contract v8 mechanics: env staging, directory seeding, persistent
+  home and writable paths, each demonstrated against a real agentbox. The v8
+  `/mnt` opt-in is implemented and unit-tested, with no recorded real-agentbox
+  run yet.
 - Platforms: Linux, macOS, or everything inside WSL2 with the binary, plugin,
   repo and agent in the same environment. Cross-boundary setups (Windows Node
   with a WSL repo) are detected and refused. The sandbox is Linux/WSL2 only:
