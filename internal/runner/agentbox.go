@@ -68,6 +68,13 @@ type SandboxSpec struct {
 	// HOME. The directory is caller-owned: it lives outside the worktree
 	// and is never the host home itself.
 	PersistentHome string
+	// AllowMnt exposes /mnt to the sandbox (agentbox --allow-mnt). On WSL,
+	// agentbox masks /mnt, the view of every Windows drive, with a tmpfs
+	// unless this is set, so a worktree, repository or home under /mnt is
+	// unreachable. Allowing keeps /mnt read-only while the project, home
+	// and writable binds under it stay writable. It forwards
+	// ANTAKARSA_AGENTBOX_ALLOW_MNT.
+	AllowMnt bool
 	// Limits are the resource ceilings the sandbox applies to this task.
 	Limits Limits
 }

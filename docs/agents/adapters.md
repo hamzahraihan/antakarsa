@@ -238,6 +238,9 @@ or inside a hidden credential subtree). Contract v3–v7 mechanics:
   `[credentials.NAME]` entry. The shipped `opencode` profile allows only
   `opencode.ai`; custom provider hostnames belong in a data-file profile or in
   `ANTAKARSA_AGENTBOX_EXTRA_HOSTS` (widens every profile, hostnames only).
+  On WSL, `ANTAKARSA_AGENTBOX_ALLOW_MNT` exposes `/mnt` read-only (agentbox
+  `--allow-mnt`) instead of refusing a worktree, home or writable path under
+  it.
 - Runtimes that reserve a large virtual address space (Bun/JSC, the JVM) need
   `ANTAKARSA_SANDBOX_MEMORY_MB` raised, because agentbox caps virtual memory with
   `RLIMIT_AS`. `opencode` needs about a terabyte of address space (a few hundred

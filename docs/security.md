@@ -63,7 +63,9 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   (environment entries that are not valid variable names, read-only paths
   inside the worktree, and writable paths that are the filesystem root or
   the host home, inside the main working tree or the common git directory,
-  or inside a hidden credential subtree of the host home), and
+  or inside a hidden credential subtree of the host home, and a worktree,
+  home, git directory or writable path under `/mnt` on WSL unless
+  `ANTAKARSA_AGENTBOX_ALLOW_MNT` is set), and
   confines the command directory to the task worktree. Read-only profile
   paths under the host home are staged host-side (private temp directory,
   mode 0600) and copied into the sandbox `HOME` by a bootstrap wrapper
@@ -86,10 +88,12 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
   hostnames) widens a sandboxed profile's network allowlist for
   destinations a shipped profile cannot know, such as custom provider
   endpoints in the user's own agent configuration; an invalid value
-  refuses the launch. It invokes agentbox's published CLI:
+  refuses the launch. `ANTAKARSA_AGENTBOX_ALLOW_MNT` makes the runner pass
+  `--allow-mnt` on WSL, exposing `/mnt` read-only instead of refusing paths
+  under it. It invokes agentbox's published CLI:
   `agentbox run --project <worktree> --json --net <off|proxy>
   [--config <toml>] [--cpu-limit] [--memory-limit] [--timeout]
-  [--home-dir <dir>] [--writable-path <dir>]... -- <agent> ...`. Antakarsa's half is frozen in
+  [--home-dir <dir>] [--writable-path <dir>]... [--allow-mnt] -- <agent> ...`. Antakarsa's half is frozen in
   [docs/agentbox-contract.md](agentbox-contract.md); the stand-in tests prove
   that half, not the sandbox's. The real binary is not shipped, so no default
   install enforces a sandbox. One real run is recorded in the evidence page; an

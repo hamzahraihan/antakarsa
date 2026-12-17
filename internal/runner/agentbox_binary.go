@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/platform"
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
 
@@ -139,6 +140,11 @@ func seedEnvScript(assignments [][2]string) string {
 	return b.String()
 }
 
+// agentboxHidesPath reports whether agentbox masks path in its sandbox (a WSL
+// host hides /mnt unless --allow-mnt is passed). It is a variable so a test can
+// force the answer on any host; the WSL decision itself lives in platform.
+var agentboxHidesPath = platform.AgentboxHidesPath
+
 // Build implements Sandbox.
 func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec SandboxSpec) (agent.Command, error) {
 	if spec.Worktree == "" {
@@ -148,6 +154,10 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 		return agent.Command{}, err
 	}
 	if err := checkPersistentHome(spec); err != nil {
+		return agent.Command{}, err
+	}
+	allowMnt, err := checkAgentboxMounts(profile, spec)
+	if err != nil {
 		return agent.Command{}, err
 	}
 	// Read-only profile files under the host home are staged and copied into
@@ -215,6 +225,13 @@ func (s agentboxCLI) Build(cmd agent.Command, profile agent.Profile, spec Sandbo
 			return agent.Command{}, fmt.Errorf("runner: agentbox: create writable path %q: %w", path, err)
 		}
 		args = append(args, "--writable-path", path)
+	}
+	if allowMnt {
+		// Opt-in for a WSL host: without it agentbox masks /mnt before it
+		// changes into the project, so a worktree on a Windows drive could
+		// not even start. /mnt stays read-only; the project, home and
+		// writable-path binds under it are applied after the mask.
+		args = append(args, "--allow-mnt")
 	}
 	if seedDir != "" {
 		// Bootstrap wrapper: copy the staged files into the sandbox HOME,
@@ -720,6 +737,32 @@ func checkPersistentHome(spec SandboxSpec) error {
 	return nil
 }
 
+// checkAgentboxMounts refuses paths agentbox hides in its sandbox and reports
+// whether --allow-mnt is needed. On WSL, agentbox mounts a tmpfs over /mnt
+// (every Windows drive) unless AllowMnt is set, before it changes into the
+// project directory, so a worktree, home or git directory under /mnt would
+// fail to start. With AllowMnt the mask is skipped: /mnt is exposed read-only,
+// while the project, home and writable-path binds under it stay writable.
+// Non-WSL hosts hide nothing, so they never get the flag.
+func checkAgentboxMounts(profile agent.Profile, spec SandboxSpec) (bool, error) {
+	paths := []string{spec.Worktree, spec.PersistentHome, spec.CommonGitDir, spec.MainTree}
+	paths = append(paths, extraWritablePaths(profile, spec)...)
+	allow := false
+	for _, path := range paths {
+		if path == "" || !agentboxHidesPath(path) {
+			continue
+		}
+		if !spec.AllowMnt {
+			return false, fmt.Errorf(
+				"runner: agentbox: %q is under /mnt, which agentbox hides in a WSL sandbox; use a worktree root, repository and home on the Linux filesystem, or set ANTAKARSA_AGENTBOX_ALLOW_MNT=1 to expose /mnt read-only",
+				path,
+			)
+		}
+		allow = true
+	}
+	return allow, nil
+}
+
 // resolvedPath absolutizes path and resolves symlinks in the part that
 // exists, so two spellings of one directory compare equal.
 func resolvedPath(path string) string {
@@ -837,14 +880,14 @@ func (s agentboxCLI) FilterLine(stream Stream, line []byte) (Stream, []byte, boo
 // violation shape. It is not the Antakarsa tool contract; `doctor` reports
 // it as agentbox.contract_version. Bump it here and in that document
 // together.
-const AgentboxContractVersion = 7
+const AgentboxContractVersion = 8
 
 // requiredFlags are the agentbox flags the argv layout depends on. The list is
 // deliberately small: these are the flags a launch cannot work without, and
 // doctor checks them against the installed binary's help text so an upstream
 // rename is visible before a task runs.
 var requiredFlags = []string{
-	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path",
+	"--project", "--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path", "--allow-mnt",
 }
 
 // MissingFlags reports which required flags do not appear in a `run --help`

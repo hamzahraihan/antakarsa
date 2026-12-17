@@ -95,7 +95,7 @@ check loudly if the binary on `PATH` is too old, so check that first:
 ```bash
 export ANTAKARSA_AGENTBOX_BIN=/path/to/agentbox        # or put agentbox >= 0.5.0 on PATH
 export ANTAKARSA_SANDBOX_MEMORY_MB=1048576             # opencode/Bun needs a large RLIMIT_AS in demos
-./antakarsa doctor --json   # expect agentbox.found=true, flags_ok=true, contract_version=7
+./antakarsa doctor --json   # expect agentbox.found=true, flags_ok=true, contract_version=8
 
 ./antakarsa create-task --name add-auth --agent opencode --sandbox --timeout 1200 \
   --prompt "ulw add auth: ..." --json
@@ -111,7 +111,10 @@ read the host read-only, and cannot commit — Antakarsa commits from outside
 after a clean exit. A missing agentbox or an unusable profile refuses the
 launch; it never silently falls back to an unsandboxed run. Custom provider
 hostnames go in a data-file profile's `network_hosts`, or widen every profile
-at launch with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`.
+at launch with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`. In WSL, a
+sandboxed launch with the worktree, repo or home under `/mnt` (a Windows
+drive) needs `ANTAKARSA_AGENTBOX_ALLOW_MNT=1`: agentbox hides `/mnt` unless
+told otherwise, and the opt-in exposes it read-only.
 
 ## From a host agent
 

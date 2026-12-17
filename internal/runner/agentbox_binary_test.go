@@ -287,6 +287,95 @@ func TestAgentboxCLIWritablePaths(t *testing.T) {
 	}
 }
 
+// TestAgentboxCLIMntVisibility pins the WSL /mnt rule: every path agentbox
+// would mask (worktree, persistent home, common git dir, main tree, extra
+// writable path) refuses the launch unless AllowMnt is set, and then
+// --allow-mnt appears exactly once, just before the `--` separator. The
+// platform decision is stubbed: this test pins Build's use of it, not WSL
+// detection itself.
+func TestAgentboxCLIMntVisibility(t *testing.T) {
+	original := agentboxHidesPath
+	t.Cleanup(func() { agentboxHidesPath = original })
+	// Match /mnt at any depth: a Windows test host resolves a Unix-style
+	// path under its current drive, so the stub must still recognise it.
+	agentboxHidesPath = func(path string) bool {
+		return strings.Contains(filepath.ToSlash(path), "/mnt/")
+	}
+
+	sbx := agentboxCLI{binary: "agentbox"}
+	cmd := agent.Command{Path: "true", Dir: t.TempDir()}
+	wt := t.TempDir()
+
+	refusals := map[string]SandboxSpec{
+		"worktree":        {Worktree: "/mnt/repo/wt"},
+		"persistent home": {Worktree: wt, PersistentHome: "/mnt/home/agent"},
+		"common git dir":  {Worktree: wt, CommonGitDir: "/mnt/repo/.git"},
+		"main tree":       {Worktree: wt, MainTree: "/mnt/repo"},
+	}
+	for name, spec := range refusals {
+		t.Run(name+" refused", func(t *testing.T) {
+			_, err := sbx.Build(cmd, agent.Profile{}, spec)
+			if err == nil || !strings.Contains(err.Error(), "under /mnt") || !strings.Contains(err.Error(), "ANTAKARSA_AGENTBOX_ALLOW_MNT") {
+				t.Fatalf("Build error = %v, want a /mnt refusal naming ANTAKARSA_AGENTBOX_ALLOW_MNT", err)
+			}
+		})
+	}
+
+	t.Run("extra writable path refused", func(t *testing.T) {
+		extra := filepath.Join(t.TempDir(), "mnt", "state")
+		_, err := sbx.Build(cmd, agent.Profile{WritablePaths: []string{extra}}, SandboxSpec{Worktree: wt, Home: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "under /mnt") || !strings.Contains(err.Error(), "ANTAKARSA_AGENTBOX_ALLOW_MNT") {
+			t.Fatalf("Build error = %v, want a /mnt refusal naming ANTAKARSA_AGENTBOX_ALLOW_MNT", err)
+		}
+	})
+
+	t.Run("allow-mnt once when a path is hidden", func(t *testing.T) {
+		wrapped, err := sbx.Build(cmd, agent.Profile{}, SandboxSpec{Worktree: "/mnt/repo/wt", AllowMnt: true})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if count := countArg(wrapped.Args, "--allow-mnt"); count != 1 {
+			t.Fatalf("args = %v, want --allow-mnt exactly once", wrapped.Args)
+		}
+		if at, sep := indexOf(wrapped.Args, "--allow-mnt"), indexOf(wrapped.Args, "--"); at != sep-1 {
+			t.Errorf("args = %v, want --allow-mnt immediately before --", wrapped.Args)
+		}
+	})
+
+	t.Run("no allow-mnt when nothing is hidden", func(t *testing.T) {
+		wrapped, err := sbx.Build(cmd, agent.Profile{}, SandboxSpec{Worktree: t.TempDir(), AllowMnt: true})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		if indexOf(wrapped.Args, "--allow-mnt") >= 0 {
+			t.Errorf("args = %v, want no --allow-mnt without a hidden path", wrapped.Args)
+		}
+	})
+
+	t.Run("ordinary spec unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		wrapped, err := sbx.Build(cmd, agent.Profile{}, SandboxSpec{Worktree: dir})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		want := []string{"run", "--project", dir, "--json", "--net", "off", "--", "true"}
+		if !slicesEqual(wrapped.Args, want) {
+			t.Errorf("args = %v, want %v", wrapped.Args, want)
+		}
+	})
+}
+
+// countArg counts exact occurrences of flag in args.
+func countArg(args []string, flag string) int {
+	count := 0
+	for _, arg := range args {
+		if arg == flag {
+			count++
+		}
+	}
+	return count
+}
+
 // TestAgentboxCLIWritesAProxyConfigForNetworkHosts pins that hosts become an
 // exact proxy allowlist in a private file outside the worktree, removed by
 // Cleanup.
@@ -1168,11 +1257,11 @@ func TestIsViolationIsAnAliasForParseViolation(t *testing.T) {
 
 func TestMissingFlagsChecksTheFrozenSet(t *testing.T) {
 	full := "usage: agentbox run --project <PROJECT> --json --net <on|off|install|proxy> " +
-		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> --home-dir <DIR> --writable-path <DIR> -- <COMMAND>..."
+		"--timeout <SECONDS> --cpu-limit <SECONDS> --memory-limit <BYTES> --home-dir <DIR> --writable-path <DIR> --allow-mnt -- <COMMAND>..."
 	if missing := MissingFlags(full); len(missing) != 0 {
 		t.Fatalf("MissingFlags = %v, want none", missing)
 	}
-	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path"}
+	want := []string{"--json", "--net", "--timeout", "--cpu-limit", "--memory-limit", "--home-dir", "--writable-path", "--allow-mnt"}
 	if got := MissingFlags("usage: agentbox run --project <PROJECT>"); !slicesEqual(got, want) {
 		t.Fatalf("MissingFlags = %v, want %v", got, want)
 	}

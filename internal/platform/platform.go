@@ -49,3 +49,44 @@ func isWSLPath(path string) bool {
 		strings.HasPrefix(lower, "//wsl.localhost/") ||
 		strings.HasPrefix(lower, "/mnt/")
 }
+
+// readProcVersion reads /proc/version, the file agentbox's WSL detection
+// inspects. It is a variable so a test can force the decision on any host.
+var readProcVersion = func() string {
+	data, err := os.ReadFile("/proc/version")
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// WSL reports whether the process runs inside WSL, by the same /proc/version
+// test agentbox uses. The sandbox's /mnt masking follows agentbox's decision,
+// so ours has to match it.
+func WSL() bool {
+	return wslFrom(runtime.GOOS, readProcVersion())
+}
+
+// wslFrom is WSL with the host facts passed in: a Linux kernel whose version
+// string names Microsoft. It mirrors agentbox's wsl_detected (case-insensitive
+// "microsoft"), so a plain Linux kernel is never mistaken for WSL.
+func wslFrom(goos, versionText string) bool {
+	return goos == "linux" && strings.Contains(strings.ToLower(versionText), "microsoft")
+}
+
+// AgentboxHidesPath reports whether agentbox masks path inside its sandbox: on
+// WSL it mounts a tmpfs over /mnt, WSL's view of the Windows drives, unless
+// --allow-mnt is passed, and does so before changing into the project
+// directory. A worktree, repository or home under /mnt is then unreachable
+// unless the caller opts in.
+func AgentboxHidesPath(path string) bool {
+	return WSL() && underMnt(path)
+}
+
+// underMnt reports whether path is /mnt or lies inside it. The prefix test is
+// separator-safe, so /mntx is not under /mnt, and case-sensitive, matching the
+// Linux path the sandbox sees.
+func underMnt(path string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(path))
+	return cleaned == "/mnt" || strings.HasPrefix(cleaned, "/mnt/")
+}

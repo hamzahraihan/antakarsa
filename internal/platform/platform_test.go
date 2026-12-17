@@ -1,6 +1,9 @@
 package platform
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestIsWSLPathRecognisesCrossBoundaryRoots(t *testing.T) {
 	crossBoundary := []string{
@@ -65,5 +68,75 @@ func TestReasonComposesRefusalSentence(t *testing.T) {
 	want := "cross-boundary setup refused: Windows host with a WSL repository; run the binary, plugin and repo in one environment"
 	if got := Reason(crossBoundaryDetail); got != want {
 		t.Fatalf("Reason(%q) = %q, want %q", crossBoundaryDetail, got, want)
+	}
+}
+
+// TestWSLFromMirrorsAgentboxDetection pins the /proc/version decision agentbox
+// makes: only a Linux kernel whose version text names Microsoft is WSL, and the
+// match is case-insensitive.
+func TestWSLFromMirrorsAgentboxDetection(t *testing.T) {
+	cases := []struct {
+		name    string
+		goos    string
+		version string
+		want    bool
+	}{
+		{"wsl-kernel", "linux", "Linux version 6.18.58.1-microsoft-standard-WSL2 (gcc ...)", true},
+		{"wsl-kernel-capitalised", "linux", "Linux version 5.15.90.1-Microsoft-standard-WSL2 (gcc ...)", true},
+		{"plain-linux", "linux", "Linux version 6.8.0-45-generic (buildd@lcy02) ...", false},
+		{"windows-host", "windows", "Linux version 6.18.58.1-microsoft-standard-WSL2", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := wslFrom(tc.goos, tc.version); got != tc.want {
+				t.Fatalf("wslFrom(%q, %q) = %t, want %t", tc.goos, tc.version, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnderMntIsSeparatorSafe pins the /mnt classification: /mnt itself and any
+// path inside it match, while a sibling with the same prefix (/mntx) does not.
+func TestUnderMntIsSeparatorSafe(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/mnt", true},
+		{"/mnt/", true},
+		{"/mnt/g/repo", true},
+		{"/mnt/g/../x", true},
+		{"/mntx/repo", false},
+		{"/home/dev/repo", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := underMnt(tc.path); got != tc.want {
+			t.Errorf("underMnt(%q) = %t, want %t", tc.path, got, tc.want)
+		}
+	}
+}
+
+// TestAgentboxHidesPathFollowsWSLAndMnt overrides the /proc/version seam: on a
+// WSL host /mnt is hidden, elsewhere it is not. Only a Linux host can be WSL, so
+// the host-dependent half is skipped where GOOS cannot be forced.
+func TestAgentboxHidesPathFollowsWSLAndMnt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("WSL() is only true on a Linux host; the wslFrom table covers the decision")
+	}
+	original := readProcVersion
+	t.Cleanup(func() { readProcVersion = original })
+
+	readProcVersion = func() string { return "Linux version 6.18.58.1-microsoft-standard-WSL2" }
+	if !AgentboxHidesPath("/mnt/g/repo") {
+		t.Error("a WSL host should hide a path under /mnt")
+	}
+	if AgentboxHidesPath("/home/dev/repo") {
+		t.Error("a path outside /mnt is never hidden")
+	}
+
+	readProcVersion = func() string { return "Linux version 6.8.0-45-generic" }
+	if AgentboxHidesPath("/mnt/g/repo") {
+		t.Error("a plain Linux host does not hide /mnt")
 	}
 }
