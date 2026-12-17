@@ -1,72 +1,240 @@
 # Antakarsa
 
-Antakarsa gives every AI coding task its own git worktree and branch, and brings
-the result back safely. It does not care which agent or orchestrator does the
-work. The core is Go; host bindings are TypeScript shims under `packages/` and
-`claude-plugin/`.
+**Git worktrees were built for humans. Antakarsa is the worktree lifecycle built for AI agents.**
 
-The core, the stdio MCP server, the host skills and the real-agent adapters are
-implemented and tested. Every launched agent runs through the `Direct` runner
-by default; opting in with `--sandbox` (per task on the CLI, or `ANTAKARSA_SANDBOX=1`
-/ `--sandbox` on the MCP server) runs it through the `Agentbox` runner instead.
-The `claude`, `gemini` and `opencode` adapters are built in, and any
-other headless agent is added with a data file in `agents/`. The agentbox binary
-is **not** bundled with an Antakarsa release: install `agentbox` ≥ 0.5.0 separately
-(from the [agentbox releases](https://github.com/hamzahraihan/agentbox/releases))
-and `antakarsa doctor` verifies it against the frozen contract (v7) before the
-first sandboxed launch. The built-in `opencode` adapter has run end to end under
-`--sandbox` with its shipped profile
-([evidence](docs/evidence/2026-12-09-agentbox-builtin-opencode.md)); the `claude`
-profile is sandbox-accepted (its env keys are staged into the sandbox, contract
-v5) but a real paid Claude run has not been demonstrated yet. Without agentbox,
-the merge gate is the safety boundary. The OpenCode v2 host plugin lives in
-`packages/opencode-v2-plugin` and turns `antakarsa events` into toasts and a
-sidebar entry; `attach` is not enabled for any host. See
-[docs/agents/adapters.md](docs/agents/adapters.md) and
+One Go binary that gives every AI coding task its own git worktree and branch,
+supervises the agent working inside it, and brings the result back through a
+merge gate. It does not care which agent or orchestrator does the work.
+
+- **Parallel, not serial.** Every task gets its own worktree, branch and SQLite
+  record, so two agents can work one repo at once.
+- **Supervised, not fire-and-forget.** The child runs headless with a timeout, a
+  concurrency cap and a recursion guard; `wait`, `events`, `get-status` and task
+  logs tell you what happened.
+- **A merge gate, not a blind merge.** `get-diff` shows the reviewable change,
+  `check-conflicts` uses `git merge-tree` without touching a tree, and
+  `merge-task` needs `--confirm`, a clean check and a non-empty diff.
+- **No agent lock-in.** Built-in adapters for Claude Code, Gemini CLI and
+  OpenCode v2, a scripted `fake` agent, and any headless CLI through a JSON file.
+- **A sandbox when you ask for one.** `--sandbox` runs the agent under
+  `agentbox` with the worktree as its primary writable directory. Opt-in, never
+  a silent default.
+
+## The 30-second version
+
+From a host agent that has the MCP server registered:
+
+```text
+you   › use antakarsa, ulw add auth
+host  › create_task(name="add-auth", prompt="ulw add auth")   →  t_7be27… · .ak/worktree-add-auth · ak/add-auth
+        wait → get_diff → check_conflicts → merge_task(confirm)
+```
+
+From a shell, with the scripted `fake` agent (no tokens, no network):
+
+```bash
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name alpha --prompt "change alpha" --json
+./antakarsa wait --task-ids <id> --timeout 60 --json
+./antakarsa get-diff --task-id <id> --stat --json
+./antakarsa merge-task --task-id <id> --confirm --json
+```
+
+The full replay is in [docs/demo.md](docs/demo.md).
+
+## The problem
+
+**A worktree is a directory. An agent task is a process.**
+
+`git worktree add` gives you a second checkout and nothing else: no process to
+supervise, no record of what happened, no gate before the merge. Running AI
+agents on top of it means doing all of this by hand:
+
+- Picking paths and branch names, then remembering which worktree is which.
+- Launching the agent, waiting for it, and polling its output yourself.
+- Having no record of whether it crashed, timed out, was killed, or what it cost.
+- Merging blind, then discovering the conflict in your own working tree.
+- Force-deleting a worktree and losing work you meant to keep.
+- Relearning each agent's flags, exit codes and event format.
+- Hoping the agent does not write to your main tree, your `.git` or your
+  credentials.
+
+Antakarsa is that missing lifecycle layer: create, supervise, observe, review,
+gate, merge, clean up.
+
+## Traditional `git worktree` vs Antakarsa
+
+| | `git worktree` alone | Antakarsa |
+|---|---|---|
+| **Setup** | You choose the path and branch, and clean up later | `create-task` slugs the name, creates `.ak/worktree-{name}` and branch `ak/{name}`, records it in SQLite, and appends `.ak/` to `.gitignore` |
+| **Launching the agent** | `cd` in and start it yourself, with each agent's own flags | The supervisor launches the adapter headless in the worktree; the prompt is passed verbatim |
+| **Tracking state** | Scrollback and memory | SQLite status and outcome (`clean_exit`, `nonzero_exit`, `crashed`, `timed_out`, `killed`), exit code, tokens/cost when the adapter reports them |
+| **Parallelism** | As many as you can juggle | Per-task isolation, concurrency cap (default 2), recursion guard |
+| **Review and conflict check** | `git diff` by hand; merge and find out | `get-diff` against the base; `check-conflicts` via `git merge-tree`, touching nothing |
+| **Merging** | `git merge`, conflicts land in your tree | `merge-task --confirm` after the gate; `--refresh-base` only when asked |
+| **Cleanup safety** | `git worktree remove --force` and hope | `kill-task` refuses a dirty or unmerged worktree without `--force` |
+| **Any-agent support** | Whatever you type | Built-in adapters plus a generic data-file adapter |
+| **Sandboxing** | None | Opt-in `agentbox` sandbox (`--sandbox`) |
+| **Host / MCP integration** | None | Stdio MCP server with 9 tools, an OpenCode v2 plugin and host skills |
+
+## How it works
+
+1. **Create.** `create-task` (or MCP `create_task`) makes the worktree, branch
+   and a SQLite row, then returns immediately with the task ID, path, branch,
+   mode and status.
+2. **Launch.** A detached supervisor starts the chosen adapter headless with
+   its working directory set to the worktree. The prompt goes in byte for byte:
+   `ulw` and any other orchestrator keyword are never parsed or stripped.
+3. **Observe.** `wait` returns when any listed task finishes (the only call
+   that blocks on agent work). `events` streams lifecycle records, `get-status`
+   reports state and outcome, and task logs are on the CLI and as the MCP
+   resource `antakarsa://task/<task_id>/log`.
+4. **Commit.** On a clean exit, Antakarsa stages and commits the agent's
+   changes on the task branch from outside the agent process.
+5. **Review.** `get-diff` shows the diff against the base branch.
+   `check-conflicts` asks `git merge-tree` whether it would merge cleanly,
+   without changing any working tree.
+6. **Gate.** `merge-task --confirm` refuses a running task, a conflicted one or
+   an empty diff. By default only the base ref moves; `--refresh-base` also
+   fast-forwards a checked-out base when safe, and warns when it cannot.
+7. **Clean up or continue.** `kill-task --confirm` stops and removes a task
+   (`--force` for dirty or unmerged work). `resume-task` continues a finished
+   session in the same worktree.
+
+```text
+ create-task ─▶ .ak/worktree-{name} · ak/{name} · SQLite row
+      ▼
+ supervisor ─▶ agent (headless, prompt verbatim, timeout, cap, depth guard)
+      ├─ wait / events / get-status / log
+      ▼
+ get-diff ─▶ check-conflicts ─▶ merge-task --confirm [--refresh-base]
+      └─ kill-task --confirm [--force] · resume-task
+```
+
+### Two modes: `launch` and `attach`
+
+- **`launch`** (default) is the universal baseline: Antakarsa starts the agent,
+  supervises the process, owns the commit and is the only mode that can be
+  sandboxed.
+- **`attach`** starts nothing. It records a task while the host session works
+  in the worktree itself: status `attached`, no process, PID or timeout, and
+  removal always needs `--force` because it may be a live session's directory.
+  Antakarsa cannot confine a host it did not start, so `attach` is **never**
+  sandboxed.
+
+`attach` is **unverified for every host** today: a host write guard has to stop
+subagents and the shell tool, and no observed guard does both. Skills use
+`launch` until a binding is proven. See [docs/host-matrix.md](docs/host-matrix.md).
+
+## Features today
+
+### Workspace lifecycle
+
+- One worktree and branch per task: `.ak/worktree-{name}`, `ak/{name}`, recorded
+  in SQLite, the source of truth for mode, PID, session ID and status.
+- Names are slugged and validated (no separators, `..` or leading dashes), and
+  every path is resolved with symlinks evaluated and checked inside its root
+  before any create, delete or merge.
+- `.ak/` is appended to the project's `.gitignore` on first use as an
+  uncommitted main-tree edit; `create-task` reports a `gitignore_warning` when
+  that could not be done.
+- `--repo` selects the repository (default `.`), and `ANTAKARSA_WORKTREE_ROOT`
+  moves the worktree root when a caller wants it elsewhere.
+- `resume-task` continues a recorded agent session in the same worktree and
+  branch, with a new or reused timeout.
+
+### Supervision and observability
+
+- Detached supervisor, per-task timeout, global concurrency cap (default 2,
+  `ANTAKARSA_MAX_CONCURRENT`) and a per-session task limit.
+- Recursion guard: a launched child gets `ANTAKARSA_DEPTH=1` and cannot create
+  nested tasks.
+- `agent_plugins` is `inherit` by default (the child loads your normal plugins)
+  or `none` where the adapter supports it.
+- `get-status` separates clean exit, non-zero exit, crash, timeout and kill, and
+  reports exit code, reason, and tokens/cost when the adapter reports usage.
+- Task logs from the CLI and as MCP resources; `events` streams NDJSON
+  (`--task-id`, `--since`, `--from-end`, `--follow`, `--session`) with lifecycle
+  records for create, start, merge, kill and the terminal `finished …`, so a
+  host waits on an event instead of polling.
+
+### Merge gate and safety
+
+- Antakarsa commits from outside after a clean exit; launched agents do not
+  commit by default.
+- Every commit on a task branch is treated as untrusted.
+- `merge-task` requires `--confirm`, a clean conflict check and a non-empty
+  diff, and refuses a running task.
+- Default merge moves only the base ref. `--refresh-base` fast-forwards a
+  checked-out base only when safe and warns otherwise; without it, the
+  checkout may stay stale.
+- `kill-task` requires `--confirm` and refuses a dirty or unmerged worktree
+  without `--force`.
+- No shell strings: children spawn through `os/exec` with an argv slice.
+- Exit codes: `0` success, `1` error, `2` invalid input, `3` merge conflict,
+  `4` failed merge checks.
+
+### Agent-agnostic by design
+
+- Built-in adapters: `claude` (Claude Code), `gemini` (Gemini CLI) and
+  `opencode` (**OpenCode v2 only**), plus the scripted `fake` agent.
+- Generic adapter: drop a JSON definition into the user agents directory
+  (`ANTAKARSA_AGENTS_DIR`, default `<UserConfigDir>/antakarsa/agents`) and run
+  any headless CLI agent without a Go change. The repo's own `agents/` is only
+  read with `ANTAKARSA_ALLOW_REPO_AGENTS=1`, because a cloned repo must not get
+  to name a program to run.
+- Selection: per-task `agent` > server `--agent` > `ANTAKARSA_AGENT` > `fake`.
+  An unknown name fails before a worktree exists.
+- `ANTAKARSA_AGENT_BIN_<NAME>` points a built-in adapter at a specific
+  executable (for example `ANTAKARSA_AGENT_BIN_OPENCODE`) when `PATH` holds a
+  shim or a second install.
+- The core has no agent-specific logic: adapters build the command, parse
+  output into Antakarsa's own event type, and report detection.
+
+### Optional sandbox
+
+`--sandbox` per task, or `ANTAKARSA_SANDBOX=1` / `--sandbox` on the MCP server,
+runs the agent through the `Agentbox` runner. The `Direct` runner is the
+default and **is not a sandbox**. A missing, too-old or profile-less agentbox
+refuses the launch; it never silently downgrades to an unsandboxed run. Details
+in [Sandboxed run](#sandboxed-run-on-linux-or-wsl2) below and
 [docs/security.md](docs/security.md).
 
-## Build
+### Host integration
+
+- `antakarsa mcp`: stdio MCP server with all nine tools and task-log resources.
+  It answers `initialize` before the database or git (about 40 ms), so a
+  headless host does not drop it.
+- The OpenCode v2 plugin
+  ([packages/opencode-v2-plugin](packages/opencode-v2-plugin)) registers the MCP
+  server and renders task toasts and a sidebar summary from the event stream,
+  observed in a real TUI.
+- The Pi plugin ([packages/pi-plugin](packages/pi-plugin)) exports event-stream
+  pieces (`startEventStream`, `parseEventLine`, `indicatorFor`) to render.
+- Host skills: [skills/antakarsa/SKILL.md](skills/antakarsa/SKILL.md) and
+  [skills/opencode/SKILL.md](skills/opencode/SKILL.md); the Claude Code plugin
+  carries a copy of the canonical skill.
+
+## Use cases
+
+- **Race agents on one task.** Separate worktrees, compare diffs, merge the best.
+- **Let an orchestrator run inside the child.** `ulw` reaches the launched agent
+  untouched, so its own skills and subagents work in the worktree.
+- **Sandbox risky or untrusted work.** The agent is confined to the worktree
+  while your host tree and git directory stay read-only.
+- **Run long tasks in the background.** Check in through `events` or task logs.
+- **Rehearse for free.** The `fake` agent runs the whole workflow, no tokens, no
+  network.
+
+## Quickstart
+
+Prerequisites: Go, `git`, and a git repository with at least one commit.
 
 ```bash
 go build -o antakarsa ./cmd/antakarsa
 ```
 
 Every command supports `--json` and writes exactly one JSON document to stdout;
-logs go to stderr.
-
-## Install
-
-A release is a directory with static binaries for linux, macOS and windows on
-amd64 and arm64, their archives, the two plugin packages and a `SHA256SUMS`
-manifest covering every artifact:
-
-```bash
-node scripts/release.mjs --version 1.14.0
-node scripts/release.mjs --version 1.14.0 --verify dist/1.14.0
-node scripts/install.mjs --from dist/1.14.0 --to ~/.local/antakarsa
-```
-
-The installer verifies checksums before writing, refuses a mismatch without
-leaving a partial package, and places a launcher next to the bundled platform
-binary. The binary is chosen from `ANTAKARSA_BIN`, then the bundled platform
-package, then `PATH`; `antakarsa doctor` reports which path won and why, whether
-an `agentbox` sandbox binary is available, which frozen agentbox contract
-version Antakarsa will drive it with, and whether its `run --help` still
-advertises the flags Antakarsa passes. See
-[docs/install.md](docs/install.md) for the layout and the version rules, and
-[docs/security.md](docs/security.md) for what the current runner does and does
-not confine.
-
-## Demo
-
-[docs/demo.md](docs/demo.md) is a recorded run of the whole workflow against the
-scripted `fake` agent: three tasks in parallel, two merges, one detected
-conflict, and the guarded removal of the conflicted worktree. No tokens, no
-network.
-
-## Quickstart
-
-Run these in a git repository with at least one commit:
+logs go to stderr. Then, in a scratch repo:
 
 ```bash
 # Create three tasks. The default concurrency cap is 2; raise it for the demo.
@@ -87,10 +255,41 @@ ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do
 ./antakarsa kill-task --task-id <id3> --confirm --force --json
 ```
 
-## Sandboxed run with a real agent (Linux / WSL2)
+The fake agent writes `result.txt` in its worktree; everything else is the real
+CLI, worktrees, SQLite state and merge gate. The scenario is pinned by
+`TestThreeTasksTwoMergesAndAConflict` and narrated in
+[docs/demo.md](docs/demo.md).
 
-`--sandbox` needs an `agentbox` ≥ 0.5.0 (see above); `doctor` fails the flag
-check loudly if the binary on `PATH` is too old, so check that first:
+Check what your machine has:
+
+```bash
+./antakarsa doctor --json
+```
+
+`doctor` reports the chosen binary and why, binary and contract versions, git
+version, every detected adapter with its version and supported modes, and the
+`agentbox` sandbox binary with its pinned flag check.
+
+### Choosing a real agent
+
+```bash
+./antakarsa create-task --name add-auth --agent opencode --prompt "use antakarsa, ulw add auth" --json
+ANTAKARSA_AGENT=claude ./antakarsa create-task --name fix-bug --prompt "fix the failing test" --json
+```
+
+A per-task `--agent` wins over `ANTAKARSA_AGENT`. Built-in names are `claude`,
+`gemini` and `opencode`; a data-file agent uses its JSON name. Real agents cost
+real tokens. When `PATH` resolves the wrong executable, set
+`ANTAKARSA_AGENT_BIN_<NAME>` to the one to run. Adapter flags and completion
+rules: [docs/agents/adapters.md](docs/agents/adapters.md).
+
+## Sandboxed run on Linux or WSL2
+
+`agentbox` is **not bundled**: install `agentbox` ≥ 0.5.0 separately (from the
+[agentbox releases](https://github.com/hamzahraihan/agentbox/releases)) and put
+it on `PATH` or point `ANTAKARSA_AGENTBOX_BIN` at it. Antakarsa drives it through
+a frozen interface contract (currently v8,
+[docs/agentbox-contract.md](docs/agentbox-contract.md)).
 
 ```bash
 export ANTAKARSA_AGENTBOX_BIN=/path/to/agentbox        # or put agentbox >= 0.5.0 on PATH
@@ -106,63 +305,53 @@ export ANTAKARSA_SANDBOX_MEMORY_MB=1048576             # opencode/Bun needs a la
 ./antakarsa merge-task --task-id <id> --confirm --refresh-base --json
 ```
 
-Inside the sandbox the agent can write its worktree (and its profile's paths),
-read the host read-only, and cannot commit — Antakarsa commits from outside
-after a clean exit. A missing agentbox or an unusable profile refuses the
-launch; it never silently falls back to an unsandboxed run. Custom provider
-hostnames go in a data-file profile's `network_hosts`, or widen every profile
-at launch with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`. In WSL, a
-sandboxed launch with the worktree, repo or home under `/mnt` (a Windows
-drive) needs `ANTAKARSA_AGENTBOX_ALLOW_MNT=1`: agentbox hides `/mnt` unless
-told otherwise, and the opt-in exposes it read-only.
+Inside the sandbox:
+
+- The **worktree is writable**; the host root, main tree and your home are
+  read-only, and the common git directory is readable but not writable.
+  `git status`/`diff`/`log` work; `git add`, commits, branch changes and hook or
+  config edits are blocked. **Antakarsa commits from outside.**
+- Each agent keeps a persistent sandbox `HOME` at
+  `<worktree-root>/sandbox-home/<agent>` across runs. Extra profile writable
+  directories are bound at their real paths (`--writable-path`), and read-only
+  credentials are staged one file at a time, never as your whole home.
+- Network egress is an allowlist taken from the agent's profile. Widen it for a
+  custom provider with `ANTAKARSA_AGENTBOX_EXTRA_HOSTS=host1,host2`.
+- In WSL, a worktree, repo or home under `/mnt` needs
+  `ANTAKARSA_AGENTBOX_ALLOW_MNT=1`; agentbox otherwise hides `/mnt`, and the
+  opt-in exposes it read-only.
+- `ANTAKARSA_SANDBOX_CPUS` and `ANTAKARSA_SANDBOX_MEMORY_MB` set resource
+  limits (zero lets the sandbox choose).
+- A missing binary, an old one lacking a required flag, or an unusable profile
+  refuses the launch. There is no unconfined fallback.
+
+Violation reporting is partial: a headless `agentbox run` does not emit
+`denied` events, so an empty `violations[]` does **not** mean nothing was
+blocked. Treat it as evidence, not a ledger. Full boundary:
+[docs/security.md](docs/security.md).
 
 ## From a host agent
 
-Register the MCP server with your host — command `antakarsa`, argument `mcp`
-(the OpenCode v2 plugin in `packages/opencode-v2-plugin` does this for you) —
-then prompt the host naturally, e.g. "use antakarsa, sandbox: add auth". The
-host model follows `skills/antakarsa/SKILL.md` and drives the nine MCP tools;
-Antakarsa itself parses no keywords, and the prompt reaches the child verbatim.
-Sandboxing is a **server-level** switch, not a per-prompt one: start the server
-with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment (the plugin
-registers a plain `antakarsa mcp`, so the env var is the switch there). Without
-MCP, any agent with shell access can run the CLI commands above directly.
+Register the MCP server with the host using command `antakarsa` and argument
+`mcp` (the OpenCode v2 plugin does this for you), then ask naturally:
 
-`create-task` also accepts `--mode attach`, which records the task without
-starting a process. An attached worktree may be a live session, so removing it
-always needs `--force`. Only `launch` mode can be sandboxed.
+```text
+use antakarsa, add auth
+```
 
-The launched agent is chosen per task with `create_task`'s `agent` argument, or
-for every task with `--agent <name>` or `ANTAKARSA_AGENT`; without any of them,
-the scripted `fake` agent runs. Built-in adapters are `claude`, `gemini` and
-`opencode`; any other headless agent is added by dropping a JSON definition into `agents/`
-(or `ANTAKARSA_AGENTS_DIR`) and selecting it by name; `doctor` lists every
-adapter it finds with its version and whether it accepts `agent_plugins=none`.
-A name that does not exist fails before a worktree is created, and the
-per-task `agent` wins over the server default. When `PATH` holds the wrong file
-for a built-in adapter — an npm shim on Windows, a second install — set
-`ANTAKARSA_AGENT_BIN_<NAME>` (for example `ANTAKARSA_AGENT_BIN_OPENCODE`) to the
-executable to run; see [docs/agents/adapters.md](docs/agents/adapters.md).
+The host model follows [skills/antakarsa/SKILL.md](skills/antakarsa/SKILL.md)
+and drives the nine tools. Antakarsa itself parses no keywords, and the prompt
+reaches the child verbatim.
 
-Launching a real agent costs real tokens. A launched child also loads the user's
-normal plugins, so an orchestrator works inside the worktree; its
-own subagents multiply cost and are not counted against the concurrency cap.
-
-To drive Antakarsa from an MCP host, register the server with command
-`antakarsa` and argument `mcp`, then follow `skills/antakarsa/SKILL.md`. The
-host-facing skills are `skills/antakarsa/SKILL.md` and
-`skills/opencode/SKILL.md`; the Claude Code plugin carries a copy of the
-canonical skill (`claude-plugin/skills/antakarsa/SKILL.md`, tool table
-abbreviated). Task logs are MCP resources at
-`antakarsa://task/<task_id>/log`.
-
-The fake agent writes a file named `result.txt` in its worktree. Antakarsa
-commits that change on the task branch after the agent exits successfully; the
-merge gate then checks for conflicts and a non-empty diff before advancing the
-base branch. By default only the base ref moves and no working tree is touched.
-With `refresh_base: true`, a checked-out base branch is fast-forwarded so its
-files match; if local changes block the fast-forward, the ref still advances and
-the result carries a warning naming the stale checkout.
+- **Sandboxing is a server-level switch,** not a per-prompt one: start the
+  server with `--sandbox` or set `ANTAKARSA_SANDBOX=1` in its environment. The
+  plugin registers a plain `antakarsa mcp`, so the env var is the switch there.
+- **Agent choice inside a host:** `create_task`'s `agent` argument wins over the
+  server's `--agent`.
+- **Cost note:** a launched child loads your normal plugins (`agent_plugins:
+  inherit`), so an orchestrator works in the worktree; its own subagents
+  multiply token cost and are not counted against the concurrency cap.
+- Without MCP, any agent with shell access can run the CLI directly.
 
 ## Commands
 
@@ -176,13 +365,12 @@ the result carries a warning naming the stale checkout.
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch with `--confirm`, refreshing a checked-out base when safe. |
 | `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
-| `resume-task` | Resume a finished launch task in its worktree by continuing its agent session; `--prompt` overwrites the stored prompt, `--timeout` 0 reuses the stored timeout. |
-| `events` | Stream task events as NDJSON with `--json`, resuming from `--since`; `--follow` keeps streaming; `--session` limits the stream to one host session. |
+| `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
+| `events` | Stream task events as NDJSON with `--json`; `--follow` keeps streaming, `--since` resumes, `--from-end` starts after the newest, `--task-id` narrows, `--session` limits to one host session. |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
 | `mcp` | Serve MCP over stdio with all nine tools and task-log resources. |
 
-All commands accept `--repo` (default `.`). Exit codes: 0 success, 1 error, 2
-invalid input, 3 merge conflict, 4 failed merge checks.
+All commands accept `--repo` (default `.`).
 
 ## Task events
 
@@ -192,14 +380,65 @@ invalid input, 3 merge conflict, 4 failed merge checks.
 {"id":7,"task_id":"t_abc","seq":3,"at":"2026-12-05T10:00:00.123456789Z","kind":"lifecycle","message":"finished status=completed outcome=clean_exit"}
 ```
 
-It reads the same `.ak/` database as the other commands, so no server is
+It reads the same `.ak/` database as every other command, so no server is
 involved. `--task-id` narrows the stream, `--since <id>` resumes after the last
 record a reader saw, `--from-end` starts after the newest record so a live
 reader does not replay history, and `--follow` keeps streaming until
-interrupted. A repo
-with no database yet prints nothing. The `lifecycle` kind marks creation, agent
-start, merge, kill and the terminal `finished status=… outcome=…`, so a host can
-wait on that event instead of polling `get_status`.
+interrupted; a repo with no database yet prints nothing. `lifecycle` records
+cover creation, agent start, merge, kill and the terminal `finished
+status=… outcome=…`, so a host can wait on that event instead of polling
+`get_status`.
+
+## Status: what works today, what is not proven yet
+
+This README claims only what the docs and recorded runs show (roadmap status
+2026-12-11).
+
+**Works today**
+
+- Core lifecycle, MCP server and host skills, contract 1.14.0; the fake-agent
+  demo is pinned by an e2e test.
+- OpenCode v2 `launch` end to end against a real host, through `Direct` and
+  under `--sandbox` with the shipped profile; the data-file `opencode-data` twin
+  completed the full loop through the generic adapter.
+- Merge gate, conflict check, guarded removal and resume, all covered by tests.
+- OpenCode v2 plugin registering MCP and rendering task toasts and a sidebar
+  entry in a real TUI.
+- Sandbox contract v8 mechanics (env staging, directory seeding, persistent
+  home, writable paths, `/mnt` opt-in), demonstrated against a real agentbox.
+- Platforms: Linux, macOS, or everything inside WSL2 with the binary, plugin,
+  repo and agent in the same environment. Cross-boundary setups (Windows Node
+  with a WSL repo) are detected and refused. The sandbox is Linux/WSL2 only:
+  agentbox has no native Windows backend, so a sandboxed task on Windows is
+  refused, not run unconfined.
+
+**Not proven yet**
+
+- `attach` for **every** host: no write guard that covers subagents *and* the
+  shell tool has been demonstrated. It is also never sandboxed.
+- Real end-to-end runs for the `claude` and `gemini` adapters: they exist and
+  are tested, but a real Claude/Gemini child has not run (no paid account on the
+  demo host). The `claude` sandbox profile is accepted through env staging, not
+  proven by a paid run. No Copilot CLI adapter is written.
+- Complete violation reporting: empty `violations[]` does not mean nothing was
+  blocked.
+- A bundled sandbox: `agentbox` must be installed separately.
+- A published GitHub release: the release script, checksum manifest and verified
+  installer are implemented and tested, but no Antakarsa release has been
+  published yet. Build from source.
+
+## Docs map
+
+- [docs/mcp-tools.md](docs/mcp-tools.md) and
+  [docs/json-schema.md](docs/json-schema.md): the nine MCP tools and every
+  `--json` output shape; `schemas/` is the source of truth.
+- [docs/security.md](docs/security.md): exactly what is and is not confined.
+- [docs/host-matrix.md](docs/host-matrix.md): what each host has actually been observed doing.
+- [docs/demo.md](docs/demo.md): a recorded run of the whole workflow.
+- [docs/install.md](docs/install.md): release layout, verification and installation.
+- [docs/agents/adapters.md](docs/agents/adapters.md): adapter flags, completion rules, data-file agents.
+- [docs/agentbox-contract.md](docs/agentbox-contract.md): the frozen Antakarsa ↔ agentbox interface.
+- [ROADMAP.md](ROADMAP.md): the phase plan and its current status.
 
 ## Checks
 
@@ -211,12 +450,3 @@ test -z "$(gofmt -l .)"
 go test ./...
 go test -race ./...
 ```
-
-The contract is documented in `docs/mcp-tools.md` and `docs/json-schema.md`;
-`schemas/` is the source of truth for tool arguments and results. See
-[docs/install.md](docs/install.md) for release artifacts and installation,
-[docs/security.md](docs/security.md) for what is and is not confined,
-[docs/demo.md](docs/demo.md) for a recorded run of the workflow, and
-`ROADMAP.md` for the phase plan. Host support is in
-[docs/host-matrix.md](docs/host-matrix.md); it records only what has been
-observed, and `attach` is unverified everywhere so far.
