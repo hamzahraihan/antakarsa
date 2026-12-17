@@ -149,7 +149,10 @@ agent used here.
   tools are not automatically reachable from them.
 - **Checks 3 and 7 (sandbox probe, concurrency).** Static half of check 3
   observed. `agentbox 0.1.0` in WSL2 reports bubblewrap 0.9.0 and Landlock
-  ABI 1 enforced. With `--net off` and only the project directory writable:
+  ABI 1 enforced. On WSL, agentbox masks `/mnt` in the sandbox unless
+  `--allow-mnt` is passed, so Antakarsa refuses a worktree, repository or home
+  under `/mnt` unless `ANTAKARSA_AGENTBOX_ALLOW_MNT` opts in (exposing it
+  read-only). With `--net off` and only the project directory writable:
   `opencode --version` exits 0, but anything that loads the provider/model
   list (`opencode models`, `opencode debug agents`) hits the memory limit at
   4 and 8 GiB and only succeeds at 16 GiB. opencode (bun) reserves far more

@@ -388,7 +388,10 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 				MainTree:       repoRoot,
 				Home:           homeDir(),
 				PersistentHome: persistentHome,
-				Limits:         limits,
+				// Opt-in for WSL: agentbox hides /mnt unless told otherwise,
+				// and the runner refuses a hidden worktree, repo or home.
+				AllowMnt: os.Getenv("ANTAKARSA_AGENTBOX_ALLOW_MNT") != "",
+				Limits:   limits,
 			},
 		}
 	}

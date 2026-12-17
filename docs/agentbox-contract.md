@@ -1,6 +1,6 @@
 # Antakarsa ↔ agentbox interface contract
 
-**Contract version: 7.** Frozen on the Antakarsa side. Antakarsa implements its
+**Contract version: 8.** Frozen on the Antakarsa side. Antakarsa implements its
 half in `internal/runner/agentbox.go` and `internal/runner/agentbox_binary.go`
 and tests it against a stand-in. An opt-in e2e test runs the same half against a
 real `agentbox` binary when `ANTAKARSA_AGENTBOX_BIN` is set. Everything a
@@ -101,6 +101,16 @@ the host root is already mounted read-only at its real paths, hidden
 credential subtrees aside. The child argv (one repeated flag per extra path),
 event stream and violation shape are otherwise unchanged.
 
+**Version 8 forwards agentbox's WSL mount switch: `--allow-mnt`.** On WSL,
+agentbox mounts a tmpfs over `/mnt` (its view of every Windows drive) before it
+changes into the project directory, unless this flag is passed, so a worktree,
+repository or home under `/mnt` would be unreachable. Antakarsa refuses a spec
+whose worktree, persistent home, common git directory, main tree or extra
+writable path is under `/mnt` unless `ANTAKARSA_AGENTBOX_ALLOW_MNT` is set;
+then it passes `--allow-mnt` once. The flag exposes `/mnt` read-only while the
+`--project`, `--home-dir` and `--writable-path` binds under it stay writable.
+The event stream and violation shape are unchanged.
+
 ## Process surface
 
 Antakarsa starts exactly this argv, never through a shell:
@@ -108,13 +118,20 @@ Antakarsa starts exactly this argv, never through a shell:
 ```
 agentbox run --project <worktree> --json --net <off|proxy> [--config <toml>] \
   [--cpu-limit <seconds>] [--memory-limit <bytes>] [--timeout <seconds>] \
-  [--home-dir <dir>] [--writable-path <dir>]... -- <agent-path> <agent-args...>
+  [--home-dir <dir>] [--writable-path <dir>]... [--allow-mnt] -- <agent-path> <agent-args...>
 ```
 
 - **`run`** is the only subcommand Antakarsa uses.
 - **`--project <worktree>`** makes the task worktree the one durable writable
   directory. agentbox canonicalizes it and refuses `/`, a home directory, or an
-  ancestor of one.
+  ancestor of one. On WSL, agentbox additionally mounts a tmpfs over `/mnt`
+  (its view of every Windows drive) before it changes into the project
+  directory, so a worktree, repository or home under `/mnt` is unreachable.
+  Antakarsa therefore refuses a spec whose worktree, persistent home, common
+  git directory, main tree or extra writable path is under `/mnt` unless
+  `ANTAKARSA_AGENTBOX_ALLOW_MNT` is set; then it passes `--allow-mnt` once,
+  exposing `/mnt` read-only while the `--project`, `--home-dir` and
+  `--writable-path` binds under it stay writable.
 - **`--json`** selects the versioned event stream below. Antakarsa never parses
   the human-readable output.
 - **`--net`** is always explicit, `off` included, so the recorded mode is the

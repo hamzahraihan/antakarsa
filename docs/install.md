@@ -87,7 +87,7 @@ first sandboxed task:
 
 ```console
 $ antakarsa doctor --json
-agentbox.contract_version = 7, flags_ok = true   (an older binary on PATH reports flags_ok=false with missing_flags)
+agentbox.contract_version = 8, flags_ok = true   (an older binary on PATH reports flags_ok=false with missing_flags)
 ```
 
 A missing or too-old binary makes sandboxed launches refuse; Direct launches
@@ -131,4 +131,7 @@ rejects an archive named for another release.
 Linux, macOS, or everything inside WSL2, with the binary, plugin, repository
 and agent in the same environment. A cross-boundary setup, such as Windows Node
 with a WSL repository, is detected and refused with a message instead of
-running half-supported.
+running half-supported. In WSL2, a worktree, repository or home under `/mnt`
+(a Windows drive) needs `ANTAKARSA_AGENTBOX_ALLOW_MNT=1` for a sandboxed
+launch, or a Linux-native root: agentbox otherwise hides `/mnt` in the
+sandbox.
