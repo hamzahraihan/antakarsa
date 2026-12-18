@@ -101,6 +101,31 @@ export function siblingMcpBinary(
   return undefined;
 }
 
+// The PATH-dir sibling search above walks every PATH directory with
+// existsSync, and one plugin invocation asks for it twice (locateBinary's
+// PATH probe, then resolveMcpBinary). Cache the result per platform/PATH for
+// the process lifetime so a repeated invocation walks PATH at most once. A
+// directory that changes while the process runs is not seen again, the same
+// trade-off the probe caches below make.
+const siblingResults = new Map<string, string | undefined>();
+
+function cachedSiblingMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  platform: string,
+): string | undefined {
+  if (binary.includes("/") || binary.includes("\\")) {
+    return siblingMcpBinary(binary, env, platform);
+  }
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}`;
+  if (siblingResults.has(cacheKey)) {
+    return siblingResults.get(cacheKey);
+  }
+  const sibling = siblingMcpBinary(binary, env, platform);
+  siblingResults.set(cacheKey, sibling);
+  return sibling;
+}
+
 /** The clear error a sibling-missing Windows install gets instead of a console spawn. */
 function missingMcpSiblingError(binary: string): Error {
   return new Error(
@@ -121,7 +146,7 @@ export function resolveMcpBinary(
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
 ): string {
-  const sibling = siblingMcpBinary(binary, env, platform);
+  const sibling = cachedSiblingMcpBinary(binary, env, platform);
   if (sibling !== undefined) {
     return sibling;
   }
@@ -136,14 +161,13 @@ function bundledBinary(platform: string = process.platform, arch: string = proce
   return bundledBinaryPath(packageRoot, platform, arch);
 }
 
-// PATH probe results, cached for the process lifetime per
-// platform/PATH/probe-target so repeated plugin invocations do not
-// re-spawn `--version` to rediscover it. On Windows the probe never
-// spawns the bare console `antakarsa`: it probes the GUI sibling found
-// by a PATH-dir existsSync search, and when only the console exe is on
-// PATH it reports presence by existsSync alone, so locateBinary still
-// returns the bare name and resolveMcpBinary then throws the
-// sibling-missing error.
+// PATH probe results, cached for the process lifetime per platform/PATH so
+// repeated plugin invocations do not re-spawn `--version` to rediscover it.
+// On Windows the probe never spawns the bare console `antakarsa`: it probes
+// the GUI sibling found by a PATH-dir existsSync search, and when only the
+// console exe is on PATH it reports presence by existsSync alone, so
+// locateBinary still returns the bare name and resolveMcpBinary then throws
+// the sibling-missing error.
 const pathProbeResults = new Map<string, boolean>();
 
 function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
@@ -158,18 +182,20 @@ function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
 }
 
 function isOnPath(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): boolean {
-  const sibling = platform === "win32" ? siblingMcpBinary("antakarsa", env, platform) : undefined;
-  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}|${sibling ?? ""}`;
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}`;
   const cached = pathProbeResults.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
   let result: boolean;
-  if (platform === "win32" && sibling !== undefined) {
-    const probe = spawnSync(sibling, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
-    result = probe.error === undefined && probe.status === 0;
-  } else if (platform === "win32") {
-    result = consoleBinaryOnPath(env);
+  if (platform === "win32") {
+    const sibling = cachedSiblingMcpBinary("antakarsa", env, platform);
+    if (sibling !== undefined) {
+      const probe = spawnSync(sibling, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
+      result = probe.error === undefined && probe.status === 0;
+    } else {
+      result = consoleBinaryOnPath(env);
+    }
   } else {
     const probe = spawnSync("antakarsa", ["--version", "--json"], { encoding: "utf8", windowsHide: true });
     result = probe.error === undefined && probe.status === 0;
@@ -218,6 +244,33 @@ export function probeContractVersion(binary: string): string {
   return version;
 }
 
+// Successful probe results, module-level and keyed by the probe function
+// itself: the default probe is one stable function, so repeated plugin
+// invocations in this process reuse its result instead of re-spawning
+// `--version` every time. Tests inject a fresh probe function per plugin, so
+// their expectations are never served a stale entry from another test. A
+// probe that throws is not cached: a later invocation may retry it.
+const probeResults = new WeakMap<(binary: string) => string, Map<string, string>>();
+
+/** Runs a contract probe, serving repeated probes of one binary from the module cache. */
+export function cachedProbeContractVersion(
+  probe: (binary: string) => string,
+  binary: string,
+): string {
+  let byBinary = probeResults.get(probe);
+  if (byBinary === undefined) {
+    byBinary = new Map<string, string>();
+    probeResults.set(probe, byBinary);
+  }
+  const cached = byBinary.get(binary);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const version = probe(binary);
+  byBinary.set(binary, version);
+  return version;
+}
+
 // Binaries already registered with each host's mcp object in this
 // process. A host that re-invokes the plugin must not accumulate
 // duplicate MCP registrations (observed live on the OpenCode host:
@@ -236,7 +289,7 @@ export function createPlugin(
     // contractVersion above is not trusted on its own. A failed probe
     // or a version the binary reports that this shim does not support
     // fails here, before anything is registered.
-    checkContractVersion(deps.probeContractVersion(binary));
+    checkContractVersion(cachedProbeContractVersion(deps.probeContractVersion, binary));
     if (registeredBinaries.get(host.mcp) !== binary) {
       host.mcp.register("antakarsa", { command: binary, args: ["mcp"] });
       registeredBinaries.set(host.mcp, binary);

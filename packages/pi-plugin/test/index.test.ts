@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -8,6 +9,7 @@ import {
   createPlugin,
   bundledBinaryPath,
   bundledMcpBinaryPath,
+  locateBinary,
   mcpBinaryName,
   probeContractVersion,
   resolveMcpBinary,
@@ -122,16 +124,23 @@ test("registers the antakarsa-mcp sibling when one sits beside the binary", () =
 test("repeated invocation on one host registers the MCP server only once", () => {
   withFakeBinary((binary) => {
     const captured = fakeHost();
+    let probes = 0;
     const plugin = createPlugin(
       {
         repoRoot: "/repo",
         worktreePath: "/repo/.ak/worktree-a",
         contractVersion: "1.14.0",
       },
-      okProbe,
+      {
+        probeContractVersion: () => {
+          probes += 1;
+          return "1.14.0";
+        },
+      },
     );
     plugin(captured.host);
     plugin(captured.host);
+    assert.equal(probes, 1, "second invocation must not re-spawn the version probe");
     assert.equal(captured.registrations.length, 1);
     assert.equal(captured.registrations[0]?.config.command, siblingOf(binary));
   });
@@ -442,4 +451,35 @@ test("plugin registers a path mapper into the worktree", () => {
     assert.ok(mapper !== undefined);
     assert.equal(mapper(join(repoRoot, "src", "tool.ts")), join(worktreePath, "src", "tool.ts"));
   });
+});
+
+test("a second PATH lookup reuses the cached sibling path instead of walking PATH again", () => {
+  const root = mkdtempSync(join(tmpdir(), "antakarsa-pi-path-cache-"));
+  const dirs = Array.from({ length: 6 }, (_, index) => join(root, `dir${index}`));
+  const env = { PATH: dirs.join(delimiter) };
+  const original = fs.existsSync;
+  let calls = 0;
+  try {
+    fs.existsSync = ((candidate: string) => {
+      calls += 1;
+      return dirs.some((dir) => candidate === join(dir, "antakarsa.exe"));
+    }) as typeof fs.existsSync;
+    syncBuiltinESMExports();
+
+    // arch s390x keeps the bundled-binary check away from any real install.
+    assert.equal(locateBinary(env, "win32", "s390x"), "antakarsa");
+    assert.ok(calls > dirs.length, `the first lookup must walk PATH (${calls} calls)`);
+
+    calls = 0;
+    assert.equal(locateBinary(env, "win32", "s390x"), "antakarsa");
+    assert.ok(calls <= 1, `the second lookup must not walk PATH again (${calls} calls)`);
+
+    calls = 0;
+    assert.throws(() => resolveMcpBinary("antakarsa", env, "win32"), /antakarsa-mcp\.exe/);
+    assert.equal(calls, 0, "resolving the sibling must reuse the cached PATH walk");
+  } finally {
+    fs.existsSync = original;
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
