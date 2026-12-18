@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import type { StreamOptions } from "../src/events.ts";
 import {
   bundledBinaryPath,
   bundledMcpBinaryPath,
   createPlugin,
+  locateBinary,
   mcpBinaryName,
   readOptions,
   resolveMcpBinary,
@@ -290,4 +293,86 @@ test("bundledBinaryPath uses the Go platform names", () => {
     bundledBinaryPath("/pkg", "linux", "arm64").split(/[\\/]/).join("/"),
     "/pkg/bin/linux-arm64/antakarsa",
   );
+});
+
+test("setup awaits a promise-returning version probe", async () => {
+  const { context, sets } = fakeContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false });
+  let probed = false;
+  await createPlugin({
+    probeContractVersion: async () => {
+      probed = true;
+      return "1.14.0";
+    },
+  }).setup(context);
+  assert.equal(probed, true);
+  assert.equal(sets.length, 1);
+
+  const mismatch = fakeContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false });
+  await assert.rejects(
+    createPlugin({ probeContractVersion: async () => "1.9.0" }).setup(mismatch.context),
+    /contract mismatch/,
+  );
+  assert.equal(mismatch.sets.length, 0);
+});
+
+test("setup starts no event stream without an indicator sink, and starts one with it", async () => {
+  const started: StreamOptions[] = [];
+  const startStream = (options: StreamOptions) => {
+    started.push(options);
+    return { stop() {}, done: Promise.resolve() };
+  };
+
+  const noSink = fakeContext("2.4.3", { binary: "/opt/antakarsa" }, "/repo");
+  await createPlugin({ probeContractVersion: () => "1.14.0", startStream }).setup(noSink.context);
+  assert.equal(started.length, 0, "without an indicator sink the follower is dead weight");
+
+  const indicators: string[] = [];
+  const withSink = fakeContext("2.4.3", { binary: "/opt/antakarsa" }, "/repo");
+  const cleanup = await createPlugin({
+    probeContractVersion: () => "1.14.0",
+    startStream,
+    onIndicator: (indicator) => indicators.push(indicator.text),
+  }).setup(withSink.context);
+  assert.equal(started.length, 1, "with an indicator sink the follower starts");
+  started[0]?.onEvent({
+    id: 1,
+    task_id: "t_123456789",
+    seq: 1,
+    at: "2026-12-07T00:00:00Z",
+    kind: "lifecycle",
+    message: "finished status=completed outcome=clean_exit",
+  });
+  assert.deepEqual(indicators, ["t_123456 completed (clean_exit)"]);
+  await cleanup?.();
+});
+
+test("a second PATH lookup reuses the cached sibling path instead of walking PATH again", () => {
+  const root = mkdtempSync(join(tmpdir(), "antakarsa-path-cache-"));
+  const dirs = Array.from({ length: 6 }, (_, index) => join(root, `dir${index}`));
+  const env = { PATH: dirs.join(delimiter) };
+  const original = fs.existsSync;
+  let calls = 0;
+  try {
+    fs.existsSync = ((candidate: string) => {
+      calls += 1;
+      return dirs.some((dir) => candidate === join(dir, "antakarsa.exe"));
+    }) as typeof fs.existsSync;
+    syncBuiltinESMExports();
+
+    // arch s390x keeps the bundled-binary check away from any real install.
+    assert.equal(locateBinary(env, "win32", "s390x"), "antakarsa");
+    assert.ok(calls > dirs.length, `the first lookup must walk PATH (${calls} calls)`);
+
+    calls = 0;
+    assert.equal(locateBinary(env, "win32", "s390x"), "antakarsa");
+    assert.ok(calls <= 1, `the second lookup must not walk PATH again (${calls} calls)`);
+
+    calls = 0;
+    assert.throws(() => resolveMcpBinary("antakarsa", env, "win32"), /antakarsa-mcp\.exe/);
+    assert.equal(calls, 0, "resolving the sibling must reuse the cached PATH walk");
+  } finally {
+    fs.existsSync = original;
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -10,11 +10,17 @@
 // `id` and `setup`. The structural types below are the subset of the documented
 // context this shim uses, so the package needs no runtime dependency.
 
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { indicatorFor, startEventStream, type EventStream, type Indicator } from "./events.ts";
+import {
+  indicatorFor,
+  startEventStream,
+  type EventStream,
+  type Indicator,
+  type StreamOptions,
+} from "./events.ts";
 import { checkContractVersion, checkHostVersion } from "./version.ts";
 
 /** Options a host may set in its plugin entry. Unknown values are refused. */
@@ -52,9 +58,11 @@ export interface Plugin {
 /** What the shim needs from outside; tests replace it. */
 export interface Dependencies {
   /** Reads the binary's reported contract version. */
-  probeContractVersion(binary: string): string;
+  probeContractVersion(binary: string): string | Promise<string>;
   /** Receives every rendered indicator, when the host asked for them. */
   onIndicator?: (indicator: Indicator) => void;
+  /** Starts the task event stream; defaults to the real follower. */
+  startStream?: (options: StreamOptions) => EventStream;
 }
 
 export const PLUGIN_ID = "antakarsa";
@@ -129,6 +137,31 @@ export function siblingMcpBinary(
   return undefined;
 }
 
+// The PATH-dir sibling search above walks every PATH directory with
+// existsSync, and one setup asks for it twice (locateBinary's PATH probe,
+// then resolveMcpBinary). Cache the result per platform/PATH for the process
+// lifetime so a repeated setup walks PATH at most once. A directory that
+// changes while the process runs is not seen again, the same trade-off the
+// probe cache below makes.
+const siblingResults = new Map<string, string | undefined>();
+
+function cachedSiblingMcpBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  platform: string,
+): string | undefined {
+  if (binary.includes("/") || binary.includes("\\")) {
+    return siblingMcpBinary(binary, env, platform);
+  }
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}`;
+  if (siblingResults.has(cacheKey)) {
+    return siblingResults.get(cacheKey);
+  }
+  const sibling = siblingMcpBinary(binary, env, platform);
+  siblingResults.set(cacheKey, sibling);
+  return sibling;
+}
+
 /** The clear error a sibling-missing Windows install gets instead of a console spawn. */
 function missingMcpSiblingError(binary: string): Error {
   return new Error(
@@ -149,7 +182,7 @@ export function resolveMcpBinary(
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
 ): string {
-  const sibling = siblingMcpBinary(binary, env, platform);
+  const sibling = cachedSiblingMcpBinary(binary, env, platform);
   if (sibling !== undefined) {
     return sibling;
   }
@@ -163,15 +196,15 @@ function packageRoot(): string {
   return dirname(dirname(fileURLToPath(import.meta.url)));
 }
 
-// PATH probe results, cached for the process lifetime per
-// platform/PATH/probe-target: setup re-runs must not re-spawn `--version`
-// just to rediscover a binary that was already on PATH (or already not).
-// ANTAKARSA_BIN and the bundled path are rechecked on every call and
-// never reach this cache. On Windows the probe never spawns the bare
-// console `antakarsa`: it probes the GUI sibling found by a PATH-dir
-// existsSync search, and when only the console exe is on PATH it reports
-// presence by existsSync alone, so locateBinary still returns the bare
-// name and resolveMcpBinary then throws the sibling-missing error.
+// PATH probe results, cached for the process lifetime per platform/PATH:
+// setup re-runs must not re-spawn `--version` just to rediscover a binary
+// that was already on PATH (or already not). ANTAKARSA_BIN and the bundled
+// path are rechecked on every call and never reach this cache. On Windows
+// the probe never spawns the bare console `antakarsa`: it probes the GUI
+// sibling found by a PATH-dir existsSync search, and when only the console
+// exe is on PATH it reports presence by existsSync alone, so locateBinary
+// still returns the bare name and resolveMcpBinary then throws the
+// sibling-missing error.
 const pathProbeResults = new Map<string, boolean>();
 
 function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
@@ -186,14 +219,14 @@ function consoleBinaryOnPath(env: NodeJS.ProcessEnv): boolean {
 }
 
 function pathProbeCached(env: NodeJS.ProcessEnv, platform: string): boolean {
-  const sibling = platform === "win32" ? siblingMcpBinary("antakarsa", env, platform) : undefined;
-  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}|${sibling ?? ""}`;
+  const cacheKey = `${platform}|${env.PATH ?? env.Path ?? ""}`;
   const cached = pathProbeResults.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
   let result: boolean;
   if (platform === "win32") {
+    const sibling = cachedSiblingMcpBinary("antakarsa", env, platform);
     result =
       sibling !== undefined
         ? spawnSync(sibling, ["--version", "--json"], { encoding: "utf8", windowsHide: true }).status === 0
@@ -231,23 +264,37 @@ export function locateBinary(
   );
 }
 
-/** Probes the binary for its contract version. */
-export function probeContractVersion(binary: string): string {
-  const result = spawnSync(binary, ["--version", "--json"], { encoding: "utf8", windowsHide: true });
-  if (result.status !== 0) {
-    throw new Error(`antakarsa --version failed for ${binary}: ${result.stderr || result.error}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    throw new Error(`antakarsa --version did not print JSON: ${result.stdout}`);
-  }
-  const version = (parsed as { contract_version?: unknown }).contract_version;
-  if (typeof version !== "string" || version === "") {
-    throw new Error("antakarsa --version did not report a contract_version");
-  }
-  return version;
+/**
+ * Probes the binary for its contract version without blocking the host's
+ * event loop: the host may run this on its startup path.
+ */
+export function probeContractVersion(binary: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      binary,
+      ["--version", "--json"],
+      { encoding: "utf8", windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error !== null) {
+          reject(new Error(`antakarsa --version failed for ${binary}: ${stderr || error}`));
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(stdout);
+        } catch {
+          reject(new Error(`antakarsa --version did not print JSON: ${stdout}`));
+          return;
+        }
+        const version = (parsed as { contract_version?: unknown }).contract_version;
+        if (typeof version !== "string" || version === "") {
+          reject(new Error("antakarsa --version did not report a contract_version"));
+          return;
+        }
+        resolve(version);
+      },
+    );
+  });
 }
 
 // Successful probe results, module-level and keyed by the probe function
@@ -255,14 +302,17 @@ export function probeContractVersion(binary: string): string {
 // calls in this process reuse its result instead of re-spawning
 // `--version` every time. Tests inject a fresh probe function per plugin,
 // so their expectations are never served a stale entry from another test.
-// A probe that throws is not cached: a later setup may retry it.
-const probeResults = new WeakMap<(binary: string) => string, Map<string, string>>();
+// A probe that throws or rejects is not cached: a later setup may retry it.
+const probeResults = new WeakMap<
+  (binary: string) => string | Promise<string>,
+  Map<string, string>
+>();
 
 /** Runs a contract probe, serving repeated probes of one binary from the module cache. */
-export function cachedProbeContractVersion(
-  probe: (binary: string) => string,
+export async function cachedProbeContractVersion(
+  probe: (binary: string) => string | Promise<string>,
   binary: string,
-): string {
+): Promise<string> {
   let byBinary = probeResults.get(probe);
   if (byBinary === undefined) {
     byBinary = new Map<string, string>();
@@ -272,7 +322,7 @@ export function cachedProbeContractVersion(
   if (cached !== undefined) {
     return cached;
   }
-  const version = probe(binary);
+  const version = await probe(binary);
   byBinary.set(binary, version);
   return version;
 }
@@ -325,7 +375,7 @@ export function createPlugin(deps: Dependencies = { probeContractVersion }): Plu
       // the version probe. On Windows resolveMcpBinary throws instead of
       // falling back when no sibling can be resolved.
       const mcpBinary = resolveMcpBinary(binary);
-      checkContractVersion(cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
+      checkContractVersion(await cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
 
       const existing = sharedRegistrations.get(context.mcp);
       let registration: Registration;
@@ -343,15 +393,19 @@ export function createPlugin(deps: Dependencies = { probeContractVersion }): Plu
 
       let stream: EventStream | undefined;
       const repoRoot = options.repoRoot ?? context.location?.directory;
-      if (options.followEvents !== false && repoRoot !== undefined) {
-        stream = startEventStream({
+      const onIndicator = deps.onIndicator;
+      // Without an indicator sink every event would be discarded, so the
+      // follower child is only started when the host actually consumes one.
+      // (The TUI runs its own follower in its own process.)
+      if (options.followEvents !== false && repoRoot !== undefined && onIndicator !== undefined) {
+        stream = (deps.startStream ?? startEventStream)({
           binary: mcpBinary,
           repoRoot,
           fromEnd: true,
           onEvent: (event) => {
             const indicator = indicatorFor(event);
             if (indicator !== undefined) {
-              deps.onIndicator?.(indicator);
+              onIndicator(indicator);
             }
           },
         });
