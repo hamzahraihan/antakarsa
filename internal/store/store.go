@@ -121,7 +121,47 @@ func (s *Store) Close() error {
 // Path reports the database path.
 func (s *Store) Path() string { return s.path }
 
+// migrate brings the schema up to SchemaVersion. Every CLI command opens the
+// store, so the common case is a database that is already current; it is
+// detected first and the DDL, column probes and version upsert are skipped.
+// A fresh database, or one recorded at another version, runs the full
+// migration exactly as before.
 func (s *Store) migrate(ctx context.Context) error {
+	current, err := s.schemaIsCurrent(ctx)
+	if err != nil {
+		return err
+	}
+	if current {
+		return nil
+	}
+	return s.migrateSchema(ctx)
+}
+
+// schemaIsCurrent reports whether the database records SchemaVersion in
+// meta.schema_version. A fresh database (no meta table or no version row) is
+// not current. It only reads, so it takes no write lock.
+func (s *Store) schemaIsCurrent(ctx context.Context) (bool, error) {
+	var tables int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).Scan(&tables); err != nil {
+		return false, fmt.Errorf("inspect schema: %w", err)
+	}
+	if tables == 0 {
+		return false, nil
+	}
+	var version string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read schema version: %w", err)
+	}
+	return version == SchemaVersion, nil
+}
+
+func (s *Store) migrateSchema(ctx context.Context) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS meta (
 			key   TEXT PRIMARY KEY,

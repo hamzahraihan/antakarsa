@@ -113,6 +113,13 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 	}
 	var trackMu sync.Mutex
 	trackSettled, trackSuccess, trackMessage := false, false, ""
+	// The adapter reports its session on (almost) every line, but the value
+	// only matters when it changes: persist it once per distinct ID instead of
+	// one UPDATE per line. Seeded with the row's stored session so a resumed
+	// run that reports the same ID writes nothing. Guarded by sessionMu
+	// because OnLine runs on the runner's stdout/stderr goroutines.
+	var sessionMu sync.Mutex
+	lastSessionID := t.AgentSessionID
 	// Usage aggregation for this run, guarded by usageMu because OnLine
 	// runs on the runner's stdout/stderr goroutines. Adapters report usage
 	// in one of two shapes, marked by Event.UsageCumulative: cumulative
@@ -145,7 +152,13 @@ func (s *Service) Supervise(ctx context.Context, taskID string) error {
 				// The adapter-reported session is the agent's own, not the
 				// host session stamped at create: recording it in
 				// agent_session_id keeps session scoping on session_id.
-				_ = s.store.SetAgentSessionID(bg, taskID, event.SessionID)
+				sessionMu.Lock()
+				if event.SessionID != lastSessionID {
+					if err := s.store.SetAgentSessionID(bg, taskID, event.SessionID); err == nil {
+						lastSessionID = event.SessionID
+					}
+				}
+				sessionMu.Unlock()
 			}
 			if event.TokensIn != 0 || event.TokensOut != 0 || event.CostUSD != 0 {
 				usageMu.Lock()

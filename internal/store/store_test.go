@@ -449,6 +449,79 @@ func TestConcurrentEventAppendsGetUniqueSeq(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+// TestOpenSkipsMigrationWhenCurrent is the regression test for the per-open
+// migration cost: every CLI command opens the store, so reopening an
+// up-to-date database must not run the DDL, column probes or version upsert.
+// total_changes() counts the version upsert that the migration path always
+// performs, so a zero count proves that path was not entered.
+func TestOpenSkipsMigrationWhenCurrent(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	var changes int64
+	if err := s2.db.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
+		t.Fatalf("total_changes: %v", err)
+	}
+	if changes != 0 {
+		t.Fatalf("reopening an up-to-date database made %d change(s), want 0: migration should be skipped", changes)
+	}
+}
+
+// TestOpenMigratesWhenRecordedVersionIsOld pins the other side of the fast
+// path: a database recorded at an older version still gets the full migration.
+func TestOpenMigratesWhenRecordedVersionIsOld(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Simulate a database written by an older binary: the recorded version is
+	// behind and an index added since is missing.
+	if _, err := s.db.ExecContext(ctx, `UPDATE meta SET value = '8' WHERE key = 'schema_version'`); err != nil {
+		t.Fatalf("downgrade version: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP INDEX idx_tasks_created_id`); err != nil {
+		t.Fatalf("drop index: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	var version string
+	if err := s2.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
+		t.Fatalf("read version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Fatalf("schema version = %q, want %q", version, SchemaVersion)
+	}
+	var indexes int
+	if err := s2.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_tasks_created_id'`).Scan(&indexes); err != nil {
+		t.Fatalf("count index: %v", err)
+	}
+	if indexes != 1 {
+		t.Fatal("outdated database was not migrated: idx_tasks_created_id is still missing")
+	}
+}
+
 func TestMigrateAddsAgentPluginsToAnOlderDatabase(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v1.db")

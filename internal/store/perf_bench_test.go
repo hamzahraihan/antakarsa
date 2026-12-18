@@ -94,6 +94,34 @@ func BenchmarkEventsAfter(b *testing.B) {
 	}
 }
 
+// BenchmarkCountSessionActive10k measures the per-session cap check over 10k
+// tasks: the empty bucket legacy rows fall into, and a named session with a
+// handful of rows that idx_tasks_session can seek. It runs under the write lock
+// in create/resume, so it stays a cheap point lookup as the table grows.
+func BenchmarkCountSessionActive10k(b *testing.B) {
+	ctx := context.Background()
+	s := benchStore(b)
+	seedTasks(b, s, 10000)
+	for i := 0; i < 10; i++ {
+		if err := s.SetSessionID(ctx, fmt.Sprintf("t_%05d", i), "sess-hot"); err != nil {
+			b.Fatalf("SetSessionID: %v", err)
+		}
+	}
+	for _, tc := range []struct{ name, session string }{
+		{"empty", ""},
+		{"named", "sess-hot"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := countSessionActive(ctx, s.db, tc.session); err != nil {
+					b.Fatalf("countSessionActive: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // BenchmarkAppendEventsBatch100 measures one 100-event batch append, the unit a
 // log flusher writes.
 func BenchmarkAppendEventsBatch100(b *testing.B) {

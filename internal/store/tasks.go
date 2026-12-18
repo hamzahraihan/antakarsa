@@ -841,20 +841,33 @@ func (s *Store) CountActiveForSession(ctx context.Context, sessionID string) (in
 
 // countSessionActive counts the slots a session holds: non-terminal task rows
 // and reservations that have not been finalized yet. session_id is NULL for a
-// task created without a session, so COALESCE puts those in the empty bucket.
+// task created without a session, so those legacy rows belong to the empty
+// bucket. The task predicate is spelled per bucket instead of wrapping
+// session_id in COALESCE, which cannot use idx_tasks_session.
 func countSessionActive(ctx context.Context, q queryer, sessionID string) (int, error) {
+	query, args := sessionActiveQuery(sessionID)
 	var n int
-	err := q.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM tasks
-			 WHERE COALESCE(session_id, '') = ?
-			   AND status NOT IN ('completed','failed','timed_out','killed','merged')) +
-			(SELECT COUNT(*) FROM task_reservations WHERE session_id = ?)`,
-		sessionID, sessionID).Scan(&n)
-	if err != nil {
+	if err := q.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count active tasks for session: %w", err)
 	}
 	return n, nil
+}
+
+// sessionActiveQuery builds the countSessionActive statement. The empty
+// session keeps matching NULL rows (legacy tasks with no session), as the old
+// COALESCE predicate did; every other session matches only its own value.
+func sessionActiveQuery(sessionID string) (string, []any) {
+	taskFilter := "session_id = ?"
+	args := []any{sessionID, sessionID}
+	if sessionID == "" {
+		taskFilter = "(session_id = ? OR session_id IS NULL)"
+	}
+	return `
+		SELECT
+			(SELECT COUNT(*) FROM tasks
+			 WHERE ` + taskFilter + `
+			   AND status NOT IN ('completed','failed','timed_out','killed','merged')) +
+			(SELECT COUNT(*) FROM task_reservations WHERE session_id = ?)`, args
 }
 
 // countGlobalBusy counts everything that holds the global concurrency cap:
