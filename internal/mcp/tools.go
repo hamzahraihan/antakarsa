@@ -198,10 +198,49 @@ func toolResult(result any, err error) (any, *Error) {
 		return ToolError(marshalErr), nil
 	}
 	return map[string]any{
-		"content":           []any{map[string]any{"type": "text", "text": string(encoded)}},
+		"content":           []any{map[string]any{"type": "text", "text": encodedText(encoded)}},
 		"structuredContent": result,
 		"isError":           false,
 	}, nil
+}
+
+// encodedText is the payload of content[0].text, already JSON-encoded once.
+// Its distinct type marks the bytes as the canonical encoding of the result, so
+// the transport can reuse them for structuredContent instead of marshalling the
+// payload a second time.
+type encodedText string
+
+// singleEncoded returns a copy of a tool result whose structuredContent is the
+// bytes already encoded into content[0].text. The response encoder then embeds
+// those raw bytes rather than re-encoding the payload, which matters for large
+// results such as a 2 MiB get_diff. The handler's own return value is left
+// untouched, so in-process callers still see the typed result.
+func singleEncoded(result any) any {
+	m, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	content, ok := m["content"].([]any)
+	if !ok || len(content) != 1 {
+		return result
+	}
+	item, ok := content[0].(map[string]any)
+	if !ok || item["type"] != "text" {
+		return result
+	}
+	text, ok := item["text"].(encodedText)
+	if !ok {
+		return result
+	}
+	if _, ok := m["structuredContent"]; !ok {
+		return result
+	}
+	clone := make(map[string]any, len(m))
+	for k, v := range m {
+		clone[k] = v
+	}
+	clone["structuredContent"] = json.RawMessage(text)
+	return clone
 }
 
 func toolURIs(result contract.ListTasksResult) []any {

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -128,6 +129,32 @@ func TestResumeTaskRoundTrip(t *testing.T) {
 	}
 	if taskRow.Prompt != "second prompt" || taskRow.Status != string(contract.StatusRunning) {
 		t.Fatalf("stored task = status %s prompt %q, want running with the new prompt", taskRow.Status, taskRow.Prompt)
+	}
+}
+
+// singleEncoded only changes how a tool result is marshalled: the response a
+// host receives must stay byte-identical, with both content text and
+// structuredContent present and correct.
+func TestSingleEncodedEncodesIdentically(t *testing.T) {
+	result, rpcErr := toolResult(contract.GetDiffResult{
+		TaskID: "t-1",
+		Branch: "feature",
+		Diff:   "diff --git a/x b/x\n+\"quoted\" <tag> & \u2028\n",
+	}, nil)
+	if rpcErr != nil {
+		t.Fatalf("toolResult: %+v", rpcErr)
+	}
+	id := json.RawMessage(`1`)
+	before, err := json.Marshal(Response{JSONRPC: "2.0", ID: id, Result: result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(Response{JSONRPC: "2.0", ID: id, Result: singleEncoded(result)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("single-encoded response changed the wire shape:\nbefore: %s\nafter:  %s", before, after)
 	}
 }
 

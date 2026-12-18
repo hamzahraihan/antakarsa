@@ -87,7 +87,7 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (err er
 			if result == nil {
 				result = map[string]any{}
 			}
-			resp.Result = result
+			resp.Result = singleEncoded(result)
 		}
 		return Encode(stdout, resp)
 	}
