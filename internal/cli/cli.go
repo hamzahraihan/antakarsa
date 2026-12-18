@@ -595,6 +595,8 @@ func handleListTasks(args []string) {
 	fs := flag.NewFlagSet("list-tasks", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository root")
 	status := fs.String("status", "", "filter by status")
+	limit := fs.Int("limit", 0, "page size (must be > 0); omit with --cursor for every row")
+	cursor := fs.String("cursor", "", "pagination cursor from a previous response's next_cursor")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	_ = fs.Parse(args)
 	root, err := resolveRepoRoot(*repo)
@@ -615,7 +617,11 @@ func handleListTasks(args []string) {
 		fail(err)
 	}
 	defer w.store.Close()
-	res, err := w.service.List(context.Background(), *status)
+	res, err := w.service.ListTasks(context.Background(), contract.ListTasksArgs{
+		Status: *status,
+		Limit:  *limit,
+		Cursor: *cursor,
+	})
 	if err != nil {
 		fail(err)
 	}
@@ -624,6 +630,9 @@ func handleListTasks(args []string) {
 	} else {
 		for _, t := range res.Tasks {
 			fmt.Printf("%s %s %s %s\n", t.TaskID, t.Status, t.Branch, t.WorktreePath)
+		}
+		if res.NextCursor != "" {
+			fmt.Printf("next_cursor: %s\n", res.NextCursor)
 		}
 	}
 }

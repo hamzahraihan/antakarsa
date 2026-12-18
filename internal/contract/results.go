@@ -55,9 +55,12 @@ type TaskSummary struct {
 	CreatedAt    string     `json:"created_at"`
 }
 
-// ListTasksResult is the payload of list_tasks.
+// ListTasksResult is the payload of list_tasks. NextCursor is present only
+// when a page limit applied and more rows remain; clients loop until it is
+// absent.
 type ListTasksResult struct {
-	Tasks []TaskSummary `json:"tasks"`
+	Tasks      []TaskSummary `json:"tasks"`
+	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
 // Violation is one action a sandbox refused. The runner collects them from the

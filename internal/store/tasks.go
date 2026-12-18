@@ -73,6 +73,11 @@ type Task struct {
 	TokensIn  *int64   `json:"tokens_in"`
 	TokensOut *int64   `json:"tokens_out"`
 	CostUSD   *float64 `json:"cost_usd"`
+	// CreatedAtText is created_at exactly as stored (RFC3339Nano text),
+	// alongside the parsed CreatedAt. Keyset pagination compares the same
+	// text the ORDER BY sorts on, so a cursor never depends on formatting
+	// round-trips. The listing fills it; other paths leave it empty.
+	CreatedAtText string
 }
 
 // NewID returns a random task identifier with a stable prefix.
@@ -386,7 +391,46 @@ func (s *Store) Get(ctx context.Context, id string) (Task, error) {
 // those statuses are returned. Only the columns a listing consumes are read;
 // use Get when the full record of a task is needed.
 func (s *Store) List(ctx context.Context, statuses ...string) ([]Task, error) {
+	return s.querySummaries(ctx, statuses, "", "", 0)
+}
+
+// ListOptions bounds one page of a newest-first listing. The zero value is
+// List's historical behaviour: every row, no cursor.
+type ListOptions struct {
+	// Status, when non-empty, restricts the page to that one status.
+	Status string
+	// AfterCreatedAt and AfterID resume strictly after that keyset position
+	// in the ORDER BY created_at DESC, id DESC order the listing index
+	// already serves. AfterID empty means no cursor: the page starts at the
+	// newest row. AfterCreatedAt is the stored created_at text
+	// (Task.CreatedAtText), so the predicate compares exactly what the
+	// ORDER BY sorts on.
+	AfterCreatedAt string
+	AfterID        string
+	// Limit caps the rows read by the statement itself, so the database
+	// never materialises more than one page. Zero or negative reads every
+	// matching row.
+	Limit int
+}
+
+// ListPage returns one bounded page of task summaries in the same
+// newest-first order List uses. The status filter, the keyset resume
+// predicate and the limit all live in the SQL, so the read is bounded even
+// when the caller filters the page further afterwards.
+func (s *Store) ListPage(ctx context.Context, opts ListOptions) ([]Task, error) {
+	var statuses []string
+	if opts.Status != "" {
+		statuses = []string{opts.Status}
+	}
+	return s.querySummaries(ctx, statuses, opts.AfterCreatedAt, opts.AfterID, opts.Limit)
+}
+
+// querySummaries is the one listing query behind List and ListPage, so the
+// projection and the newest-first order cannot drift between them. limit
+// <= 0 adds no LIMIT clause.
+func (s *Store) querySummaries(ctx context.Context, statuses []string, afterCreatedAt, afterID string, limit int) ([]Task, error) {
 	query := `SELECT ` + taskSummaryColumns + ` FROM tasks`
+	var conds []string
 	var args []any
 	if len(statuses) > 0 {
 		placeholders := make([]string, len(statuses))
@@ -394,9 +438,23 @@ func (s *Store) List(ctx context.Context, statuses ...string) ([]Task, error) {
 			placeholders[i] = "?"
 			args = append(args, status)
 		}
-		query += ` WHERE status IN (` + strings.Join(placeholders, ",") + `)`
+		conds = append(conds, `status IN (`+strings.Join(placeholders, ",")+`)`)
+	}
+	if afterID != "" {
+		// Keyset resume: rows strictly after (afterCreatedAt, afterID) in
+		// created_at DESC, id DESC order. The predicate mirrors the ORDER BY
+		// exactly, so pages neither skip nor repeat rows.
+		conds = append(conds, `(created_at < ? OR (created_at = ? AND id < ?))`)
+		args = append(args, afterCreatedAt, afterCreatedAt, afterID)
+	}
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	query += ` ORDER BY created_at DESC, id DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -968,6 +1026,7 @@ func scanTaskSummary(sc rowScanner) (Task, error) {
 		return Task{}, err
 	}
 	t.SessionID = stringPtr(session)
+	t.CreatedAtText = created
 	var err error
 	if t.CreatedAt, err = parseTime(created); err != nil {
 		return Task{}, fmt.Errorf("parse created_at: %w", err)

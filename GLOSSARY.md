@@ -9,7 +9,7 @@ The single version shared by the `antakarsa` binary and every plugin package in 
 _Avoid_: App version, binary version on its own
 
 **Tool contract version**:
-The version of the contract between Antakarsa and its callers: the MCP tool arguments and the `--json` output schemas in `schemas/`, which shims pin exactly and check at startup (currently `1.14.0`).
+The version of the contract between Antakarsa and its callers: the MCP tool arguments and the `--json` output schemas in `schemas/`, which shims pin exactly and check at startup (currently `1.15.0`).
 _Avoid_: API version, schema version
 
 **Agentbox contract version**:

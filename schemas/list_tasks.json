@@ -10,6 +10,16 @@
       "type": "string",
       "description": "Optional filter by status.",
       "enum": ["attached", "running", "completed", "failed", "timed_out", "killed", "conflicted", "merged"]
+    },
+    "limit": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Maximum number of tasks to return; must be > 0 when present. Omitting limit and cursor together returns every matching row, as before. A cursor without a limit pages with the default limit of 50."
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Opaque cursor: pass the next_cursor of a previous response back to fetch the next page. Treat it as opaque; a cursor that cannot be decoded is rejected as invalid input."
     }
   },
   "$defs": {
@@ -36,6 +46,10 @@
               "created_at": { "type": "string", "format": "date-time" }
             }
           }
+        },
+        "next_cursor": {
+          "type": "string",
+          "description": "Opaque cursor for the next page. Present only when the result is paged (a limit was given, or a cursor implied the default limit) and more rows remain; absent on the last page. Pass it back as cursor and loop until it is absent."
         }
       }
     }

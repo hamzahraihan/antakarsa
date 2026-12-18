@@ -39,10 +39,10 @@ test("assessBundled assesses the MCP sibling beside a bundled console binary", (
   const base = {
     path: "p",
     exists: true,
-    contractVersion: "1.14.0",
-    supported: ["1.14.0"],
+    contractVersion: "1.15.0",
+    supported: ["1.15.0"],
     mcpPath: "mcp/antakarsa-mcp.exe",
-    mcpContractVersion: "1.14.0",
+    mcpContractVersion: "1.15.0",
   };
   // Fresh sibling with matching contract passes.
   assert.deepEqual(assessBundled({ ...base, mcpExists: true }), []);
@@ -63,19 +63,19 @@ test("assessBundled assesses the MCP sibling beside a bundled console binary", (
   assert.match(wrong[0], /bundled MCP binary at .* reports contract 1\.10\.0/);
   // No mcpPath named: console-only assessment, as before.
   assert.deepEqual(
-    assessBundled({ path: "p", exists: true, contractVersion: "1.14.0", supported: ["1.14.0"] }),
+    assessBundled({ path: "p", exists: true, contractVersion: "1.15.0", supported: ["1.15.0"] }),
     [],
   );
 });
 
 test("supportedContracts reads the plugin's supported list", () => {
-  assert.deepEqual(supportedContracts(`export const SUPPORTED_CONTRACT_VERSIONS = ["1.14.0"] as const;`), ["1.14.0"]);
-  assert.deepEqual(supportedContracts(`SUPPORTED_CONTRACT_VERSIONS = ["1.10.0", "1.14.0"]`), ["1.10.0", "1.14.0"]);
+  assert.deepEqual(supportedContracts(`export const SUPPORTED_CONTRACT_VERSIONS = ["1.15.0"] as const;`), ["1.15.0"]);
+  assert.deepEqual(supportedContracts(`SUPPORTED_CONTRACT_VERSIONS = ["1.10.0", "1.15.0"]`), ["1.10.0", "1.15.0"]);
   assert.deepEqual(supportedContracts(`const x = 1;`), []);
 });
 
 test("assessBundled skips when no bundled binary exists", () => {
-  assert.deepEqual(assessBundled({ path: "p", exists: false, contractVersion: "", supported: ["1.14.0"] }), []);
+  assert.deepEqual(assessBundled({ path: "p", exists: false, contractVersion: "", supported: ["1.15.0"] }), []);
 });
 
 test("newestGoMtimeMs takes the newest non-test .go source and ignores the rest", () => {
@@ -97,8 +97,8 @@ test("assessBundled fails an exe older than its Go sources even when the contrac
   const stale = assessBundled({
     path: "p",
     exists: true,
-    contractVersion: "1.14.0",
-    supported: ["1.14.0"],
+    contractVersion: "1.15.0",
+    supported: ["1.15.0"],
     exeMtimeMs: 1000,
     newestSourceMtimeMs: 2000,
   });
@@ -108,7 +108,7 @@ test("assessBundled fails an exe older than its Go sources even when the contrac
 });
 
 test("assessBundled passes an exe at least as new as its Go sources", () => {
-  const base = { path: "p", exists: true, contractVersion: "1.14.0", supported: ["1.14.0"] };
+  const base = { path: "p", exists: true, contractVersion: "1.15.0", supported: ["1.15.0"] };
   assert.deepEqual(assessBundled({ ...base, exeMtimeMs: 2000, newestSourceMtimeMs: 1000 }), []);
   assert.deepEqual(assessBundled({ ...base, exeMtimeMs: 1000, newestSourceMtimeMs: 1000 }), []);
   assert.deepEqual(assessBundled({ ...base, exeMtimeMs: 1000, newestSourceMtimeMs: null }), []);
@@ -116,14 +116,14 @@ test("assessBundled passes an exe at least as new as its Go sources", () => {
 
 test("assessBundled skips a missing exe even with stale-looking mtimes, and reports contract and staleness together", () => {
   assert.deepEqual(
-    assessBundled({ path: "p", exists: false, contractVersion: "", supported: ["1.14.0"], exeMtimeMs: 1, newestSourceMtimeMs: 2 }),
+    assessBundled({ path: "p", exists: false, contractVersion: "", supported: ["1.15.0"], exeMtimeMs: 1, newestSourceMtimeMs: 2 }),
     [],
   );
   const both = assessBundled({
     path: "p",
     exists: true,
     contractVersion: "1.10.0",
-    supported: ["1.14.0"],
+    supported: ["1.15.0"],
     exeMtimeMs: 1000,
     newestSourceMtimeMs: 2000,
   });
@@ -133,12 +133,12 @@ test("assessBundled skips a missing exe even with stale-looking mtimes, and repo
 });
 
 test("assessBundled passes a fresh bundled binary and names the rebuild for a stale one", () => {
-  assert.deepEqual(assessBundled({ path: "p", exists: true, contractVersion: "1.14.0", supported: ["1.14.0"] }), []);
-  const stumped = assessBundled({ path: "p", exists: true, contractVersion: "", supported: ["1.14.0"] });
+  assert.deepEqual(assessBundled({ path: "p", exists: true, contractVersion: "1.15.0", supported: ["1.15.0"] }), []);
+  const stumped = assessBundled({ path: "p", exists: true, contractVersion: "", supported: ["1.15.0"] });
   assert.equal(stumped.length, 1);
   assert.match(stumped[0], /did not report a contract_version/);
-  const stale = assessBundled({ path: "p", exists: true, contractVersion: "1.10.0", supported: ["1.14.0"] });
+  const stale = assessBundled({ path: "p", exists: true, contractVersion: "1.10.0", supported: ["1.15.0"] });
   assert.equal(stale.length, 1);
-  assert.match(stale[0], /reports contract 1\.10\.0; the plugin supports 1\.14\.0/);
+  assert.match(stale[0], /reports contract 1\.10\.0; the plugin supports 1\.15\.0/);
   assert.match(stale[0], /go build -o "p" \.\/cmd\/antakarsa/);
 });

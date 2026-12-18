@@ -177,6 +177,11 @@ func TestValidArgsAndResults(t *testing.T) {
 		},
 		{
 			tool:   "list_tasks",
+			args:   `{"limit":2,"cursor":"eyJ2IjoxfQ"}`,
+			result: `{"tasks":[{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","branch":"ak/issue-42","worktree_path":".ak/worktree-issue-42","base_branch":"main","created_at":"2026-11-30T10:00:00Z"}],"next_cursor":"eyJ2IjoxfQ"}`,
+		},
+		{
+			tool:   "list_tasks",
 			args:   `{}`,
 			result: `{"tasks":[{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","branch":"ak/issue-42","worktree_path":".ak/worktree-issue-42","base_branch":"main","created_at":"2026-11-30T10:00:00Z"}]}`,
 		},
@@ -336,6 +341,12 @@ func TestInvalidArgs(t *testing.T) {
 		{"malformed JSON", "create_task", `{`},
 		{"empty input", "create_task", ``},
 		{"bad status enum", "list_tasks", `{"status":"bogus"}`},
+		{"zero limit", "list_tasks", `{"limit":0}`},
+		{"negative limit", "list_tasks", `{"limit":-1}`},
+		{"fractional limit", "list_tasks", `{"limit":1.5}`},
+		{"string limit", "list_tasks", `{"limit":"2"}`},
+		{"empty cursor", "list_tasks", `{"cursor":""}`},
+		{"non-string cursor", "list_tasks", `{"cursor":7}`},
 		{"stat wrong type", "get_diff", `{"task_id":"t_1","stat":"yes"}`},
 		{"empty task_id", "check_conflicts", `{"task_id":""}`},
 		{"version extra property", "version", `{"bogus":1}`},
@@ -389,6 +400,9 @@ func TestInvalidResults(t *testing.T) {
 		{
 			"missing created_at in item", "list_tasks",
 			`{"tasks":[{"task_id":"t_1","name":"n","mode":"launch","status":"running","branch":"b","worktree_path":"w","base_branch":"main"}]}`,
+		},
+		{
+			"wrong next_cursor type", "list_tasks", `{"tasks":[],"next_cursor":1}`,
 		},
 		{
 			"bad outcome enum", "wait",

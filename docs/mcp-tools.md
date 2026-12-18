@@ -3,7 +3,7 @@
 `antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the nine task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.14.0`; the binary version is `0.1.0`.
+The contract version is `1.15.0`; the binary version is `0.1.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -30,7 +30,7 @@ repository is a caller choice and is never added to `.gitignore`.
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
-| `list_tasks` | optional `status` | `tasks[]` | Returns tasks newest first; filter by any status. |
+| `list_tasks` | optional `status`, `limit`, `cursor` | `tasks[]`, optional `next_cursor` | Returns tasks newest first; filter by any status. Without `limit` and `cursor` it returns every row, as before. `limit` (must be > 0) bounds the page; pass a page's `next_cursor` back as `cursor` and loop until `next_cursor` is absent. `cursor` alone pages with a default limit of 50. An undecodable cursor is invalid input. |
 | `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `tokens_in`, `tokens_out`, `cost_usd`, `reason`, `violations`, `created_at`, `updated_at` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. `reason` carries Antakarsa's own explanation of a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports the blocked actions it hit in `violations`. `tokens_in`, `tokens_out` and `cost_usd` are the lifetime usage totals the agent adapter reported for the task, across all runs including resumed ones, where each run's usage is aggregated from its events (summed per-step, latest for cumulative) and added to the totals; each is null when the adapter never reported usage, and zero when it reported zero. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
 | `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |

@@ -77,7 +77,7 @@ function withFakeBinary(run: (binary: string) => void): void {
   }
 }
 
-const okProbe = { probeContractVersion: () => "1.14.0" };
+const okProbe = { probeContractVersion: () => "1.15.0" };
 
 test("registers the MCP server with the exact command and args", () => {
   withFakeBinary((binary) => {
@@ -86,7 +86,7 @@ test("registers the MCP server with the exact command and args", () => {
       {
         repoRoot: "/repo",
         worktreePath: "/repo/.ak/worktree-a",
-        contractVersion: "1.14.0",
+        contractVersion: "1.15.0",
       },
       okProbe,
     )(captured.host);
@@ -111,7 +111,7 @@ test("registers the antakarsa-mcp sibling when one sits beside the binary", () =
       {
         repoRoot: "/repo",
         worktreePath: "/repo/.ak/worktree-a",
-        contractVersion: "1.14.0",
+        contractVersion: "1.15.0",
       },
       okProbe,
     )(captured.host);
@@ -129,12 +129,12 @@ test("repeated invocation on one host registers the MCP server only once", () =>
       {
         repoRoot: "/repo",
         worktreePath: "/repo/.ak/worktree-a",
-        contractVersion: "1.14.0",
+        contractVersion: "1.15.0",
       },
       {
         probeContractVersion: () => {
           probes += 1;
-          return "1.14.0";
+          return "1.15.0";
         },
       },
     );
@@ -163,7 +163,7 @@ test("contract mismatch names the detected and supported versions", () => {
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /9\.9\.9/);
-      assert.match(error.message, /1\.14\.0/);
+      assert.match(error.message, /1\.15\.0/);
       return true;
     },
   );
@@ -195,7 +195,7 @@ test("plugin probes the resolved binary and refuses a reported contract mismatch
           {
             repoRoot: "/repo",
             worktreePath: "/repo/.ak/worktree-a",
-            contractVersion: "1.14.0",
+            contractVersion: "1.15.0",
           },
           {
             probeContractVersion: (candidate) => {
@@ -220,7 +220,7 @@ test("plugin refuses to register when the version probe fails", () => {
           {
             repoRoot: "/repo",
             worktreePath: "/repo/.ak/worktree-a",
-            contractVersion: "1.14.0",
+            contractVersion: "1.15.0",
           },
           {
             probeContractVersion: () => {
@@ -413,7 +413,7 @@ test("registers the sibling on PATH for a PATH-only binary", () => {
       {
         repoRoot: "/repo",
         worktreePath: "/repo/.ak/worktree-a",
-        contractVersion: "1.14.0",
+        contractVersion: "1.15.0",
       },
       okProbe,
     )(captured.host);
@@ -445,7 +445,7 @@ test("plugin registers a path mapper into the worktree", () => {
     const captured = fakeHost();
     const repoRoot = resolve("/repo");
     const worktreePath = resolve("/repo/.ak/worktree-a");
-    createPlugin({ repoRoot, worktreePath, contractVersion: "1.14.0" }, okProbe)(captured.host);
+    createPlugin({ repoRoot, worktreePath, contractVersion: "1.15.0" }, okProbe)(captured.host);
     assert.equal(captured.mappers.length, 1);
     const mapper = captured.mappers[0];
     assert.ok(mapper !== undefined);

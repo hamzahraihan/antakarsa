@@ -351,7 +351,7 @@ reaches the child verbatim.
 | Command | Purpose |
 |---|---|
 | `create-task` | Create a worktree, branch and task record; launch or attach, choosing an adapter with `--agent`. |
-| `list-tasks` | List tasks, optionally filtered with `--status`. |
+| `list-tasks` | List tasks, optionally filtered with `--status`; `--limit`/`--cursor` page the newest-first listing (`next_cursor` in the output resumes it). |
 | `get-status` | Show the state and outcome of one task. |
 | `wait` | Block until any listed task finishes or a timeout expires. |
 | `get-diff` | Show the reviewable diff of a task branch. |

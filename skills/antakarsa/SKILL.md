@@ -90,7 +90,7 @@ cap.
 | Tool | Arguments | Result | Notes |
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. |
-| `list_tasks` | optional `status` | `tasks[]` | Tasks newest first; filter by any status. |
+| `list_tasks` | optional `status`, `limit`, `cursor` | `tasks[]`, optional `next_cursor` | Tasks newest first; filter by any status. No `limit`/`cursor` returns every row; loop on `next_cursor` for pages. |
 | `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `tokens_in`, `tokens_out`, `cost_usd`, `reason`, `violations`, `created_at`, `updated_at` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. `tokens_in`, `tokens_out` and `cost_usd` are lifetime reported usage totals across all runs; null means the adapter never reported usage. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |
 | `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |

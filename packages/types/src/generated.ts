@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.14.0" as const;
+export const CONTRACT_VERSION = "1.15.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -105,10 +105,13 @@ export interface KillTaskResult {
 }
 
 export interface ListTasksArgs {
+  cursor?: string;
+  limit?: number;
   status?: "attached" | "running" | "completed" | "failed" | "timed_out" | "killed" | "conflicted" | "merged";
 }
 
 export interface ListTasksResult {
+  next_cursor?: string;
   tasks: ({ base_branch: string; branch: string; created_at: string; mode: "launch" | "attach"; name: string; status: "attached" | "running" | "completed" | "failed" | "timed_out" | "killed" | "conflicted" | "merged"; task_id: string; worktree_path: string })[];
 }
 

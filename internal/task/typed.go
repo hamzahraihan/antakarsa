@@ -9,10 +9,11 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
-// ListTasks adapts contract arguments to the existing List method. Both the
-// CLI and the MCP layer call this wrapper, so filtering cannot diverge.
+// ListTasks adapts contract arguments to the listing implementation it
+// shares with List, so filtering and paging cannot diverge between the CLI
+// and the MCP layer.
 func (s *Service) ListTasks(ctx context.Context, args contract.ListTasksArgs) (contract.ListTasksResult, error) {
-	return s.List(ctx, args.Status)
+	return s.list(ctx, args)
 }
 
 // GetStatus adapts contract arguments to the existing Status method.

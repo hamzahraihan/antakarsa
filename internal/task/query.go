@@ -13,27 +13,62 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
-// List returns tasks, optionally filtered to one status.
+// List returns tasks, optionally filtered to one status. It is the unpaged
+// form kept for existing callers: every matching row, newest first. Paged
+// callers use ListTasks, which shares this implementation.
 func (s *Service) List(ctx context.Context, status string) (contract.ListTasksResult, error) {
-	var (
-		tasks []store.Task
-		err   error
-	)
-	if status != "" {
-		if !validStatus(status) {
-			return contract.ListTasksResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid status %q", status)
-		}
-		tasks, err = s.store.List(ctx, status)
-	} else {
-		tasks, err = s.store.List(ctx)
+	return s.list(ctx, contract.ListTasksArgs{Status: status})
+}
+
+// list is the one listing implementation behind List and ListTasks. Paging is
+// keyset-based on the newest-first (created_at DESC, id DESC) order: the
+// store statement carries the status filter, the resume predicate and a
+// LIMIT of limit+1, so the database read is bounded by the page size plus one
+// probe row, and only that probe row decides whether next_cursor is issued.
+// Omitting both limit and cursor keeps the historical all-rows behaviour.
+func (s *Service) list(ctx context.Context, args contract.ListTasksArgs) (contract.ListTasksResult, error) {
+	if args.Status != "" && !validStatus(args.Status) {
+		return contract.ListTasksResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid status %q", args.Status)
 	}
+	if args.Limit < 0 {
+		return contract.ListTasksResult{}, contract.Wrap(contract.ErrInvalidInput, "limit must be positive, got %d", args.Limit)
+	}
+	limit := args.Limit
+	var afterCreatedAt, afterID string
+	if args.Cursor != "" {
+		c, err := decodeListCursor(args.Cursor)
+		if err != nil {
+			return contract.ListTasksResult{}, err
+		}
+		afterCreatedAt, afterID = c.CreatedAt, c.ID
+		if limit == 0 {
+			limit = defaultListLimit
+		}
+	}
+
+	opts := store.ListOptions{Status: args.Status, AfterCreatedAt: afterCreatedAt, AfterID: afterID}
+	if limit > 0 {
+		opts.Limit = limit + 1 // one probe row past the page: more rows remain
+	}
+	tasks, err := s.store.ListPage(ctx, opts)
 	if err != nil {
 		return contract.ListTasksResult{}, err
 	}
 
+	out := contract.ListTasksResult{Tasks: make([]contract.TaskSummary, 0, len(tasks))}
+	if limit > 0 && len(tasks) > limit {
+		last := tasks[limit-1]
+		out.NextCursor = encodeListCursor(last.CreatedAtText, last.ID)
+		tasks = tasks[:limit]
+	}
+
 	// Session scoping: the store's summary projection now carries the
 	// host session_id, so visibility is decided on the projection itself
-	// with no per-row Get hydration.
+	// with no per-row Get hydration. Scoping still filters after the
+	// bounded store read (a scoped page can come back short); pushing the
+	// scope into the page query is a separate follow-up. The cursor above
+	// is computed from the pre-filter rows, so it stays a correct position
+	// in the store order either way.
 	if s.sessionScope() != "" {
 		scoped := tasks[:0]
 		for _, t := range tasks {
@@ -44,7 +79,6 @@ func (s *Service) List(ctx context.Context, status string) (contract.ListTasksRe
 		tasks = scoped
 	}
 
-	out := contract.ListTasksResult{Tasks: make([]contract.TaskSummary, 0, len(tasks))}
 	for _, t := range tasks {
 		out.Tasks = append(out.Tasks, contract.TaskSummary{
 			TaskID:       t.ID,
