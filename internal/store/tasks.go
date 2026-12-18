@@ -387,6 +387,36 @@ func (s *Store) Get(ctx context.Context, id string) (Task, error) {
 	return t, nil
 }
 
+// TaskStatus is the minimal projection a status poll needs: the status it
+// checks and the PID, for diagnostics. It deliberately leaves out the large
+// payload columns (prompt, violations, error) that Get decodes.
+type TaskStatus struct {
+	ID     string
+	Status string
+	PID    *int
+}
+
+// GetStatusOnly returns only the status and pid of a task. It is the read a
+// poll loop does thousands of times over a task's lifetime (a 30-minute task
+// polled every 200 ms is ~9,000 reads), so it must not pay for the full row.
+func (s *Store) GetStatusOnly(ctx context.Context, id string) (TaskStatus, error) {
+	var (
+		st  TaskStatus
+		pid sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT status, pid FROM tasks WHERE id = ?`, id).
+		Scan(&st.Status, &pid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return TaskStatus{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return TaskStatus{}, fmt.Errorf("read status of %s: %w", id, err)
+	}
+	st.ID = id
+	st.PID = intPtr(pid)
+	return st, nil
+}
+
 // List returns task summaries newest first. When statuses is non-empty only
 // those statuses are returned. Only the columns a listing consumes are read;
 // use Get when the full record of a task is needed.

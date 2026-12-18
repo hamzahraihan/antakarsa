@@ -421,7 +421,7 @@ func TestMergeBaseWithTreeUsesSuppliedTree(t *testing.T) {
 		t.Fatal("test setup: supplied tree must differ from the merge-tree result")
 	}
 
-	res, err := c.MergeBaseWithTree(ctx, "main", "ak/with-tree", "merge ak/with-tree", supplied, false)
+	res, err := c.MergeBaseWithTree(ctx, "main", "ak/with-tree", "merge ak/with-tree", supplied, false, RefPair{})
 	if err != nil {
 		t.Fatalf("MergeBaseWithTree: %v", err)
 	}
@@ -441,6 +441,80 @@ func TestMergeBaseWithTreeUsesSuppliedTree(t *testing.T) {
 	}
 }
 
+// TestResolveRefPairBatchesAndFailsCleanly pins the single-process resolution:
+// both tips come back in one call, and a missing branch is an error rather
+// than a partially filled pair.
+func TestResolveRefPairBatchesAndFailsCleanly(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+
+	pair, err := c.ResolveRefPair(ctx, "main", "main")
+	if err != nil {
+		t.Fatalf("ResolveRefPair: %v", err)
+	}
+	if pair.Base == "" || pair.Base != pair.Branch {
+		t.Errorf("pair = %+v, want both fields at main's commit", pair)
+	}
+
+	if _, err := c.ResolveRefPair(ctx, "main", "ak/missing"); err == nil {
+		t.Fatal("ResolveRefPair with a missing branch should fail")
+	}
+}
+
+// TestMergeBaseWithTreeUsesResolvedPair pins the process saving: with a pair
+// the caller already resolved, the merge spawns only commit-tree and
+// update-ref, while the zero pair pays one extra (batched) rev-parse first.
+func TestMergeBaseWithTreeUsesResolvedPair(t *testing.T) {
+	ctx := context.Background()
+	c := newRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktree-pair")
+	if err := c.WorktreeAdd(ctx, wtPath, "ak/pair", "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	wt := c.InWorktree(wtPath)
+	writeFile(t, filepath.Join(wtPath, "pair.txt"), "pair\n")
+	if err := wt.AddAll(ctx); err != nil {
+		t.Fatalf("AddAll: %v", err)
+	}
+	if _, err := wt.Commit(ctx, "add pair"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	pair, err := c.ResolveRefPair(ctx, "main", "ak/pair")
+	if err != nil {
+		t.Fatalf("ResolveRefPair: %v", err)
+	}
+	merged, err := c.MergeTreeAt(ctx, pair)
+	if err != nil {
+		t.Fatalf("MergeTreeAt: %v", err)
+	}
+
+	before := c.ExecCount()
+	if _, err := c.MergeBaseWithTree(ctx, "main", "ak/pair", "merge ak/pair", merged.Tree, false, pair); err != nil {
+		t.Fatalf("MergeBaseWithTree with pair: %v", err)
+	}
+	if got := c.ExecCount() - before; got != 2 {
+		t.Errorf("MergeBaseWithTree with a resolved pair spawned %d git processes, want 2 (commit-tree, update-ref)", got)
+	}
+
+	// The zero pair still resolves correctly, at the cost of one batched
+	// rev-parse.
+	pair, err = c.ResolveRefPair(ctx, "main", "ak/pair")
+	if err != nil {
+		t.Fatalf("ResolveRefPair after merge: %v", err)
+	}
+	if merged, err = c.MergeTreeAt(ctx, pair); err != nil {
+		t.Fatalf("MergeTreeAt after merge: %v", err)
+	}
+	before = c.ExecCount()
+	if _, err := c.MergeBaseWithTree(ctx, "main", "ak/pair", "merge ak/pair again", merged.Tree, false, RefPair{}); err != nil {
+		t.Fatalf("MergeBaseWithTree with zero pair: %v", err)
+	}
+	if got := c.ExecCount() - before; got != 3 {
+		t.Errorf("MergeBaseWithTree with a zero pair spawned %d git processes, want 3 (rev-parse, commit-tree, update-ref)", got)
+	}
+}
+
 func TestMergeBaseWithTreeRefusesEmptyTree(t *testing.T) {
 	ctx := context.Background()
 	c := newRepo(t)
@@ -453,7 +527,7 @@ func TestMergeBaseWithTreeRefusesEmptyTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRef: %v", err)
 	}
-	if _, err := c.MergeBaseWithTree(ctx, "main", "ak/empty-tree", "merge", "", false); err == nil ||
+	if _, err := c.MergeBaseWithTree(ctx, "main", "ak/empty-tree", "merge", "", false, RefPair{}); err == nil ||
 		!strings.Contains(err.Error(), "merge-tree returned no tree") {
 		t.Fatalf("MergeBaseWithTree with empty tree error = %v, want the no-tree refusal", err)
 	}
@@ -796,12 +870,23 @@ func TestDiffAndNameOnly(t *testing.T) {
 	if capped != diff {
 		t.Errorf("DiffCapped = %q, want the full diff %q", capped, diff)
 	}
-	names, err := c.DiffNameOnly(ctx, "main", "ak/diff")
+	pair, err := c.ResolveRefPair(ctx, "main", "ak/diff")
 	if err != nil {
-		t.Fatalf("DiffNameOnly: %v", err)
+		t.Fatalf("ResolveRefPair: %v", err)
 	}
-	if len(names) != 1 || names[0] != "d.txt" {
-		t.Errorf("DiffNameOnly = %v, want [d.txt]", names)
+	empty, err := c.DiffIsEmpty(ctx, pair)
+	if err != nil {
+		t.Fatalf("DiffIsEmpty: %v", err)
+	}
+	if empty {
+		t.Error("DiffIsEmpty = true for a changed branch")
+	}
+	same, err := c.ResolveRefPair(ctx, "main", "main")
+	if err != nil {
+		t.Fatalf("ResolveRefPair same: %v", err)
+	}
+	if empty, err = c.DiffIsEmpty(ctx, same); err != nil || !empty {
+		t.Errorf("DiffIsEmpty(main, main) = %v, %v; want true", empty, err)
 	}
 }
 

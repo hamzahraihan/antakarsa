@@ -122,6 +122,39 @@ func BenchmarkCountSessionActive10k(b *testing.B) {
 	}
 }
 
+// BenchmarkWatchPollRead compares the two reads watchKill's 200 ms poll can do
+// on a task with an 8 KiB prompt and a 2 KiB violations payload: the full row
+// Get decodes and the two-column status projection. A wait-minute is 300
+// polls, so the per-op bytes and time are multiplied by 300 per minute of wait.
+func BenchmarkWatchPollRead(b *testing.B) {
+	ctx := context.Background()
+	s := benchStore(b)
+	errMsg := strings.Repeat("e", 1<<10)
+	task := sampleTask("t_watch")
+	task.Prompt = strings.Repeat("p", 8<<10)
+	task.Violations = strings.Repeat("v", 2<<10)
+	task.Error = &errMsg
+	if err := s.Create(ctx, task); err != nil {
+		b.Fatalf("Create: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		read func() error
+	}{
+		{"full", func() error { _, err := s.Get(ctx, "t_watch"); return err }},
+		{"status-only", func() error { _, err := s.GetStatusOnly(ctx, "t_watch"); return err }},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if err := tc.read(); err != nil {
+					b.Fatalf("%s: %v", tc.name, err)
+				}
+			}
+		})
+	}
+}
+
 // BenchmarkAppendEventsBatch100 measures one 100-event batch append, the unit a
 // log flusher writes.
 func BenchmarkAppendEventsBatch100(b *testing.B) {

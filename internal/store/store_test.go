@@ -148,6 +148,49 @@ func TestGetMissing(t *testing.T) {
 	}
 }
 
+// TestGetStatusOnly pins the watchKill projection: it returns the status and
+// pid of a live row, follows a status change, keeps a NULL pid nil, and
+// reports a missing task as ErrNotFound like Get does.
+func TestGetStatusOnly(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	if err := s.Create(ctx, sampleTask("t_watch")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	st, err := s.GetStatusOnly(ctx, "t_watch")
+	if err != nil {
+		t.Fatalf("GetStatusOnly: %v", err)
+	}
+	if st.ID != "t_watch" || st.Status != "running" {
+		t.Errorf("GetStatusOnly = %+v, want t_watch/running", st)
+	}
+	if st.PID == nil || *st.PID != 4242 {
+		t.Errorf("PID = %v, want 4242", st.PID)
+	}
+
+	if err := s.MarkStatus(ctx, "t_watch", "killed"); err != nil {
+		t.Fatalf("MarkStatus: %v", err)
+	}
+	if st, err = s.GetStatusOnly(ctx, "t_watch"); err != nil || st.Status != "killed" {
+		t.Fatalf("GetStatusOnly after MarkStatus = %+v, %v; want killed", st, err)
+	}
+
+	attached := sampleTask("t_watch_attached")
+	attached.Mode = "attach"
+	attached.PID = nil
+	if err := s.Create(ctx, attached); err != nil {
+		t.Fatalf("Create attached: %v", err)
+	}
+	if st, err = s.GetStatusOnly(ctx, "t_watch_attached"); err != nil || st.PID != nil {
+		t.Fatalf("GetStatusOnly attached = %+v, %v; want nil PID", st, err)
+	}
+
+	if _, err := s.GetStatusOnly(ctx, "t_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetStatusOnly missing error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestAttachedTaskHasNoPIDOrTimeout(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

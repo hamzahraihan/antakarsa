@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 )
@@ -51,17 +52,33 @@ type Client struct {
 	versionMajor  int
 	versionMinor  int
 	versionCached bool
+
+	// execs counts the git processes this client started. InWorktree shares
+	// it with the derived client, so a test can count every process a code
+	// path spawned through one handle. Nil on a zero-value Client.
+	execs *atomic.Int64
+}
+
+// ExecCount reports how many git processes this client (including clients
+// derived from it by InWorktree) has started. Tests use it to pin the process
+// count of a code path.
+func (c *Client) ExecCount() int64 {
+	if c.execs == nil {
+		return 0
+	}
+	return c.execs.Load()
 }
 
 // New returns a Client for the repository at repoRoot.
 func New(repoRoot string) *Client {
-	return &Client{RepoRoot: repoRoot}
+	return &Client{RepoRoot: repoRoot, execs: new(atomic.Int64)}
 }
 
 // InWorktree returns a Client whose commands run inside dir, which may be a
-// linked worktree of the same repository.
+// linked worktree of the same repository. The derived client shares the
+// process counter with its parent.
 func (c *Client) InWorktree(dir string) *Client {
-	return &Client{RepoRoot: c.RepoRoot, WorkDir: dir}
+	return &Client{RepoRoot: c.RepoRoot, WorkDir: dir, execs: c.execs}
 }
 
 func (c *Client) dir() string {
@@ -92,6 +109,9 @@ func (c *Client) runFull(ctx context.Context, args ...string) (string, string, e
 func (c *Client) runStream(ctx context.Context, out io.Writer, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if c.execs != nil {
+		c.execs.Add(1)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	procutil.HideWindow(cmd)
@@ -381,13 +401,19 @@ func (w *capWriter) Write(p []byte) (int, error) {
 
 func (w *capWriter) String() string { return w.buf.String() }
 
-// DiffNameOnly lists the paths changed between base and branch.
-func (c *Client) DiffNameOnly(ctx context.Context, base, branch string) ([]string, error) {
-	out, err := c.run(ctx, "diff", "--name-only", base+"..."+branch)
-	if err != nil {
-		return nil, err
+// DiffIsEmpty reports whether the three-dot diff between the two resolved tips
+// is empty. It runs `git diff --quiet`, which exits 1 as soon as it knows there
+// are changes, instead of listing every changed path: the merge gate only asks
+// whether there is anything to merge.
+func (c *Client) DiffIsEmpty(ctx context.Context, pair RefPair) (bool, error) {
+	_, _, err := c.runFull(ctx, "diff", "--quiet", pair.Base+"..."+pair.Branch)
+	if err == nil {
+		return true, nil
 	}
-	return splitLines(out), nil
+	if isExitStatus(err, 1) {
+		return false, nil
+	}
+	return false, err
 }
 
 // MergeTreeResult is the outcome of a merge-tree check.
@@ -406,6 +432,19 @@ func (c *Client) MergeTree(ctx context.Context, base, branch string) (MergeTreeR
 	if err := c.CheckMergeTreeSupport(ctx); err != nil {
 		return MergeTreeResult{}, err
 	}
+	return c.mergeTree(ctx, base, branch)
+}
+
+// MergeTreeAt is MergeTree on already-resolved tips, so a caller that resolved
+// them (the merge gate) does not pay for resolution twice.
+func (c *Client) MergeTreeAt(ctx context.Context, pair RefPair) (MergeTreeResult, error) {
+	if err := c.CheckMergeTreeSupport(ctx); err != nil {
+		return MergeTreeResult{}, err
+	}
+	return c.mergeTree(ctx, pair.Base, pair.Branch)
+}
+
+func (c *Client) mergeTree(ctx context.Context, base, branch string) (MergeTreeResult, error) {
 	stdout, stderr, err := c.runFull(ctx, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch)
 	if err == nil {
 		return MergeTreeResult{Tree: firstLine(stdout)}, nil
