@@ -18,6 +18,7 @@ import (
 
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
@@ -161,36 +162,65 @@ func handleDoctor(args []string) {
 
 // lazyMCPHandler initialises the core only on the first tool or resource call,
 // so the MCP handshake is answered before any database or git work begins.
+// Its fields are guarded by mu: mcp.Server dispatches requests concurrently, so
+// two first calls (say resources/list and tools/call) arrive at the same time.
 type lazyMCPHandler struct {
 	repo    string
 	session string
 	agent   string
 	sandbox bool
+	// wireFn builds the store and service. It is a field so tests can count
+	// how often the lazy init runs; nil means the real wire.
+	wireFn func(repoRoot, sessionID, agentName string, sandbox bool) (*wired, error)
+
+	mu      sync.Mutex
 	inner   mcp.MethodHandler
 	wired   *wired
+	wireErr error
 }
 
 func (l *lazyMCPHandler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *mcp.Error) {
+	// Check and set under one lock: without it, two concurrent first calls
+	// both see inner == nil and both run wire(), opening two stores (one of
+	// them leaked) and racing on these fields.
+	l.mu.Lock()
 	if l.inner == nil {
 		// tools/list comes from the static schema catalog, so a host's
 		// discovery call does not open the database: wiring waits for the
 		// first method that actually needs the service.
 		if method == "tools/list" {
+			l.mu.Unlock()
 			return mcp.ListTools(), nil
 		}
-		w, err := wire(l.repo, l.session, l.agent, l.sandbox)
-		if err != nil {
-			return nil, &mcp.Error{Code: -32603, Message: err.Error()}
+		fn := l.wireFn
+		if fn == nil {
+			fn = wire
 		}
-		l.wired = w
-		l.inner = mcp.NewHandler(w.service)
+		w, err := fn(l.repo, l.session, l.agent, l.sandbox)
+		if err != nil {
+			// Remember the failure for this call only: inner stays nil, so
+			// the next call retries, exactly as before.
+			l.wireErr = err
+		} else {
+			l.wired = w
+			l.inner = mcp.NewHandler(w.service)
+			l.wireErr = nil
+		}
 	}
-	return l.inner.Handle(ctx, method, params)
+	inner, wireErr := l.inner, l.wireErr
+	l.mu.Unlock()
+	if inner == nil {
+		return nil, &mcp.Error{Code: -32603, Message: wireErr.Error()}
+	}
+	return inner.Handle(ctx, method, params)
 }
 
 func (l *lazyMCPHandler) Close() {
-	if l.wired != nil && l.wired.store != nil {
-		_ = l.wired.store.Close()
+	l.mu.Lock()
+	w := l.wired
+	l.mu.Unlock()
+	if w != nil && w.store != nil {
+		_ = w.store.Close()
 	}
 }
 
