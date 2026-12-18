@@ -58,6 +58,10 @@ function createTextElement(content: string): unknown {
   return { tag: "text", content };
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // A fake install holding both the console binary and its GUI sibling, as a
 // real install does. Tests that pass "/opt/antakarsa" are pointed at this
 // pair so their expectations hold on every host — including Windows, where
@@ -129,7 +133,7 @@ function tuiContext(
   return { context, recorded };
 }
 
-test("a finished task becomes a toast with its status", () => {
+test("a finished task becomes a toast with its status", async () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -141,7 +145,7 @@ test("a finished task becomes a toast with its status", () => {
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
 
   emit?.(lifecycle("t_1234567890", "finished status=completed outcome=clean_exit"));
   assert.deepEqual(recorded.toasts, [
@@ -156,7 +160,7 @@ test("a finished task becomes a toast with its status", () => {
   });
 });
 
-test("the event stream starts at the end so history is not replayed", () => {
+test("the event stream starts at the end so history is not replayed", async () => {
   let streamOptions: StreamOptions | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -167,27 +171,32 @@ test("the event stream starts at the end so history is not replayed", () => {
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context);
+  await plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context);
   assert.equal(streamOptions?.fromEnd, true);
 });
 
 test("the sidebar shows the task summary from the list, and nothing before it loads", async () => {
+  let resolveTasks: ((rows: TaskRow[]) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
     createTextElement,
-    listTasks: async () => ROWS,
+    listTasks: () =>
+      new Promise<TaskRow[]>((resolve) => {
+        resolveTasks = resolve;
+      }),
     startStream() {
       return { stop() {}, done: Promise.resolve() };
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
 
   const claim = recorded.claims[0];
   assert.ok(claim);
   assert.equal(claim.append, "sidebar.content");
   assert.equal(claim.render({ sessionID: "ses_1" }), null);
 
+  resolveTasks?.(ROWS);
   await new Promise((resolve) => setImmediate(resolve));
   // The merged row is hidden: 1 active (running) of 2 displayable tasks.
   assert.deepEqual(claim.render({ sessionID: "ses_1" }), {
@@ -196,7 +205,7 @@ test("the sidebar shows the task summary from the list, and nothing before it lo
   });
 });
 
-test("the /antakarsa-tasks command registers for palette and slash, without a keybind", () => {
+test("the /antakarsa-tasks command registers for palette and slash, without a keybind", async () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
     createTextElement,
@@ -206,7 +215,7 @@ test("the /antakarsa-tasks command registers for palette and slash, without a ke
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
 
   const command = recorded.layers[0]?.commands[0];
   assert.ok(command);
@@ -227,7 +236,7 @@ test("the command opens a read-only picker and toasts the selected task's detail
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
   recorded.selectResult = "t_1";
 
   const command = recorded.layers[0]?.commands[0];
@@ -262,7 +271,7 @@ test("the command toasts instead of opening an empty picker, and a cancel toasts
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
 
   const command = recorded.layers[0]?.commands[0];
   assert.ok(command);
@@ -289,7 +298,7 @@ test("a lifecycle event refreshes the summary even when it has no toast indicato
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
   assert.equal(listCalls, 1);
 
   // "task created" has no indicator/toast, but the sidebar must still refresh.
@@ -299,7 +308,75 @@ test("a lifecycle event refreshes the summary even when it has no toast indicato
   assert.deepEqual(recorded.toasts, []);
 });
 
-test("task output is not a status change", () => {
+test("a burst of lifecycle events keeps one list-tasks child in flight and converges on the latest summary", async () => {
+  let emit: ((event: TaskEvent) => void) | undefined;
+  let calls = 0;
+  let active = 0;
+  let maxActive = 0;
+  let latestRows: TaskRow[] = [];
+  const plugin = createTuiPlugin({
+    probeContractVersion: () => "1.14.0",
+    createTextElement,
+    listTasks: () => {
+      calls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const rows = latestRows;
+      return new Promise<TaskRow[]>((resolve) => {
+        // Each child outlives several 200 ms debounce windows, so refreshes
+        // arriving while it runs must coalesce instead of spawning.
+        setTimeout(() => {
+          active -= 1;
+          resolve(rows);
+        }, 1000);
+      });
+    },
+    startStream({ onEvent }) {
+      emit = onEvent;
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  await plugin.setup(context);
+  assert.equal(calls, 1);
+
+  // Ten lifecycle events, 250 ms apart: each one lands in a debounce window
+  // of its own, and several of them while a list-tasks child is still running.
+  for (let i = 1; i <= 10; i += 1) {
+    latestRows = [
+      { ...ROWS[0], taskId: `t_${i}`, status: i === 10 ? "completed" : "running" },
+      ROWS[1],
+    ];
+    emit?.(lifecycle(`t_${i}`, "task created"));
+    await sleep(250);
+  }
+
+  // The last state is what the trailing refresh must end up rendering: poll
+  // until it does (a running child plus one trailing child at most), so the
+  // assertion does not depend on exact timer scheduling.
+  const claim = recorded.claims[0];
+  assert.ok(claim);
+  const expected = { tag: "text", content: "Antakarsa: 2 tasks — /antakarsa-tasks" };
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !isSame(claim.render({ sessionID: "ses_1" }), expected)) {
+    await sleep(25);
+  }
+
+  assert.equal(maxActive, 1, "never more than one list-tasks child in flight");
+  assert.ok(calls <= 6, `refreshes coalesce instead of one per debounce window, got ${calls}`);
+  assert.deepEqual(claim.render({ sessionID: "ses_1" }), expected);
+});
+
+function isSame(rendered: unknown, expected: { readonly content: string }): boolean {
+  return (
+    typeof rendered === "object" &&
+    rendered !== null &&
+    "content" in rendered &&
+    (rendered as { content: unknown }).content === expected.content
+  );
+}
+
+test("task output is not a status change", async () => {
   let emit: ((event: TaskEvent) => void) | undefined;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -311,14 +388,14 @@ test("task output is not a status change", () => {
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  plugin.setup(context);
+  await plugin.setup(context);
 
   emit?.({ id: 1, task_id: "t_1", seq: 1, at: "now", kind: "stdout", message: "hello" });
   assert.deepEqual(recorded.toasts, []);
   assert.equal(recorded.claims[0]?.render({ sessionID: "ses_1" }), null);
 });
 
-test("cleanup releases the sidebar claim and keymap layer and stops the stream it started", () => {
+test("cleanup releases the sidebar claim and keymap layer and stops the stream it started", async () => {
   let stops = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -329,7 +406,7 @@ test("cleanup releases the sidebar claim and keymap layer and stops the stream i
     },
   });
   const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
-  const cleanup = plugin.setup(context);
+  const cleanup = await plugin.setup(context);
   assert.equal(typeof cleanup, "function");
   assert.equal(recorded.releases, 0);
   assert.equal(recorded.layerReleases, 0);
@@ -339,7 +416,7 @@ test("cleanup releases the sidebar claim and keymap layer and stops the stream i
   assert.equal(recorded.layerReleases, 1);
 });
 
-test("a v1 host is refused before a stream starts", () => {
+test("a v1 host is refused before a stream starts", async () => {
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -350,14 +427,14 @@ test("a v1 host is refused before a stream starts", () => {
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  assert.throws(
-    () => plugin.setup(tuiContext("1.4.0", { binary: "/opt/antakarsa" }).context),
+  await assert.rejects(
+    async () => plugin.setup(tuiContext("1.4.0", { binary: "/opt/antakarsa" }).context),
     /v2 is required/,
   );
   assert.equal(starts, 0);
 });
 
-test("a contract mismatch is refused before a stream starts", () => {
+test("a contract mismatch is refused before a stream starts", async () => {
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.9.0",
@@ -368,14 +445,14 @@ test("a contract mismatch is refused before a stream starts", () => {
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  assert.throws(
-    () => plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context),
+  await assert.rejects(
+    async () => plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context),
     /contract mismatch/,
   );
   assert.equal(starts, 0);
 });
 
-test("followEvents false starts no stream, and an unknown option is refused", () => {
+test("followEvents false starts no stream, and an unknown option is refused", async () => {
   let starts = 0;
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.14.0",
@@ -386,16 +463,16 @@ test("followEvents false starts no stream, and an unknown option is refused", ()
       return { stop() {}, done: Promise.resolve() };
     },
   });
-  plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false }).context);
+  await plugin.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa", followEvents: false }).context);
   assert.equal(starts, 0);
 
-  assert.throws(
-    () => plugin.setup(tuiContext("2.4.3", { sandbox: true }).context),
+  await assert.rejects(
+    async () => plugin.setup(tuiContext("2.4.3", { sandbox: true }).context),
     /unknown antakarsa plugin option sandbox/,
   );
 });
 
-test("the task list is read from the GUI sibling beside the binary, not the console binary", () => {
+test("the task list is read from the GUI sibling beside the binary, not the console binary", async () => {
   const dir = mkdtempSync(join(tmpdir(), "antakarsa-tui-"));
   try {
     const binary = join(dir, process.platform === "win32" ? "antakarsa.exe" : "antakarsa");
@@ -413,14 +490,14 @@ test("the task list is read from the GUI sibling beside the binary, not the cons
         return { stop() {}, done: Promise.resolve() };
       },
     });
-    plugin.setup(tuiContext("2.4.3", { binary }).context);
+    await plugin.setup(tuiContext("2.4.3", { binary }).context);
     assert.equal(listedWith, sibling);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a PATH-only binary resolves to the sibling on PATH for list-tasks and events", () => {
+test("a PATH-only binary resolves to the sibling on PATH for list-tasks and events", async () => {
   const dir = mkdtempSync(join(tmpdir(), "antakarsa-tui-path-only-"));
   const previousPath = process.env["PATH"];
   const previousPathTitle = process.env["Path"];
@@ -444,7 +521,7 @@ test("a PATH-only binary resolves to the sibling on PATH for list-tasks and even
         return { stop() {}, done: Promise.resolve() };
       },
     });
-    plugin.setup(tuiContext("2.4.3", { binary: "antakarsa" }).context);
+    await plugin.setup(tuiContext("2.4.3", { binary: "antakarsa" }).context);
     assert.equal(listedWith, sibling, "list-tasks must use the PATH sibling");
     assert.equal(streamedWith, sibling, "the event stream must use the PATH sibling");
   } finally {

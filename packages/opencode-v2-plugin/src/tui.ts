@@ -123,7 +123,7 @@ export interface TuiPlugin {
 /** What the TUI part needs from outside; tests replace it. */
 export interface TuiDependencies {
   /** Reads the binary's reported contract version. */
-  probeContractVersion(binary: string): string;
+  probeContractVersion(binary: string): string | Promise<string>;
   /** Builds the <text> element the sidebar slot render returns. */
   createTextElement(content: string): unknown;
   /** Lists the repo's tasks by running the binary; rejects on failure. */
@@ -155,7 +155,7 @@ export function toastFor(indicator: Indicator): ToastOptions {
 export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
   return {
     id: TUI_ID,
-    setup(context) {
+    async setup(context) {
       const options: AntakarsaOptions = readOptions(context.options);
       checkHostVersion(context.app.version);
 
@@ -164,7 +164,7 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       // every list-tasks refresh below: spawning the console binary per
       // refresh flashes a window on hosts that ignore windowsHide.
       const mcpBinary = resolveMcpBinary(binary);
-      checkContractVersion(cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
+      checkContractVersion(await cachedProbeContractVersion(deps.probeContractVersion, mcpBinary));
 
       const [state, setState] = context.storage.memory<SidebarState>(STATE_KEY, {
         initial: { summary: "" },
@@ -186,28 +186,48 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       let disposed = false;
       let generation = 0;
       let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+      // At most one list-tasks child runs at a time. A refresh requested
+      // while one is running is coalesced into a single trailing refresh, so
+      // a burst of lifecycle events cannot pile up uncancelled processes;
+      // the last event's state is what the trailing refresh reads.
+      let refreshRunning = false;
+      let refreshPending = false;
       const refreshSummary = (): void => {
         if (repoRoot === undefined || disposed) {
           return;
         }
+        if (refreshRunning) {
+          refreshPending = true;
+          return;
+        }
+        refreshRunning = true;
         const gen = ++generation;
         let pending: Promise<TaskRow[]>;
         try {
           pending = deps.listTasks(mcpBinary, repoRoot);
         } catch {
+          refreshRunning = false;
           return;
         }
+        const settle = (): void => {
+          refreshRunning = false;
+          if (refreshPending && !disposed) {
+            refreshPending = false;
+            refreshSummary();
+          }
+        };
         pending.then(
           (tasks) => {
-            if (disposed || gen !== generation) {
-              return;
+            if (!disposed && gen === generation) {
+              setState((draft) => {
+                draft.summary = summaryFor(tasks);
+              });
             }
-            setState((draft) => {
-              draft.summary = summaryFor(tasks);
-            });
+            settle();
           },
           () => {
             // Degrade silently: the sidebar keeps its last summary.
+            settle();
           },
         );
       };
