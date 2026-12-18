@@ -195,9 +195,21 @@ export function verifyDir(dir, version) {
 }
 
 export function parseArgs(argv) {
-  const options = { version: '', out: defaultOut, verify: '' };
+  const options = { version: '', out: defaultOut, verify: '', targets: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--target') {
+      const value = argv[++i];
+      if (value === undefined || value === '') {
+        throw new Error('--target requires a value');
+      }
+      for (const name of value.split(',')) {
+        if (name !== '') {
+          options.targets.push(name);
+        }
+      }
+      continue;
+    }
     if (arg === '--version') {
       const value = argv[++i];
       if (value === undefined || value === '') {
@@ -225,6 +237,27 @@ export function parseArgs(argv) {
     throw new Error(`unknown argument: ${arg}`);
   }
   return options;
+}
+
+// selectTargets resolves --target names (goos-goarch) against TARGETS.
+// Without names every target is selected, which is the combined
+// multi-platform release. With names only those platforms are built and
+// staged, so a per-platform npm package carries just its own binaries.
+export function selectTargets(names = []) {
+  if (names.length === 0) {
+    return TARGETS;
+  }
+  const selected = [];
+  for (const name of names) {
+    const target = TARGETS.find((candidate) => `${candidate.goos}-${candidate.goarch}` === name);
+    if (target === undefined) {
+      throw new Error(`unknown target: ${name} (expected ${TARGETS.map((candidate) => `${candidate.goos}-${candidate.goarch}`).join(', ')})`);
+    }
+    if (!selected.includes(target)) {
+      selected.push(target);
+    }
+  }
+  return selected;
 }
 
 function run(command, args, options) {
@@ -271,10 +304,10 @@ export function buildLdflags(version, gui = false) {
   return `-s -w${gui ? ' -H=windowsgui' : ''} -X ${binaryVersionSymbol}=${version}`;
 }
 
-function buildAndPackage(version, outDir) {
+function buildAndPackage(version, outDir, targets = TARGETS) {
   const releaseDir = join(outDir, version);
   mkdirSync(releaseDir, { recursive: true });
-  for (const { goos, goarch } of TARGETS) {
+  for (const { goos, goarch } of targets) {
     const binDir = join(releaseDir, 'bin', `${goos}-${goarch}`);
     mkdirSync(binDir, { recursive: true });
     const buildEnv = { ...process.env, CGO_ENABLED: '0', GOOS: goos, GOARCH: goarch };
@@ -318,9 +351,13 @@ function buildAndPackage(version, outDir) {
     manifest.version = version;
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     // Bundled npm layout: drop the freshly built binaries (console and
-    // GUI sibling, every target) into the staged package's bin/, over
-    // any stale dev-tree copy the source copy carried along.
-    for (const { goos, goarch } of TARGETS) {
+    // GUI sibling) for the targets this release covers into the staged
+    // package's bin/, replacing any stale dev-tree copy the source copy
+    // carried along. A combined release stages every target; a
+    // per-platform release stages only its own, since locateBinary
+    // resolves one bin/<goos>-<goarch>/ pair at runtime.
+    rmSync(join(staged, 'bin'), { recursive: true, force: true });
+    for (const { goos, goarch } of targets) {
       const stagedBin = join(staged, 'bin', `${goos}-${goarch}`);
       mkdirSync(stagedBin, { recursive: true });
       for (const name of [binaryName(goos), mcpBinaryName(goos)]) {
@@ -353,7 +390,7 @@ function main(argv) {
   if (options.version === '') {
     throw new Error('release requires --version <version>');
   }
-  const releaseDir = buildAndPackage(options.version, options.out);
+  const releaseDir = buildAndPackage(options.version, options.out, selectTargets(options.targets));
   const result = verifyDir(releaseDir, options.version);
   if (!result.ok) {
     for (const problem of result.problems) {
