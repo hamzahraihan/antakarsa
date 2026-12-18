@@ -52,6 +52,47 @@ test("LineBuffer flushes a trailing line without a newline", () => {
   assert.deepEqual(buffer.flush(), []);
 });
 
+test("LineBuffer copies a 1 MB line in 1 KiB chunks linearly, not quadratically", () => {
+  const chunk = "x".repeat(1024);
+  const chunkCount = 1024;
+  const buffer = new LineBuffer();
+
+  // Count what push() hands to String#split. The old `#rest + chunk` shape
+  // split the whole prefix on every chunk, so the total split input grew
+  // quadratically with the line length; it must stay linear.
+  const originalSplit = String.prototype.split;
+  const callSplit = originalSplit as (separator: string | RegExp, limit?: number) => string[];
+  let splitCalls = 0;
+  let splitChars = 0;
+  String.prototype.split = function (
+    this: string,
+    separator?: string | RegExp,
+    limit?: number,
+  ): string[] {
+    splitCalls += 1;
+    splitChars += this.length;
+    return separator === undefined ? [this] : callSplit.call(this, separator, limit);
+  } as typeof String.prototype.split;
+
+  const lines: string[] = [];
+  try {
+    for (let index = 0; index < chunkCount; index += 1) {
+      lines.push(...buffer.push(chunk));
+    }
+    lines.push(...buffer.push("\n"));
+    lines.push(...buffer.flush());
+  } finally {
+    String.prototype.split = originalSplit;
+  }
+
+  assert.deepEqual(lines, [chunk.repeat(chunkCount)]);
+  assert.equal(splitCalls, 1, "one split per completed line");
+  assert.ok(
+    splitChars <= chunk.length * chunkCount * 2,
+    `split saw ${splitChars} chars for a ${chunk.length * chunkCount} char line`,
+  );
+});
+
 test("indicatorFor reports a clean finish as info", () => {
   const indicator = indicatorFor(event({ message: "finished status=completed outcome=clean_exit" }));
   assert.deepEqual(indicator, {
@@ -158,6 +199,41 @@ test("starting a new stream stops the previous one (one events child per process
       second.stop();
       await second.done;
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startEventStream drains a child flooding stderr instead of blocking it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "antakarsa-events-stderr-"));
+  try {
+    // 1 MB is far beyond a pipe buffer: with an unread stderr pipe the child
+    // blocks in writeSync and never exits, hanging the follower.
+    const script = join(dir, "fake-stream-stderr.mjs");
+    writeFileSync(
+      script,
+      `import { writeSync } from "node:fs";\n` +
+        `writeSync(2, "e".repeat(1024 * 1024));\n` +
+        `writeSync(1, ${JSON.stringify(JSON.stringify(event({ id: 7 })) + "\n")});\n` +
+        `process.exit(0);\n`,
+    );
+    const events: TaskEvent[] = [];
+    const stream = startEventStream({
+      binary: process.execPath,
+      repoRoot: dir,
+      onEvent: (record) => events.push(record),
+      env: { NODE_OPTIONS: `--import ${pathToFileURL(script).href}` },
+    });
+    const timeout = new Promise<"timeout">((resolve) => {
+      setTimeout(() => resolve("timeout"), 10_000).unref();
+    });
+    const outcome = await Promise.race([stream.done.then(() => "done" as const), timeout]);
+    stream.stop();
+    assert.equal(outcome, "done", "the events child blocked writing stderr");
+    assert.deepEqual(
+      events.map((record) => record.id),
+      [7],
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

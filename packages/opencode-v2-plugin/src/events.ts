@@ -68,18 +68,32 @@ export function parseEventLine(line: string): TaskEvent | undefined {
 // LineBuffer turns a byte stream into complete lines and keeps the tail for
 // the next chunk, so a record split across two reads is still parsed once.
 export class LineBuffer {
-  #rest = "";
+  // Fragments of the current line, joined only when a newline arrives. A long
+  // line split into many chunks used to be re-copied on every chunk
+  // (`this.#rest + chunk`), which is O(n²) in the line length; appending to an
+  // array is O(1) per chunk and each byte is joined at most once per line.
+  #pending: string[] = [];
 
   push(chunk: string): string[] {
-    const text = this.#rest + chunk;
-    const parts = text.split("\n");
-    this.#rest = parts.pop() ?? "";
-    return parts;
+    const newline = chunk.lastIndexOf("\n");
+    if (newline === -1) {
+      if (chunk !== "") {
+        this.#pending.push(chunk);
+      }
+      return [];
+    }
+    this.#pending.push(chunk.slice(0, newline + 1));
+    const text = this.#pending.join("");
+    const tail = chunk.slice(newline + 1);
+    this.#pending = tail === "" ? [] : [tail];
+    const lines = text.split("\n");
+    lines.pop(); // text ends with "\n", so the last element is always ""
+    return lines;
   }
 
   flush(): string[] {
-    const rest = this.#rest.trim();
-    this.#rest = "";
+    const rest = this.#pending.join("").trim();
+    this.#pending = [];
     return rest === "" ? [] : [rest];
   }
 }
@@ -144,6 +158,9 @@ export function startEventStream(options: StreamOptions): EventStream {
     windowsHide: true,
     env: options.env === undefined ? process.env : { ...process.env, ...options.env },
   });
+  // stderr is drained, not read: an unread pipe fills up and blocks the child,
+  // and this follower is long-lived, so that would hang it forever.
+  child.stderr.on("data", () => {});
   const buffer = new LineBuffer();
   const emit = (line: string): void => {
     const event = parseEventLine(line);
