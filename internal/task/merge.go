@@ -76,11 +76,18 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		}, nil
 	}
 
-	names, err := s.git.DiffNameOnly(ctx, t.BaseBranch, t.Branch)
+	// Resolve both tips once: the empty-diff check, merge-tree and the merge
+	// commit all reuse this pair instead of each re-resolving the branches.
+	pair, err := s.git.ResolveRefPair(ctx, t.BaseBranch, t.Branch)
 	if err != nil {
 		return contract.MergeTaskResult{}, err
 	}
-	if len(names) == 0 {
+
+	empty, err := s.git.DiffIsEmpty(ctx, pair)
+	if err != nil {
+		return contract.MergeTaskResult{}, err
+	}
+	if empty {
 		reason := "no changes to merge"
 		return contract.MergeTaskResult{
 			TaskID:     t.ID,
@@ -92,7 +99,7 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		}, contract.Wrap(contract.ErrChecksFailed, "task %s has no changes to merge", t.ID)
 	}
 
-	merged, err := s.git.MergeTree(ctx, t.BaseBranch, t.Branch)
+	merged, err := s.git.MergeTreeAt(ctx, pair)
 	if err != nil {
 		if errors.Is(err, git.ErrMergeConflict) {
 			_ = s.store.MarkStatus(ctx, t.ID, string(contract.StatusConflicted))
@@ -109,7 +116,7 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 		return contract.MergeTaskResult{}, err
 	}
 
-	result, err := s.git.MergeBaseWithTree(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID), merged.Tree, args.RefreshBase)
+	result, err := s.git.MergeBaseWithTree(ctx, t.BaseBranch, t.Branch, fmt.Sprintf("merge task %s", t.ID), merged.Tree, args.RefreshBase, pair)
 	if err != nil {
 		return contract.MergeTaskResult{}, err
 	}

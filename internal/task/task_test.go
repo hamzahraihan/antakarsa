@@ -280,6 +280,35 @@ func TestMergeMergesCompletedTask(t *testing.T) {
 	}
 }
 
+// TestMergeGateProcessCount pins how many git processes one plain merge
+// spawns. The gate resolves both tips once and reuses them for the
+// empty-diff check, merge-tree and the merge commit, so the count is: the
+// version probe (first merge-tree on this client), one rev-parse pair,
+// diff --quiet, merge-tree, commit-tree, update-ref and the stale-base
+// worktree list. Before the tips were threaded through, base and branch were
+// resolved separately, one process more.
+func TestMergeGateProcessCount(t *testing.T) {
+	dir, st := newTestRepo(t)
+	fake := &agent.Fake{Script: agent.Script{
+		Files: []agent.FileOp{{Path: "result.txt", Content: "done\n"}},
+	}}
+	g := git.New(dir)
+	svc := New(dir, st, g, fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
+
+	res, err := launch(t, svc, "process-count", contract.CreateTaskArgs{Prompt: "p"})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	before := g.ExecCount()
+	if _, err := svc.Merge(context.Background(), contract.MergeTaskArgs{TaskID: res.TaskID, Confirm: true}); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	const want = 7
+	if got := g.ExecCount() - before; got != want {
+		t.Errorf("merge gate spawned %d git processes, want %d", got, want)
+	}
+}
+
 // TestMergeWarnsWhenCheckedOutBaseIsStale covers the UX trap: a plain merge
 // advances the base ref but leaves the checkout that has the base branch
 // checked out on the previous commit, where merged files look deleted.

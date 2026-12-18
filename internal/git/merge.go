@@ -36,6 +36,32 @@ type MergeResult struct {
 	Warning *MergeWarning
 }
 
+// RefPair is one resolved base/task-branch pair: the commit hashes the two
+// branch names pointed at when they were resolved together. Threading it
+// through the merge gate keeps one resolution per merge instead of one per
+// step, so the diff, merge-tree and commit all see the same tips.
+type RefPair struct {
+	Base   string
+	Branch string
+}
+
+// ResolveRefPair resolves base and branch in a single rev-parse process. Both
+// names are fully qualified, so an unrelated ref with the same short name can
+// never be picked. A missing branch fails the whole call and the partial output
+// rev-parse may have printed is discarded.
+func (c *Client) ResolveRefPair(ctx context.Context, base, branch string) (RefPair, error) {
+	out, err := c.run(ctx, "rev-parse",
+		"refs/heads/"+base+"^{commit}", "refs/heads/"+branch+"^{commit}")
+	if err != nil {
+		return RefPair{}, err
+	}
+	lines := splitLines(out)
+	if len(lines) != 2 {
+		return RefPair{}, fmt.Errorf("git rev-parse returned %d commits for %q and %q, want 2", len(lines), base, branch)
+	}
+	return RefPair{Base: lines[0], Branch: lines[1]}, nil
+}
+
 // MergeBase merges branch into base. It computes the merged tree with
 // `git merge-tree --write-tree` and writes a merge commit with `git commit-tree`,
 // so a conflict is reported as ErrMergeConflict before any ref is touched.
@@ -67,16 +93,21 @@ func (c *Client) MergeBase(ctx context.Context, base, branch, message string, re
 // so a caller that already ran MergeTree (the merge gate) does not pay for a
 // second merge-tree run. tree must be MergeTreeResult.Tree for the current
 // tips of base and branch; it is not recomputed or revalidated here.
-func (c *Client) MergeBaseWithTree(ctx context.Context, base, branch, message, tree string, refresh bool) (MergeResult, error) {
-	baseCommit, err := c.ResolveRef(ctx, "refs/heads/"+base)
-	if err != nil {
-		return MergeResult{}, fmt.Errorf("resolve base branch %q: %w", base, err)
+//
+// pair, when set, carries tips the caller already resolved (ResolveRefPair or
+// MergeTreeAt), so this merge does not spawn two more rev-parse processes. The
+// zero value resolves them here. The base tip is still used as the
+// compare-and-swap old value of update-ref, so a base that moved since pair was
+// resolved makes the merge fail rather than overwrite it.
+func (c *Client) MergeBaseWithTree(ctx context.Context, base, branch, message, tree string, refresh bool, pair RefPair) (MergeResult, error) {
+	if pair.Base == "" || pair.Branch == "" {
+		resolved, err := c.ResolveRefPair(ctx, base, branch)
+		if err != nil {
+			return MergeResult{}, fmt.Errorf("resolve %q and %q: %w", base, branch, err)
+		}
+		pair = resolved
 	}
-	branchCommit, err := c.ResolveRef(ctx, "refs/heads/"+branch)
-	if err != nil {
-		return MergeResult{}, fmt.Errorf("resolve task branch %q: %w", branch, err)
-	}
-	return c.mergeBase(ctx, base, branch, message, refresh, baseCommit, branchCommit, tree)
+	return c.mergeBase(ctx, base, branch, message, refresh, pair.Base, pair.Branch, tree)
 }
 
 func (c *Client) mergeBase(ctx context.Context, base, branch, message string, refresh bool, baseCommit, branchCommit, tree string) (MergeResult, error) {

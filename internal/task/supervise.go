@@ -399,11 +399,14 @@ func (s *Service) watchKill(ctx context.Context, taskID string, cancel func(), d
 		case <-done:
 			return
 		case <-ticker.C:
-			t, err := s.store.Get(ctx, taskID)
+			// Only the status matters here, and this runs every 200 ms for
+			// the whole task lifetime: read the two-column projection, not
+			// the full row with its prompt, violations and error.
+			st, err := s.store.GetStatusOnly(ctx, taskID)
 			if err != nil {
 				continue
 			}
-			if t.Status == string(contract.StatusKilled) {
+			if st.Status == string(contract.StatusKilled) {
 				cancel()
 				return
 			}
