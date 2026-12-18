@@ -144,6 +144,8 @@ export function spawnTaskList(options: {
       windowsHide: true,
       env: options.env === undefined ? process.env : { ...process.env, ...options.env },
     });
+    // stderr is drained, not read: an unread pipe fills up and blocks the child.
+    child.stderr.on("data", () => {});
     const chunks: string[] = [];
     const timer = setTimeout(() => {
       child.kill();
