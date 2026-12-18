@@ -205,6 +205,43 @@ test("the sidebar shows the task summary from the list, and nothing before it lo
   });
 });
 
+test("the @opentui/solid element factory loads lazily, only when none is injected", async () => {
+  let loads = 0;
+  const loadTextElement = async (): Promise<((content: string) => unknown)> => {
+    loads += 1;
+    return createTextElement;
+  };
+
+  const injected = createTuiPlugin({
+    probeContractVersion: () => "1.15.0",
+    createTextElement,
+    loadTextElement,
+    listTasks: async () => [],
+    startStream() {
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  await injected.setup(tuiContext("2.4.3", { binary: "/opt/antakarsa" }).context);
+  assert.equal(loads, 0, "an injected factory must not trigger the import");
+
+  const lazy = createTuiPlugin({
+    probeContractVersion: () => "1.15.0",
+    loadTextElement,
+    listTasks: async () => ROWS,
+    startStream() {
+      return { stop() {}, done: Promise.resolve() };
+    },
+  });
+  const { context, recorded } = tuiContext("2.4.3", { binary: "/opt/antakarsa" });
+  await lazy.setup(context);
+  assert.equal(loads, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(recorded.claims[0]?.render({ sessionID: "ses_1" }), {
+    tag: "text",
+    content: "Antakarsa: 1 active · 2 tasks — /antakarsa-tasks",
+  });
+});
+
 test("the /antakarsa-tasks command registers for palette and slash, without a keybind", async () => {
   const plugin = createTuiPlugin({
     probeContractVersion: () => "1.15.0",

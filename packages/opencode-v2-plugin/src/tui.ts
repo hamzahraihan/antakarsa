@@ -9,13 +9,14 @@
 // `@opentui/solid` — the one runtime dependency the host plugin API requires,
 // because the host rejects a slot render that returns bare text (observed in
 // a real TUI on 2026-12-10: "crashed in slot sidebar.content: rendered bare
-// text; wrap it in <text>"). The host's own storage store makes the entry
-// reactive.
+// text; wrap it in <text>"). That package is imported lazily, only when the
+// TUI starts and no element factory was injected: its dependency tree
+// (Babel, solid-js, @opentui/core and its native FFI packages) is far too
+// large to load on every import of this module. The host's own storage store
+// makes the entry reactive.
 //
 // The TUI is a separate process from the server, so this part spawns its own
 // stream instead of borrowing the server part's.
-
-import { createElement, insert } from "@opentui/solid";
 import { indicatorFor, startEventStream, type EventStream, type Indicator } from "./events.ts";
 import {
   cachedProbeContractVersion,
@@ -124,8 +125,17 @@ export interface TuiPlugin {
 export interface TuiDependencies {
   /** Reads the binary's reported contract version. */
   probeContractVersion(binary: string): string | Promise<string>;
-  /** Builds the <text> element the sidebar slot render returns. */
-  createTextElement(content: string): unknown;
+  /**
+   * Builds the <text> element the sidebar slot render returns. When omitted,
+   * `loadTextElement` provides it.
+   */
+  createTextElement?(content: string): unknown;
+  /**
+   * Loads the default text-element factory, called once during setup only
+   * when `createTextElement` is omitted. Defaults to importing
+   * `@opentui/solid` on demand.
+   */
+  loadTextElement?(): Promise<(content: string) => unknown>;
   /** Lists the repo's tasks by running the binary; rejects on failure. */
   listTasks(binary: string, repoRoot: string): Promise<TaskRow[]>;
   /** Starts the task event stream. */
@@ -169,11 +179,16 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
       const [state, setState] = context.storage.memory<SidebarState>(STATE_KEY, {
         initial: { summary: "" },
       });
+      // Resolved once, before the slot is claimed, so the render stays
+      // synchronous. The default factory imports @opentui/solid here (TUI
+      // start), never at module load; an injected factory skips the import.
+      const createTextElement =
+        deps.createTextElement ?? (await (deps.loadTextElement ?? loadOpentuiTextElement)());
       const release = context.ui.slot({
         append: "sidebar.content",
         render: () => {
           const summary = state.summary ?? "";
-          return summary === "" ? null : deps.createTextElement(summary);
+          return summary === "" ? null : createTextElement(summary);
         },
       });
 
@@ -344,16 +359,23 @@ export function createTuiPlugin(deps: TuiDependencies): TuiPlugin {
   };
 }
 
-/** Builds the <text> element the host slot expects, holding `content`. */
-function createTextElement(content: string): unknown {
-  const element: unknown = createElement("text");
-  insert(element, content);
-  return element;
+/**
+ * Loads @opentui/solid and returns a factory for the <text> element the host
+ * slot expects. The import is dynamic so merely importing this module (the
+ * plugin loader, the tests, the server path) never loads the package's large
+ * dependency tree; only a TUI that starts without an injected factory does.
+ */
+async function loadOpentuiTextElement(): Promise<(content: string) => unknown> {
+  const { createElement, insert } = await import("@opentui/solid");
+  return (content: string): unknown => {
+    const element: unknown = createElement("text");
+    insert(element, content);
+    return element;
+  };
 }
 
 export default createTuiPlugin({
   probeContractVersion,
   listTasks: (binary, repoRoot) => spawnTaskList({ binary, repoRoot }),
   startStream: startEventStream,
-  createTextElement,
 });
