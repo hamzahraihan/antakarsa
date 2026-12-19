@@ -41,7 +41,7 @@ change. See `docs/agents/adapters.md`.
 ## Workflow
 
 1. `create_task` with a name, the user's prompt verbatim, and a mode. Orchestrator
-   keywords such as `ulw` are never parsed or rewritten. The call returns
+   keywords are never parsed or rewritten. The call returns
    immediately with a task ID and worktree path.
 2. `wait` with a bounded timeout. Never poll: continuation mechanisms in the host
    can loop while the task runs. Only call `wait` again after a timeout when the
