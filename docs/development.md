@@ -21,7 +21,13 @@ staticcheck ./...
 test -z "$(gofmt -l .)"
 go test ./...
 go test -race ./...          # needs cgo; run it in CI if your machine has no C toolchain
-go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree   # example: run one fuzz target briefly
+go test -run=NONE -fuzz=FuzzValidateArgs -fuzztime=30s ./internal/contract   # example: run one fuzz target briefly
+
+# Benchmarks: run all of them, one count, with allocations
+go test -bench=. -benchmem -count=1 -run=^$ ./internal/store/ ./internal/contract/ ./internal/git/ ./internal/mcp/ ./internal/task/
+
+# Compare two benchmark runs (install benchstat with `go install github.com/google/benchstat@latest`)
+benchstat base.txt current.txt
 
 # Root + bundled Windows binaries (the root pair is what ANTAKARSA_BIN
 # hosts spawn; antakarsa-mcp is the windowsgui sibling — no console window,
@@ -36,6 +42,10 @@ npm run typecheck && npm run lint && npm test
 ```
 
 Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`. After a host restart or reload interrupts a run, treat earlier results as stale and re-run the covering checks before reporting done (see `CODING_STANDARDS.md`, "Change hygiene").
+
+## CI benchmarks
+
+The `bench` job in `.github/workflows/ci.yml` (ubuntu, after the `go` job) runs the Go benchmark suite listed in Commands on every push, saves the raw results to `bench-{sha}.txt`, and uploads all `bench-*.txt` files as the `bench-{full-sha}` build artifact — download it from the run to see the numbers. Where a base ref is available (the PR's base commit, otherwise the parent commit) it checks the base out into a temp worktree, reruns the same benchmarks, and writes a `benchstat` comparison to `bench-compare-{sha}.txt`. If the base is missing or the comparison fails, the step prints the raw current numbers and succeeds: benchmarks are advisory visibility, not a regression gate.
 
 ## Go rules
 

@@ -40,6 +40,53 @@ jobs:
       - name: Fuzz schema validation
         run: go test -run=NONE -fuzz=FuzzValidateArgs -fuzztime=30s ./internal/contract
 
+  # Benchmarks run on ubuntu only and are advisory: a slow or failed run
+  # (including the base comparison below) must not fail the build.
+  bench:
+    runs-on: ubuntu-latest
+    needs: go
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install benchstat
+        run: go install github.com/google/benchstat@latest
+      - name: Run benchmarks
+        run: go test -bench=. -benchmem -count=1 -timeout 30m -run=^$ ./internal/store/ ./internal/contract/ ./internal/git/ ./internal/mcp/ ./internal/task/ | tee "bench-${GITHUB_SHA::7}.txt"
+      - name: Compare against base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$BASE_SHA" ;;
+            *) base="$(git rev-parse HEAD^)" ;;
+          esac
+          if [ -z "${base:-}" ] || [ ! -e "bench-$(git rev-parse --short "$base").txt" ]; then
+            echo "No base benchmark file (base ref unavailable); keeping the raw numbers only."
+            exit 0
+          fi
+          wt="$(git worktree add -q --detach "${RUNNER_TEMP}/base-checkout" "$base")"
+          if ! (cd "$wt" && go test -bench=. -benchmem -count=1 -timeout 30m -run=^$ ./internal/store/ ./internal/contract/ ./internal/git/ ./internal/mcp/ ./internal/task/) > "bench-$(git rev-parse --short "$base").txt"; then
+            echo "Base benchmark run failed; showing the raw current numbers instead."
+            cat "bench-${GITHUB_SHA::7}.txt"
+            exit 0
+          fi
+          if ! benchstat "bench-$(git rev-parse --short "$base").txt" "bench-${GITHUB_SHA::7}.txt" | tee "bench-compare-${GITHUB_SHA::7}.txt"; then
+            echo "benchstat comparison failed (missing or uncomparable base); showing the raw current numbers instead."
+            cat "bench-${GITHUB_SHA::7}.txt"
+          fi
+          git worktree remove --force "$wt"
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ github.sha }}
+          path: bench-*.txt
+
   ts:
     runs-on: ubuntu-latest
     steps:
