@@ -55,7 +55,7 @@ func (o *opencodeAdapter) Detect(ctx context.Context) (DetectInfo, error) {
 }
 
 // BuildCommand implements Agent. The prompt is the last argv element, byte for
-// byte, so orchestrator keywords such as "ulw" reach the child unchanged. The
+// byte, so orchestrator keywords reach the child unchanged. The
 // "--" terminator keeps a prompt that begins with "-" from being read as a
 // flag.
 func (o *opencodeAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {

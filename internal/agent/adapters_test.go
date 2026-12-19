@@ -32,7 +32,7 @@ func readStdin(t *testing.T, cmd Command) string {
 func TestClaudeBuildCommandPinsFlagsAndPrompt(t *testing.T) {
 	ctx := context.Background()
 	bin := stubBinary(t)
-	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	prompt := "  use antakarsa, add auth\n\ttabs, 'quotes' and unicode ✓\n"
 	work := t.TempDir()
 
 	cmd, err := NewClaude(bin).BuildCommand(ctx, Request{Prompt: prompt, WorkDir: work})
@@ -226,7 +226,7 @@ func TestClaudeDetectMissingBinary(t *testing.T) {
 
 func TestOpenCodeBuildCommandPinsFlagsAndPrompt(t *testing.T) {
 	bin := stubBinary(t)
-	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	prompt := "  use antakarsa, add auth\n\ttabs, 'quotes' and unicode ✓\n"
 	work := t.TempDir()
 
 	cmd, err := NewOpenCode(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
@@ -465,7 +465,7 @@ func TestGeminiSandboxProfile(t *testing.T) {
 
 func TestGeminiBuildCommandPinsFlagsAndPrompt(t *testing.T) {
 	bin := stubBinary(t)
-	prompt := "  use antakarsa, ulw add auth\n\ttabs, 'quotes' and unicode ✓\n"
+	prompt := "  use antakarsa, add auth\n\ttabs, 'quotes' and unicode ✓\n"
 	work := t.TempDir()
 
 	cmd, err := NewGemini(bin).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})

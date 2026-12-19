@@ -46,7 +46,7 @@ func (c *claudeAdapter) Detect(ctx context.Context) (DetectInfo, error) {
 }
 
 // BuildCommand implements Agent. The prompt is one argv element, byte for
-// byte, so orchestrator keywords such as "ulw" reach the child unchanged.
+// byte, so orchestrator keywords reach the child unchanged.
 func (c *claudeAdapter) BuildCommand(_ context.Context, req Request) (Command, error) {
 	if req.AgentPlugins == PluginsNone {
 		return Command{}, PluginsNoneError("claude")

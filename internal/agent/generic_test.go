@@ -124,7 +124,7 @@ func TestGenericEnvBinaryOverrideHonoursFullPath(t *testing.T) {
 func TestGenericBuildCommandSubstitutesAndKeepsPrompt(t *testing.T) {
 	bin := "testagent-bin"
 	def := testDefinition(t, bin)
-	prompt := "use antakarsa, ulw add auth\n  'quoted' and ünïcode\n"
+	prompt := "use antakarsa, add auth\n  'quoted' and ünïcode\n"
 	work := t.TempDir()
 
 	cmd, err := mustGeneric(t, def).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: work})
@@ -151,7 +151,7 @@ func TestGenericBuildCommandSubstitutesAndKeepsPrompt(t *testing.T) {
 func TestGenericStdinDeliveryPipesPromptVerbatim(t *testing.T) {
 	bin := "testagent-bin"
 	def := Definition{Name: "pipe", Binary: bin, Args: []string{"--json"}, PromptDelivery: "stdin"}
-	prompt := "ulw line one\nline two\n"
+	prompt := "add auth line one\nline two\n"
 
 	cmd, err := mustGeneric(t, def).BuildCommand(context.Background(), Request{Prompt: prompt, WorkDir: t.TempDir()})
 	if err != nil {
