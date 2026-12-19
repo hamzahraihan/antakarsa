@@ -168,7 +168,7 @@ func TestThreeTasksTwoMergesAndAConflict(t *testing.T) {
 	names := []string{"alpha", "beta", "gamma"}
 	for i, name := range names {
 		res := runJSON(t, dir, "create-task", "--repo", dir, "--name", name,
-			"--prompt", "verbatim prompt with ulw", "--json")
+			"--prompt", "verbatim prompt", "--json")
 		id, ok := res["task_id"].(string)
 		if !ok || id == "" {
 			t.Fatalf("create-task %s returned no task_id: %v", name, res)
@@ -429,7 +429,7 @@ func TestDataFileAgentRunsThroughConfigOnly(t *testing.T) {
 	}
 
 	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "config-only",
-		"--prompt", "use antakarsa, ulw add auth", "--agent", "testagent", "--json")
+		"--prompt", "use antakarsa, add auth", "--agent", "testagent", "--json")
 	id := created["task_id"].(string)
 	wait := runJSON(t, dir, "wait", "--repo", dir, "--task-ids", id, "--timeout", "30", "--json")
 	if wait["outcome"] != "finished" {
@@ -530,7 +530,7 @@ func TestSandboxedTaskRunsUnderStandInAgentbox(t *testing.T) {
 
 	env := []string{"ANTAKARSA_AGENTBOX_BIN=" + agentboxStandin}
 	created := runJSONEnv(t, dir, env, "create-task", "--repo", dir, "--name", "sandboxed",
-		"--prompt", "use antakarsa, ulw add auth", "--agent", "sandboxed", "--sandbox", "--json")
+		"--prompt", "use antakarsa, add auth", "--agent", "sandboxed", "--sandbox", "--json")
 	id, ok := created["task_id"].(string)
 	if !ok || id == "" {
 		t.Fatalf("create-task returned no task_id: %v", created)
