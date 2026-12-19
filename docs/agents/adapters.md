@@ -16,7 +16,7 @@ and the MCP `create_task` tool take the name; `create_task`'s `agent` wins over
 the server default.
 
 ```bash
-antakarsa create-task --name fix-auth --prompt "use antakarsa, ulw add auth" --agent claude
+antakarsa create-task --name fix-auth --prompt "use antakarsa, add auth" --agent claude
 ANTAKARSA_AGENT=gemini antakarsa create-task ...
 ```
 
@@ -42,7 +42,7 @@ claude -p <prompt> --output-format stream-json --verbose
 
 `--model` and `--permission-mode` are added only when the task sets them.
 Antakarsa never passes a permission-bypass flag by default. The prompt is one
-argv element, byte for byte, so `ulw` reaches the child untouched.
+argv element, byte for byte, so any orchestrator keyword reaches the child untouched.
 
 - **Completion rule:** process exit, settling early on a `result`
   event with `subtype` `success` (process-exit fallback otherwise).
