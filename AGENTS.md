@@ -6,10 +6,10 @@ Detail that only some tasks need lives behind pointers in `docs/` (`host-matrix.
 
 ## The idea
 
-A user tells their agent something like "use antakarsa, ulw add auth". The agent calls our tools, Antakarsa creates a worktree and branch, and the work happens there, orchestrator and all. When it is done, the agent reviews the diff, checks conflicts and merges, with confirmation.
+A user tells their agent something like "use antakarsa, add auth". The agent calls our tools, Antakarsa creates a worktree and branch, and the work happens there, orchestrator and all. When it is done, the agent reviews the diff, checks conflicts and merges, with confirmation.
 
 - **Antakarsa owns the workspace, not the work.** Orchestrators (oh-my-pi `task`, Claude Code subagents, anything else) are opaque to us. The core contains no code for a specific orchestrator or agent. Their names appear only in adapters, shipped agent definitions, docs and tests, never in core logic.
-- **Prompts are passed through verbatim.** Orchestrator keywords such as `ulw` are never parsed, stripped or rewritten. There is no natural-language parsing in Antakarsa.
+- **Prompts are passed through verbatim.** Orchestrator keywords are never parsed, stripped or rewritten. There is no natural-language parsing in Antakarsa.
 - **Two ways to work in a workspace** (see "Workspace modes"): `launch`, where Antakarsa starts an agent session inside the worktree, and `attach`, where the host's own session moves into it. `launch` works for every agent. `attach` is a per-host optimisation that is only enabled once it is verified.
 
 ## Layout
@@ -36,7 +36,7 @@ Hosts without a plugin system (for example Codex, until a binding is verified) g
 `create_task` takes a `mode`. Both modes create the worktree and branch, record the task in SQLite, and return immediately with the task ID, `worktree_path`, `branch`, `repo_root` and `mode`.
 
 - **`launch` (default, the universal baseline).** Antakarsa starts an agent through its adapter and the `Runner`, in headless mode, with its working directory set to the worktree. The prompt goes in verbatim. This works for every agent that has a headless mode, so every host can use it, including with an orchestrator: the launched session loads the user's agent configuration, so the agent's own plugins and subagents work inside the worktree (for opencode, the working directory is verified; see `docs/host-matrix.md`). `launch` can start the same agent as the host or a different one.
-- **`attach`.** Antakarsa launches nothing. The task gets status `attached`, and the host session works in the worktree through its host binding (see below). The user's original prompt, `ulw` included, simply continues in the moved session. An attached task has no process that Antakarsa supervises, so it has no timeout and no PID. It stays listed by `list_tasks` until it is merged or killed.
+- **`attach`.** Antakarsa launches nothing. The task gets status `attached`, and the host session works in the worktree through its host binding (see below). The user's original prompt, orchestrator keywords included, simply continues in the moved session. An attached task has no process that Antakarsa supervises, so it has no timeout and no PID. It stays listed by `list_tasks` until it is merged or killed.
 - **Fallback rule.** If the host's binding does not support `attach` (or the host is not known), skills must use `launch`. A host agent never fakes `attach` by editing files in the worktree with absolute paths and nothing else.
 - `get_status`, `get_diff`, `check_conflicts`, `merge_task` and `kill_task` behave the same in both modes. `wait` only has something to wait for in `launch` mode.
 - Safety differs by mode, and docs must not blur it (see the safety rules): in `launch` Antakarsa controls the process and sandbox; in `attach` it does not. Only `launch` can be sandboxed, so when the user asks for a sandbox, skills must use `launch`.
