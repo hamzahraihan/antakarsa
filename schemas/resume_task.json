@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Prompt passed to the agent verbatim, replacing the stored prompt. Orchestrator keywords such as ulw are never parsed, stripped or rewritten."
+      "description": "Prompt passed to the agent verbatim, replacing the stored prompt. Orchestrator keywords are never parsed, stripped or rewritten."
     },
     "timeout": {
       "type": "number",
