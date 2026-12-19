@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Prompt passed to the agent verbatim. Orchestrator keywords such as ulw are never parsed, stripped or rewritten."
+      "description": "Prompt passed to the agent verbatim. Orchestrator keywords are never parsed, stripped or rewritten."
     },
     "mode": {
       "type": "string",
