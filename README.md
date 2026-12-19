@@ -25,8 +25,8 @@ merge gate. It does not care which agent or orchestrator does the work.
 From a host agent that has the MCP server registered:
 
 ```text
-you   › use antakarsa, ulw add auth
-host  › create_task(name="add-auth", prompt="ulw add auth")   →  t_7be27… · .ak/worktree-add-auth · ak/add-auth
+you   › use antakarsa, add auth
+host  › create_task(name="add-auth", prompt="add auth")   →  t_7be27… · .ak/worktree-add-auth · ak/add-auth
         wait → get_diff → check_conflicts → merge_task(confirm)
 ```
 
@@ -83,7 +83,7 @@ gate, merge, clean up.
    mode and status.
 2. **Launch.** A detached supervisor starts the chosen adapter headless with
    its working directory set to the worktree. The prompt goes in byte for byte:
-   `ulw` and any other orchestrator keyword are never parsed or stripped.
+   Orchestrator keywords are never parsed or stripped.
 3. **Observe.** `wait` returns when any listed task finishes (the only call
    that blocks on agent work); `events`, `get-status` and task logs (MCP
    resource `antakarsa://task/<task_id>/log`) report what happened
@@ -206,7 +206,7 @@ subagents and the shell tool, and no observed guard does both. Skills use
 ## Use cases
 
 - **Race agents on one task.** Separate worktrees, compare diffs, merge the best.
-- **Let an orchestrator run inside the child.** `ulw` reaches the launched agent
+- **Let an orchestrator run inside the child.** Any orchestrator keyword reaches the launched agent
   untouched, so its own skills and subagents work in the worktree.
 - **Sandbox risky or untrusted work.** The agent is confined to the worktree
   while your host tree and git directory stay read-only.
@@ -227,9 +227,9 @@ logs go to stderr. Then, in a scratch repo:
 
 ```bash
 # Create three tasks. The default concurrency cap is 2; raise it for the demo.
-ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-a --prompt "ulw do work" --json
-ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-b --prompt "ulw do work" --json
-ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "ulw do work" --json
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-a --prompt "do work" --json
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-b --prompt "do work" --json
+ANTAKARSA_MAX_CONCURRENT=3 ./antakarsa create-task --name fix-c --prompt "do work" --json
 
 # Wait for the launched agents, inspect their changes and merge two.
 ./antakarsa wait --task-ids <id1>,<id2>,<id3> --timeout 60 --json
@@ -262,7 +262,7 @@ version, every detected adapter with its version and supported modes, and the
 ### Choosing a real agent
 
 ```bash
-./antakarsa create-task --name add-auth --agent opencode --prompt "use antakarsa, ulw add auth" --json
+./antakarsa create-task --name add-auth --agent opencode --prompt "use antakarsa, add auth" --json
 ANTAKARSA_AGENT=claude ./antakarsa create-task --name fix-bug --prompt "fix the failing test" --json
 ```
 
@@ -292,7 +292,7 @@ export ANTAKARSA_SANDBOX_MEMORY_MB=1048576             # opencode/Bun needs a la
 ./antakarsa doctor --json   # expect agentbox.found=true, flags_ok=true, contract_version=8
 
 ./antakarsa create-task --name add-auth --agent opencode --sandbox --timeout 1200 \
-  --prompt "ulw add auth: ..." --json
+  --prompt "add auth: ..." --json
 ./antakarsa wait --task-ids <id> --timeout 1200 --json
 ./antakarsa get-status --task-id <id> --json   # outcome should be clean_exit; blocked actions land in violations[]
 ./antakarsa get-diff --task-id <id> --json
