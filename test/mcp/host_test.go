@@ -262,7 +262,7 @@ func TestEightToolsLifecycle(t *testing.T) {
 	created := structured(t, c.call(t, "tools/call", map[string]any{
 		"name": "create_task",
 		"arguments": map[string]any{
-			"name": "issue-2-test", "prompt": "ulw do work", "mode": "launch", "timeout": 30,
+			"name": "issue-2-test", "prompt": "do work", "mode": "launch", "timeout": 30,
 		},
 	}))
 	id, _ := created["task_id"].(string)
@@ -320,7 +320,7 @@ func TestEightToolsLifecycle(t *testing.T) {
 
 	attached := structured(t, c.call(t, "tools/call", map[string]any{
 		"name": "create_task", "arguments": map[string]any{
-			"name": "issue-2-attach", "prompt": "ulw do work", "mode": "attach",
+			"name": "issue-2-attach", "prompt": "do work", "mode": "attach",
 		},
 	}))
 	if attached["status"] != "attached" || attached["pid"] != nil {
@@ -440,7 +440,7 @@ func TestTaskLogResources(t *testing.T) {
 	resultMap(t, c.call(t, "initialize", map[string]any{}))
 	created := structured(t, c.call(t, "tools/call", map[string]any{
 		"name": "create_task", "arguments": map[string]any{
-			"name": "issue-2-resource", "prompt": "ulw logs", "mode": "launch", "timeout": 30,
+			"name": "issue-2-resource", "prompt": "logs", "mode": "launch", "timeout": 30,
 		},
 	}))
 	id, _ := created["task_id"].(string)
