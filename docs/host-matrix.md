@@ -275,7 +275,7 @@ WSL2 Ubuntu-24.04, `antakarsa` @7c7eb54 built with `CGO_ENABLED=0`,
 `opencode v2.4.3`, scratch repo `~/ak-demo`. The planned claude/gemini
 children did not run: there is no paid account for claude here
 (Gemini's free AI Studio key path exists but was not used). Both tasks got
-the prompt `use antakarsa, ulw add auth` verbatim — `ulw` loaded the
+the prompt `use antakarsa, add auth` verbatim — the orchestrator keyword loaded the
 ultrawork skill in both child logs, so the prompt was not stripped.
 
 - **Generic adapter (data-file `opencode-data` twin): full loop observed.**
@@ -323,7 +323,7 @@ ultrawork skill in both child logs, so the prompt was not stripped.
 
 WSL2 Ubuntu-24.04, `antakarsa` built from `c27426e` with `CGO_ENABLED=0`
 (`~/go-sdk/bin/go`), `opencode v2.4.3` (`opencode --version` on this
-host), fresh scratch repo `~/ak-demo8`. Prompt, verbatim: `ulw add auth:
+host), fresh scratch repo `~/ak-demo8`. Prompt, verbatim: `add auth:
 create a minimal placeholder auth module in the worktree — auth.py with
 in-memory register/login functions and AUTH.md documenting it as a
 placeholder only (no real credentials, no network calls).`
