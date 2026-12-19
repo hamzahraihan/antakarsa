@@ -13,7 +13,7 @@ separated by newlines. `ping` is answered; `notifications/initialized` and
 `resources/read` expose task logs.
 
 All tools take structured arguments. Prompts are passed through verbatim:
-orchestrator keywords such as `ulw` are never parsed or rewritten.
+orchestrator keywords are never parsed or rewritten.
 
 `create_task`'s `agent` names a per-task adapter and wins over the adapter the
 server started with. It is resolved against the registry before a worktree
