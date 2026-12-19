@@ -34,7 +34,7 @@ See `docs/agents/adapters.md` for flags, completion rules and plugin support.
 ## Workflow
 
 1. `create_task` with a name, the user's prompt verbatim, and a mode. Do not parse
-   or strip orchestrator keywords such as `ulw`; prompts pass through byte for
+   or strip orchestrator keywords; prompts pass through byte for
    byte. The call returns immediately with a task ID and worktree path.
 2. `wait` on the task IDs with a bounded timeout. Never poll in a loop: continuation
    mechanisms in the host can spin while the task runs. Call `wait` again only
