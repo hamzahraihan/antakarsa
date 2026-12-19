@@ -172,7 +172,7 @@ func TestValidArgsAndResults(t *testing.T) {
 	}{
 		{
 			tool:   "create_task",
-			args:   `{"name":"issue-42","prompt":"ulw add auth","mode":"launch","timeout":30,"agent":"testagent"}`,
+			args:   `{"name":"issue-42","prompt":"add auth","mode":"launch","timeout":30,"agent":"testagent"}`,
 			result: `{"task_id":"t_1","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","repo_root":"/repo","mode":"launch","status":"running","pid":4242,"timeout":30,"gitignore_warning":null}`,
 		},
 		{

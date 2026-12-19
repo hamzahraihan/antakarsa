@@ -179,7 +179,7 @@ func TestVersionResultShape(t *testing.T) {
 
 func FuzzToolArgs(f *testing.F) {
 	for _, seed := range []string{
-		`{"name":"issue-42","prompt":"ulw add auth","mode":"launch"}`,
+		`{"name":"issue-42","prompt":"add auth","mode":"launch"}`,
 		`{"task_ids":["t_1","t_2"],"timeout":30}`,
 		`{"task_id":"t_1","confirm":true,"force":true}`,
 		`{"name":"","prompt":"","mode":"launch","timeout":-1}`,

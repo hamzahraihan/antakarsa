@@ -6,7 +6,7 @@ import "testing"
 // field plus the optional ones a host commonly sends.
 const createTaskPayload = `{
 	"name": "issue-42",
-	"prompt": "use antakarsa, ulw add auth\n  preserve indentation and 'quotes' exactly\n",
+	"prompt": "use antakarsa, add auth\n  preserve indentation and 'quotes' exactly\n",
 	"mode": "launch",
 	"timeout": 600,
 	"agent_plugins": "inherit"

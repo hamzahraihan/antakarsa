@@ -10,7 +10,7 @@ func FuzzValidateArgs(f *testing.F) {
 		tool string
 		args string
 	}{
-		{"create_task", `{"name":"issue-42","prompt":"ulw add auth","mode":"launch"}`},
+		{"create_task", `{"name":"issue-42","prompt":"add auth","mode":"launch"}`},
 		{"create_task", `{"name":"","prompt":"","mode":"launch","timeout":-1}`},
 		{"create_task", `{"name":"x","prompt":"x","mode":"launch","bogus":1}`},
 		{"create_task", `{"name":"x","prompt":"x","mode":"launch"} {"name":"y"}`},
