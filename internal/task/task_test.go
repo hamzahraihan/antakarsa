@@ -75,7 +75,7 @@ func testService(dir string, st *store.Store, cfg Config) *Service {
 
 func TestCreateStoresPromptVerbatim(t *testing.T) {
 	dir, st := newTestRepo(t)
-	prompt := "use antakarsa, ulw add auth\n  preserve indentation and 'quotes' exactly\n"
+	prompt := "use antakarsa, add auth\n  preserve indentation and 'quotes' exactly\n"
 
 	var supervised string
 	svc := testService(dir, st, Config{
@@ -146,7 +146,7 @@ func TestCreateRefusesRecursion(t *testing.T) {
 	t.Setenv("ANTAKARSA_DEPTH", "1")
 	svc := testService(dir, st, Config{})
 	_, err := svc.Create(context.Background(), contract.CreateTaskArgs{
-		Name: "nested", Prompt: "ulw", Mode: contract.ModeLaunch,
+		Name: "nested", Prompt: "add auth", Mode: contract.ModeLaunch,
 	})
 	if !errors.Is(err, contract.ErrRecursion) {
 		t.Fatalf("Create error = %v, want ErrRecursion", err)
@@ -526,7 +526,7 @@ func TestSuperviseRunsFakeAgentAndCommitsOutside(t *testing.T) {
 	}}
 	svc := New(dir, st, git.New(dir), fake, runner.Direct{}, Config{LaunchSupervisor: noSupervisor})
 
-	res, err := launch(t, svc, "real-child", contract.CreateTaskArgs{Prompt: "use antakarsa, ulw add auth"})
+	res, err := launch(t, svc, "real-child", contract.CreateTaskArgs{Prompt: "use antakarsa, add auth"})
 	if err != nil {
 		t.Fatalf("launch: %v", err)
 	}
