@@ -68,7 +68,7 @@ The `bench` job in `.github/workflows/ci.yml` (ubuntu, after the `go` job) runs 
 - MCP tools are tested through the server's JSON-RPC interface, including invalid and hostile arguments.
 - Both modes are tested end to end: `launch` runs the fake agent in the worktree, `attach` has the fake host work through its binding.
 - Worktree location tests cover: the default `.ak/worktree-{name}` path inside the repo, hostile names (separators, `..`, leading dashes, very long names), name collisions, `.gitignore` created when missing, appended once and never duplicated, existing content and line endings untouched, `.ak/` already ignored by another rule, and an unwritable `.gitignore` giving a warning instead of a failure.
-- A prompt containing an orchestrator keyword (for example `ulw`) reaches the launched agent byte for byte. A regression test pins this.
+- A prompt containing an orchestrator keyword reaches the launched agent byte for byte. A regression test pins this.
 - Binding tests cover: working directory or path mapping into the worktree, a write to the main tree being blocked where the binding supports guards, and a subagent of the fake host inheriting the binding.
 - Orchestrator behaviours (a child spawning its own subagents, trying to commit or create branches, looping on continuation, trying to load our MCP server) are simulated with the fake agent. Never test them against a real orchestrator plugin.
 - The fake agent also covers a blocked commit followed by a retry loop, which must end in a timeout or a clear failed status rather than a hang.
