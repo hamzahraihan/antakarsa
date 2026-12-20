@@ -13,5 +13,5 @@ The version of the contract between Antakarsa and its callers: the MCP tool argu
 _Avoid_: API version, schema version
 
 **Agentbox contract version**:
-The version of the interface between Antakarsa's runner and the `agentbox` sandbox binary that confines a launched agent (currently 7). Antakarsa records the version it expects; the binary itself exposes none, so its flag set is the compatibility evidence.
+The version of the interface between Antakarsa's runner and the `agentbox` sandbox binary that confines a launched agent (currently 8). Antakarsa records the version it expects; the binary itself exposes none, so its flag set is the compatibility evidence.
 _Avoid_: Sandbox version, runner version

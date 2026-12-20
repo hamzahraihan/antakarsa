@@ -80,3 +80,22 @@ The `bench` job in `.github/workflows/ci.yml` (ubuntu, after the `go` job) runs 
 
 - Strict mode on. No `any` (enforced deterministically by ESLint `@typescript-eslint/no-explicit-any` in each package's lint script; `tsc --strict` alone permits it). No runtime dependencies beyond what the host plugin API requires.
 - Never interpolate input into a shell command; use `child_process` with an argv array.
+
+## Cutting a release
+
+Releases share one lockstep version across the binary and both npm plugin packages; `v0.1.0` and `v0.2.0` were published as GitHub pre-releases while the project is 0.x.
+
+1. Bump the source default of the release version if it still names the previous release: `internal/contract/contract.go` (`BinaryVersion`), `claude-plugin/plugin.json` (`version`), and the binary-version sentence in `docs/mcp-tools.md` and `docs/json-schema.md`. Update stale "no release yet" claims and version examples in `docs/install.md`.
+2. Run `npm run check`. For changes to concurrent or process-handling code, also run the full CI set (`go test -race ./...` and the fuzz targets).
+3. Build and verify the artifacts locally:
+   `node scripts/release.mjs --version <v>`
+   `node scripts/release.mjs --version <v> --verify dist/<v>`
+   `node scripts/install.mjs --from dist/<v> --to <tmp>`
+   Check `<tmp>/antakarsa --version --json` reports `binary_version: <v>` and `antakarsa doctor --json` reports `"binary_source": "bundled"`.
+4. Commit the bump, then tag and push:
+   `git tag v<v> && git push origin v<v>`
+   Pushing the tag runs `.github/workflows/release.yml`, which builds every target, verifies checksums, smoke-tests the linux-amd64 package, uploads the artifact bundle, and creates the GitHub release with the tarballs, npm tarballs and `SHA256SUMS`.
+5. The workflow's release notes are one fixed paragraph. Edit the release afterwards to add full notes (Highlights, Install, Support, Known gaps) and, while 0.x, mark it pre-release:
+   `gh release edit v<v> --prerelease --notes-file <file>`
+
+Never retag or rewrite a published release; cut a new patch version instead.

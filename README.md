@@ -419,9 +419,9 @@ This README claims only what the docs and recorded runs show (roadmap status
 - Complete violation reporting: empty `violations[]` does not mean nothing was
   blocked.
 - A bundled sandbox: `agentbox` must be installed separately.
-- A published GitHub release: the release script, checksum manifest and verified
-  installer are implemented and tested, but no Antakarsa release has been
-  published yet. Build from source.
+- A published GitHub release: v0.2.0 (pre-release) is published with the
+  release script, checksum manifest and verified installer; the agentbox
+  binary is not bundled and must be installed separately.
 
 ## Docs map
 

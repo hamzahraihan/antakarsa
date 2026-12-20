@@ -43,8 +43,8 @@ The plan below is the original; this section records where it actually landed.
   but the shell tool defeats it, so no host may claim `attach` yet — `launch`
   remains the default (issue #5).
 - **Phase 6: partial.** Release script, verified installer and checksum
-  manifest are implemented and tested (`docs/install.md`), but no Antakarsa
-  GitHub release has been published yet, and the agentbox binary is not bundled.
+  manifest are implemented and tested (`docs/install.md`); v0.2.0 is the first
+  published release (pre-release); the agentbox binary is not bundled.
 
 ## What changed in the landscape
 

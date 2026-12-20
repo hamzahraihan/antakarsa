@@ -12,7 +12,7 @@ package contract
 //
 // so an artifact's reported version always matches the release it shipped in.
 // The value below is the version reported by a plain `go build`.
-var BinaryVersion = "0.1.0"
+var BinaryVersion = "0.2.0"
 
 // ContractVersion is the version of the tool arguments and --json output.
 // Shims check it at startup and refuse a mismatch.

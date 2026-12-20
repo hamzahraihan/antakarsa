@@ -223,7 +223,7 @@ func TestValidArgsAndResults(t *testing.T) {
 		{
 			tool:   "version",
 			args:   `{}`,
-			result: `{"binary_version":"0.1.0","contract_version":"1.0.0","go_version":"go1.27.1"}`,
+			result: `{"binary_version":"0.2.0","contract_version":"1.0.0","go_version":"go1.27.1"}`,
 		},
 	}
 	for _, tc := range cases {
@@ -417,7 +417,7 @@ func TestInvalidResults(t *testing.T) {
 			`{"task_id":"t_1","branch":"b","base_branch":"main","status":"merged","merged":true,"commit":"c","warning":1}`,
 		},
 		{
-			"missing contract_version", "version", `{"binary_version":"0.1.0"}`,
+			"missing contract_version", "version", `{"binary_version":"0.2.0"}`,
 		},
 		{
 			"wrong conflicts type", "check_conflicts",
