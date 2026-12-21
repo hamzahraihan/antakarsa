@@ -390,7 +390,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.14.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.15.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

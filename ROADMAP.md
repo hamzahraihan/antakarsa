@@ -20,7 +20,7 @@ Antakarsa is general. It is the workspace layer for any agent or orchestrator: i
 The plan below is the original; this section records where it actually landed.
 
 - **Phases 1–2: done.** Core vertical slice with the fake agent, MCP server and
-  host skills, contract version 1.14.0 (`docs/mcp-tools.md`).
+  host skills, contract version 1.15.0 (`docs/mcp-tools.md`).
 - **Phase 3: adapters built, exit demo partially proven.** Built-in `opencode`,
   `claude` and `gemini` adapters plus the generic data-file adapter
   exist. The built-in `opencode` launch leg is proven end to end (2026-12-09,
