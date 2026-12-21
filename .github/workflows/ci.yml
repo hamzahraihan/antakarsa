@@ -9,7 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Windows release builds exist (scripts/release.mjs targets windows/amd64
+        # and windows/arm64) and Windows-only process code exists (detach, kill,
+        # pid identity), but CI otherwise never runs on Windows.
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,23 +24,36 @@ jobs:
         run: go build ./...
         env:
           CGO_ENABLED: "0"
+      - name: Build MCP server (windowsgui)
+        if: runner.os == 'Windows'
+        run: go build -ldflags "-H=windowsgui" -o antakarsa-mcp.exe ./cmd/antakarsa-mcp
+        env:
+          CGO_ENABLED: "0"
       - name: Vet
         run: go vet ./...
       - name: Staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
       - name: Gofmt
+        # Windows runners default to pwsh; the step relies on bash.
+        shell: bash
         run: test -z "$(gofmt -l .)"
       - name: Test
         run: go test -timeout 600s ./...
       - name: Race
+        # Race needs a C toolchain the Windows runner lacks.
+        if: runner.os != 'Windows'
         run: go test -race -timeout 900s ./...
       - name: Fuzz slugging
+        if: runner.os != 'Windows'
         run: go test -run=NONE -fuzz=FuzzSlug -fuzztime=30s ./internal/worktree
       - name: Fuzz agent events
+        if: runner.os != 'Windows'
         run: go test -run=NONE -fuzz=FuzzParseEvent -fuzztime=30s ./internal/agent
       - name: Fuzz tool args
+        if: runner.os != 'Windows'
         run: go test -run=NONE -fuzz=FuzzToolArgs -fuzztime=30s ./internal/contract
       - name: Fuzz schema validation
+        if: runner.os != 'Windows'
         run: go test -run=NONE -fuzz=FuzzValidateArgs -fuzztime=30s ./internal/contract
 
   # Benchmarks run on ubuntu only and are advisory: a slow or failed run
