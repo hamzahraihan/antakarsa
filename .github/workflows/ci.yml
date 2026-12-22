@@ -116,6 +116,8 @@ jobs:
         run: npm run gen-types
       - name: Generated types are current
         run: git diff --exit-code -- packages/types/src/generated.ts
+      - name: Version lockstep
+        run: npm run check:versions
       # Root `node --test` discovers the package tests too, and importing
       # src/tui.ts resolves its @opentui/solid dependency — install the
       # package's dependencies before the root test step runs.

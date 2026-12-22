@@ -1,0 +1,180 @@
+Script started on 2026-12-22 13:35:51+07:00 [COMMAND="stty cols 100 rows 30; bash scripts/demo-record.sh" <not executed on terminal>]
+$ go build -o antakarsa ./cmd/antakarsa
+warning: both GOPATH and GOROOT are the same directory (/home/hamzah_raihan/go); see https://go.dev/wiki/InstallTroubleshooting
+$ git init -b main demo && cd demo
+$ echo base > a.txt && git add . && git commit -m base
+$ export ANTAKARSA_MAX_CONCURRENT=3
+
+$ antakarsa create-task --name alpha --prompt "change alpha" --json
+{
+  "task_id": "t_ad1f0b9ad531a68bd845b988",
+  "worktree_path": "/tmp/ak-demo.2iopTp/demo/.ak/worktree-alpha",
+  "branch": "ak/alpha",
+  "repo_root": "/tmp/ak-demo.2iopTp/demo",
+  "mode": "launch",
+  "status": "running",
+  "pid": null,
+  "timeout": 1800,
+  "gitignore_warning": null
+}
+$ antakarsa create-task --name beta --prompt "change beta" --json
+{
+  "task_id": "t_032b6ace03534d42f6ecd070",
+  "worktree_path": "/tmp/ak-demo.2iopTp/demo/.ak/worktree-beta",
+  "branch": "ak/beta",
+  "repo_root": "/tmp/ak-demo.2iopTp/demo",
+  "mode": "launch",
+  "status": "running",
+  "pid": null,
+  "timeout": 1800,
+  "gitignore_warning": null
+}
+$ antakarsa create-task --name gamma --prompt "change gamma" --json
+{
+  "task_id": "t_a91eb388c6cd44816890d79a",
+  "worktree_path": "/tmp/ak-demo.2iopTp/demo/.ak/worktree-gamma",
+  "branch": "ak/gamma",
+  "repo_root": "/tmp/ak-demo.2iopTp/demo",
+  "mode": "launch",
+  "status": "running",
+  "pid": null,
+  "timeout": 1800,
+  "gitignore_warning": null
+}
+
+$ antakarsa wait --task-ids t_ad1f0b9a...,t_032b6ace...,t_a91eb388... --timeout 60 --json
+{
+  "outcome": "finished",
+  "finished": [
+    "t_ad1f0b9ad531a68bd845b988",
+    "t_032b6ace03534d42f6ecd070"
+  ],
+  "pending": [
+    "t_a91eb388c6cd44816890d79a"
+  ],
+  "tasks": [
+    {
+      "task_id": "t_ad1f0b9ad531a68bd845b988",
+      "status": "completed",
+      "outcome": "clean_exit"
+    },
+    {
+      "task_id": "t_032b6ace03534d42f6ecd070",
+      "status": "completed",
+      "outcome": "clean_exit"
+    },
+    {
+      "task_id": "t_a91eb388c6cd44816890d79a",
+      "status": "running",
+      "outcome": "unknown"
+    }
+  ]
+}
+$ antakarsa wait --task-ids t_ad1f0b9a...,t_032b6ace...,t_a91eb388... --timeout 60 --json
+{
+  "outcome": "finished",
+  "finished": [
+    "t_a91eb388c6cd44816890d79a"
+  ],
+  "pending": [],
+  "tasks": [
+    {
+      "task_id": "t_a91eb388c6cd44816890d79a",
+      "status": "completed",
+      "outcome": "clean_exit"
+    }
+  ]
+}
+
+$ antakarsa get-diff --task-id t_ad1f0b9ad531a68bd845b988 --stat --json
+{
+  "task_id": "t_ad1f0b9ad531a68bd845b988",
+  "branch": "ak/alpha",
+  "base_branch": "main",
+  "diff": "diff --git a/result.txt b/result.txt\nnew file mode 100644\nindex 0000000..19f86f4\n--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+done\n",
+  "stat": " result.txt | 1 +\n 1 file changed, 1 insertion(+)\n"
+}
+$ antakarsa check-conflicts --task-id t_ad1f0b9ad531a68bd845b988 --json
+{
+  "task_id": "t_ad1f0b9ad531a68bd845b988",
+  "branch": "ak/alpha",
+  "base_branch": "main",
+  "conflicted": false,
+  "conflicts": []
+}
+
+$ antakarsa merge-task --task-id t_ad1f0b9ad531a68bd845b988 --confirm --json
+{
+  "task_id": "t_ad1f0b9ad531a68bd845b988",
+  "branch": "ak/alpha",
+  "base_branch": "main",
+  "status": "merged",
+  "merged": true,
+  "commit": "ccbf638ad2c08fcfc5887c9b0dd329d5722f16b6",
+  "reason": null,
+  "warning": "base branch \"main\" is checked out at /tmp/ak-demo.2iopTp/demo and is now stale; run git pull there (or pass refresh_base)"
+}
+$ antakarsa merge-task --task-id t_032b6ace03534d42f6ecd070 --confirm --json
+{
+  "task_id": "t_032b6ace03534d42f6ecd070",
+  "branch": "ak/beta",
+  "base_branch": "main",
+  "status": "merged",
+  "merged": true,
+  "commit": "634e91e32125153db38102610e8e9499f9ffbd37",
+  "reason": null,
+  "warning": "base branch \"main\" is checked out at /tmp/ak-demo.2iopTp/demo and is now stale; run git pull there (or pass refresh_base)"
+}
+
+$ echo conflict > .ak/worktree-gamma/result.txt
+$ git -C .ak/worktree-gamma commit -am "conflicting change"
+$ antakarsa check-conflicts --task-id t_a91eb388c6cd44816890d79a --json
+{
+  "task_id": "t_a91eb388c6cd44816890d79a",
+  "branch": "ak/gamma",
+  "base_branch": "main",
+  "conflicted": true,
+  "conflicts": [
+    "result.txt"
+  ]
+}
+$ antakarsa merge-task --task-id t_a91eb388c6cd44816890d79a --confirm --json
+error: task t_a91eb388c6cd44816890d79a conflicts with main: merge conflicts: result.txt: merge conflict
+(exit 3)
+$ antakarsa get-status --task-id t_a91eb388c6cd44816890d79a --json
+{
+  "task_id": "t_a91eb388c6cd44816890d79a",
+  "name": "gamma",
+  "mode": "launch",
+  "status": "conflicted",
+  "outcome": "clean_exit",
+  "pid": 1022,
+  "session_id": "",
+  "branch": "ak/gamma",
+  "base_branch": "main",
+  "worktree_path": "/tmp/ak-demo.2iopTp/demo/.ak/worktree-gamma",
+  "repo_root": "/tmp/ak-demo.2iopTp/demo",
+  "exit_code": 0,
+  "tokens_in": null,
+  "tokens_out": null,
+  "cost_usd": null,
+  "reason": null,
+  "violations": [],
+  "created_at": "2026-12-22T06:36:55.196739874Z",
+  "updated_at": "2026-12-22T06:36:57.647195424Z"
+}
+
+$ antakarsa kill-task --task-id t_a91eb388c6cd44816890d79a --confirm --json
+error: task t_a91eb388c6cd44816890d79a not removed: 2 unmerged commit(s); pass force=true to remove anyway: worktree has uncommitted changes or unmerged commits
+(exit 1)
+$ antakarsa kill-task --task-id t_a91eb388c6cd44816890d79a --confirm --force --json
+{
+  "task_id": "t_a91eb388c6cd44816890d79a",
+  "status": "killed",
+  "worktree_path": "/tmp/ak-demo.2iopTp/demo/.ak/worktree-gamma",
+  "branch": "ak/gamma",
+  "removed": true,
+  "reason": null
+}
+
+Script done on 2026-12-22 13:36:58+07:00 [COMMAND_EXIT_CODE="0"]

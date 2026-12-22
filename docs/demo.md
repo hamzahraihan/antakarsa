@@ -205,3 +205,44 @@ with agentbox instead, as described in [security.md](security.md) and the
 README quickstart. Host support is only partly observed: OpenCode v2 `launch`
 has been run end to end against a real host, while `attach` remains unverified
 for every host; see [host-matrix.md](host-matrix.md).
+
+## Recording
+
+A real terminal capture of this scenario is checked in beside this page. It was
+made with the scripted `fake` agent, so it costs no tokens and needs no network:
+
+- [media/demo.cast](media/demo.cast): an asciinema v2 recording. Play it with
+  `asciinema play docs/media/demo.cast` on a machine that has asciinema.
+- [media/demo.typescript](media/demo.typescript) and
+  [media/demo.timing](media/demo.timing): the raw `script(1)` capture. Replay it
+  with `scriptreplay -T docs/media/demo.timing -O docs/media/demo.typescript`.
+
+The capture was made in WSL (Ubuntu 24.04) with `script(1)`, because asciinema,
+vhs and ffmpeg are not installed on the recording machine, and then converted to
+the asciinema v2 format by `scripts/demo-record-cast.py`. The terminal size
+(100x30) is metadata, and `demo.cast` caps idle time at two seconds per event so
+the Go build does not become a long silent pause; the `.timing` file keeps the
+exact timing. Paths and task IDs in the recording differ from the transcript
+above, which came from a Windows run.
+
+To reproduce it, from the repository root (needs bash, git, go and python3):
+
+```bash
+# Watch the demo directly:
+bash scripts/demo-record.sh
+
+# Capture it and convert the capture to a cast:
+script -q -e -c "stty cols 100 rows 30; bash scripts/demo-record.sh" \
+  docs/media/demo.typescript -T docs/media/demo.timing
+python3 scripts/demo-record-cast.py \
+  --typescript docs/media/demo.typescript --timing docs/media/demo.timing \
+  --out docs/media/demo.cast --width 100 --height 30 --maxdelay 2 \
+  --timestamp "$(date +%s)"
+
+# Or, on a machine that has asciinema (--command on asciinema 3 and later):
+asciinema rec -c "bash scripts/demo-record.sh" docs/media/demo.cast
+```
+
+The recording shows `(exit N)` where the transcript above shows `$ echo $?`:
+the script prints the exit code of a failing command instead of asking the
+shell for it.
