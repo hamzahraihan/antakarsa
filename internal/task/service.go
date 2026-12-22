@@ -84,6 +84,9 @@ type Service struct {
 	runner   runner.Runner
 	config   Config
 	wg       sync.WaitGroup
+	// pollStatus is the kill watcher's status read. Tests replace it to
+	// observe the context each poll is made with; nil falls back to the store.
+	pollStatus func(ctx context.Context, taskID string) (store.TaskStatus, error)
 }
 
 // New returns a Service bound to a repository and its store.

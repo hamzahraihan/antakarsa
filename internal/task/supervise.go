@@ -390,6 +390,10 @@ func mapResult(result runner.Result) (contract.TaskStatus, contract.Outcome) {
 }
 
 func (s *Service) watchKill(ctx context.Context, taskID string, cancel func(), done <-chan struct{}) {
+	poll := s.pollStatus
+	if poll == nil {
+		poll = s.store.GetStatusOnly
+	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -399,10 +403,21 @@ func (s *Service) watchKill(ctx context.Context, taskID string, cancel func(), d
 		case <-done:
 			return
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
 			// Only the status matters here, and this runs every 200 ms for
 			// the whole task lifetime: read the two-column projection, not
 			// the full row with its prompt, violations and error.
-			st, err := s.store.GetStatusOnly(ctx, taskID)
+			//
+			// The poll is not interruptible by the run context. When the run
+			// deadline expires during a poll, SQLite is interrupted
+			// mid-statement and leaves the database connection as a zombie
+			// after the store closes: the file handle stays open until the
+			// process exits (on Windows, t.TempDir cleanup then fails). The
+			// select above still stops this loop on ctx.Done between polls,
+			// and busy_timeout bounds the poll itself.
+			st, err := poll(context.WithoutCancel(ctx), taskID)
 			if err != nil {
 				continue
 			}
