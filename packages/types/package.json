@@ -1,7 +1,22 @@
 {
   "name": "@antakarsa/types",
-  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamzahraihan/antakarsa.git",
+    "directory": "packages/types"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
+  "types": "./src/generated.ts",
+  "exports": {
+    ".": "./src/generated.ts"
+  },
+  "files": [
+    "src"
+  ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }

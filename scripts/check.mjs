@@ -37,6 +37,9 @@ export function stepList(flags = []) {
     }
   }
   if (!skip.has("--skip-ts")) {
+    // Version lockstep is cheap and needs no toolchain; CI runs it in the TS
+    // job, so it belongs to this half of the partition.
+    steps.push({ name: "version lockstep", cmd: "node", args: [join(root, "scripts", "check-versions.mjs")] });
     const ts = (cwd, label) =>
       ["typecheck", "lint", ...(skip.has("--skip-tests") ? [] : ["test"])].map((script) => ({
         name: `${label} ${script}`,

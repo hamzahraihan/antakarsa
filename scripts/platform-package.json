@@ -1,0 +1,19 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "description": "Antakarsa binaries for {{goos}}/{{goarch}}.",
+  "license": "{{license}}",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamzahraihan/antakarsa.git"
+  },
+  "os": ["{{os}}"],
+  "cpu": ["{{cpu}}"],
+  "files": [
+    "bin"
+  ],
+  "bin": {
+    "antakarsa": "bin/{{goos}}-{{goarch}}/{{binary}}",
+    "antakarsa-mcp": "bin/{{goos}}-{{goarch}}/{{mcpBinary}}"
+  }
+}

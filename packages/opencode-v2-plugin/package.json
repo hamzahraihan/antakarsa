@@ -1,6 +1,14 @@
 {
   "name": "@antakarsa/opencode-v2-plugin",
-  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamzahraihan/antakarsa.git",
+    "directory": "packages/opencode-v2-plugin"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

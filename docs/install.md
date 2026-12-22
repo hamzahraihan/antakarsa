@@ -13,11 +13,18 @@ library dependency.
 dist/<version>/
   SHA256SUMS
   antakarsa-<version>-<goos>-<goarch>.tar.gz      one per target
-  antakarsa-opencode-v2-plugin-<version>.tgz
-  antakarsa-pi-plugin-<version>.tgz
+  antakarsa-<goos>-<goarch>-<version>.tgz         @antakarsa/<goos>-<goarch>, one per target
+  antakarsa-types-<version>.tgz                   @antakarsa/types
+  antakarsa-opencode-v2-plugin-<version>.tgz      @antakarsa/opencode-v2-plugin
+  antakarsa-pi-plugin-<version>.tgz               @antakarsa/pi-plugin
   bin/<goos>-<goarch>/antakarsa[.exe]             the cross-compiled binaries
   bin/<goos>-<goarch>/antakarsa-mcp[.exe]         the GUI-subsystem sibling (MCP/events/list-tasks/--version)
 ```
+
+The npm tarball names drop the scope: `@antakarsa/linux-amd64` packs as
+`antakarsa-linux-amd64-<version>.tgz`. Every tarball is versioned for the
+release and covered by `SHA256SUMS`, so the files published to npm are the
+ones verification checked.
 
 Every target also builds `antakarsa-mcp` from `cmd/antakarsa-mcp`, beside
 `antakarsa` in the tarballs above and, for the plugin packages, in the
@@ -75,6 +82,42 @@ host detection). The installer:
 The installer writes only under `--to`. It never installs into a system
 directory by itself.
 
+## Install a host plugin
+
+The OpenCode v2 and Pi plugins are npm packages. Once a release is published
+to npm:
+
+```console
+$ npm install @antakarsa/opencode-v2-plugin
+$ npm install @antakarsa/pi-plugin
+```
+
+Before then, or to pin one release, install the tarball attached to the
+GitHub release:
+
+```console
+$ npm install ./antakarsa-opencode-v2-plugin-0.2.0.tgz
+```
+
+Each plugin declares every platform package as an optional dependency, and
+npm installs only the one whose `os`/`cpu` fields match the host: for example
+`@antakarsa/windows-amd64` on Windows x64, `@antakarsa/darwin-arm64` on Apple
+silicon, `@antakarsa/linux-arm64` on Linux arm64. The other five are skipped,
+so one plugin tarball serves every platform. Each platform package contains
+only that target's `bin/<goos>-<goarch>/antakarsa[.exe]` and
+`antakarsa-mcp[.exe]` - the same bundled layout a plugin package uses - plus a
+`bin` entry, so it can also be installed directly:
+
+```console
+$ npm install -g @antakarsa/linux-amd64
+$ antakarsa --version
+```
+
+The plugin tarball also keeps the binaries bundled in its own
+`bin/<goos>-<goarch>/`, so the existing lookup next to the plugin still works
+when the platform package is skipped (an offline install, or a host the
+release did not stage). `ANTAKARSA_BIN` overrides both.
+
 ## The agentbox binary (optional, for `--sandbox`)
 
 An Antakarsa release does not bundle `agentbox`. Sandboxed launches
@@ -120,8 +163,9 @@ an error, because the sandbox is opt-in.
 
 ## Versions
 
-The binary and every package share one release version; `antakarsa --version
---json` reports it as `binary_version`. The tool contract has its own version,
+The binary, the per-platform packages, the types and the plugin packages share
+one release version; `antakarsa --version --json` reports it as
+`binary_version`. The tool contract has its own version,
 reported as `contract_version`, because shims and hosts check it at startup and
 refuse a mismatch. A release artifact set must not mix versions: verification
 rejects an archive named for another release.

@@ -1,6 +1,14 @@
 {
   "name": "@antakarsa/pi-plugin",
-  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hamzahraihan/antakarsa.git",
+    "directory": "packages/pi-plugin"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "files": [
     "src",

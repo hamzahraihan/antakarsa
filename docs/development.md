@@ -39,6 +39,9 @@ CGO_ENABLED=0 go build -ldflags "-H=windowsgui" -o packages/opencode-v2-plugin/b
 
 # TypeScript (run inside each package)
 npm run typecheck && npm run lint && npm test
+
+# Version lockstep (contract and binary versions across schemas, docs, manifests)
+npm run check:versions
 ```
 
 Before reporting a task done, run every check that covers the files you changed. Go changes need build, vet, staticcheck, gofmt and the tests, with `-race` whenever you touched concurrent or process-handling code. Changes to `packages/` need typecheck, lint and tests. Release binaries are built with `CGO_ENABLED=0`. After a host restart or reload interrupts a run, treat earlier results as stale and re-run the covering checks before reporting done (see `CODING_STANDARDS.md`, "Change hygiene").
@@ -85,7 +88,10 @@ The `bench` job in `.github/workflows/ci.yml` (ubuntu, after the `go` job) runs 
 
 Releases share one lockstep version across the binary and both npm plugin packages; `v0.1.0` and `v0.2.0` were published as GitHub pre-releases while the project is 0.x.
 
-1. Bump the source default of the release version if it still names the previous release: `internal/contract/contract.go` (`BinaryVersion`), `claude-plugin/plugin.json` (`version`), and the binary-version sentence in `docs/mcp-tools.md` and `docs/json-schema.md`. Update stale "no release yet" claims and version examples in `docs/install.md`.
+1. Bump every version-bearing value, then run `npm run check:versions` (`scripts/check-versions.mjs`); it fails, naming the file and value, when values that must match diverge. Two groups stay in lockstep:
+   - Contract version: `schemas/contract.json` (`contract_version`), `internal/contract/contract.go` (`ContractVersion`), `claude-plugin/plugin.json` (`contract_version`), the contract-version sentences in `docs/mcp-tools.md` and `docs/json-schema.md`, and `SUPPORTED_CONTRACT_VERSIONS` in `packages/opencode-v2-plugin/src/version.ts`.
+   - Binary/release version: `internal/contract/contract.go` (`BinaryVersion`), `claude-plugin/plugin.json` (`version`), the binary-version sentences in `docs/mcp-tools.md` and `docs/json-schema.md`, and any package manifest that carries a `version`.
+   Update stale "no release yet" claims and version examples in `docs/install.md`.
 2. Run `npm run check`. For changes to concurrent or process-handling code, also run the full CI set (`go test -race ./...` and the fuzz targets).
 3. Build and verify the artifacts locally:
    `node scripts/release.mjs --version <v>`

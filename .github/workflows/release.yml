@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  # npm provenance signs an attestation with the workflow's OIDC token.
+  id-token: write
 
 jobs:
   release:
@@ -47,6 +49,30 @@ jobs:
           "$RUNNER_TEMP/antakarsa/antakarsa" doctor --json | tee "$RUNNER_TEMP/doctor.json"
           grep -q '"binary_source": "bundled"' "$RUNNER_TEMP/doctor.json"
 
+      # Publishes exactly the tarballs that were just verified, never a fresh
+      # build. Platform packages go first so the plugin packages that depend
+      # on them already exist in the registry. Without NPM_TOKEN the step is a
+      # no-op: the GitHub release still carries the same .tgz files.
+      - name: Publish npm packages
+        if: github.event_name == 'push'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "::notice::NPM_TOKEN is not set; skipping npm publish."
+            exit 0
+          fi
+          npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          publish() {
+            for tgz in "$@"; do
+              [ -e "$tgz" ] || continue
+              echo "publishing $tgz"
+              npm publish "$tgz" --access public --provenance
+            done
+          }
+          publish dist/"$VERSION"/antakarsa-{linux,darwin,windows}-*.tgz
+          publish dist/"$VERSION"/antakarsa-{types,opencode-v2-plugin,pi-plugin}-*.tgz
+
       - name: Upload the release directory
         uses: actions/upload-artifact@v4
         with:
@@ -65,4 +91,4 @@ jobs:
             dist/"$VERSION"/*.tgz \
             dist/"$VERSION"/SHA256SUMS \
             --title "v$VERSION" \
-            --notes "The binary and both plugin packages in this release are version $VERSION and belong together; the tool contract is $CONTRACT, which shims and hosts check at startup. Every artifact is listed in SHA256SUMS. Verify a downloaded set with node scripts/release.mjs --version $VERSION --verify <dir>."
+            --notes "The binary, the per-platform npm packages and the plugin packages in this release are version $VERSION and belong together; the tool contract is $CONTRACT, which shims and hosts check at startup. Every artifact is listed in SHA256SUMS. Verify a downloaded set with node scripts/release.mjs --version $VERSION --verify <dir>, and install a plugin from its .tgz with npm install ./antakarsa-opencode-v2-plugin-$VERSION.tgz."

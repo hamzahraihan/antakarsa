@@ -36,6 +36,47 @@ export function archiveName(version, goos, goarch) {
   return `antakarsa-${version}-${goos}-${goarch}.tar.gz`;
 }
 
+// Per-platform npm packages carry one target's binaries each, esbuild-style:
+// @antakarsa/<goos>-<goarch>. Their os/cpu fields let npm install only the
+// one that matches the host out of a plugin's optionalDependencies.
+export const PLATFORM_SCOPE = '@antakarsa';
+export const PACKAGE_LICENSE = 'UNLICENSED';
+const platformTemplatePath = join(repoRoot, 'scripts', 'platform-package.json');
+
+export function platformPackageName(goos, goarch) {
+  return `${PLATFORM_SCOPE}/${goos}-${goarch}`;
+}
+
+// npm speaks Node's platform/arch names, not Go's: win32, x64.
+export function npmPlatform(goos, goarch) {
+  const os = goos === 'windows' ? 'win32' : goos;
+  const cpu = goarch === 'amd64' ? 'x64' : goarch;
+  return { os, cpu };
+}
+
+// renderPlatformManifest fills the JSON template. Every {{placeholder}} must
+// be known, so a typo in the template fails loudly instead of shipping.
+export function renderPlatformManifest(template, { version, goos, goarch }) {
+  const { os, cpu } = npmPlatform(goos, goarch);
+  const values = {
+    name: platformPackageName(goos, goarch),
+    version,
+    goos,
+    goarch,
+    os,
+    cpu,
+    license: PACKAGE_LICENSE,
+    binary: binaryName(goos),
+    mcpBinary: mcpBinaryName(goos),
+  };
+  return template.replace(/\{\{(\w+)\}\}/g, (match, key) => {
+    if (!(key in values)) {
+      throw new Error(`unknown platform package template placeholder: ${key}`);
+    }
+    return values[key];
+  });
+}
+
 export function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
@@ -304,7 +345,39 @@ export function buildLdflags(version, gui = false) {
   return `-s -w${gui ? ' -H=windowsgui' : ''} -X ${binaryVersionSymbol}=${version}`;
 }
 
-function buildAndPackage(version, outDir, targets = TARGETS) {
+// pluginManifestForRelease is what a release publishes: the source manifest
+// with the release version and optionalDependencies on every platform package
+// this release staged. Injecting them here rather than tracking them in the
+// source manifests keeps the checked-in package-lock files in sync and keeps a
+// local `npm install` from chasing packages that are not on the registry yet.
+export function pluginManifestForRelease(manifest, version, targets = TARGETS) {
+  const optionalDependencies = {};
+  for (const { goos, goarch } of targets) {
+    optionalDependencies[platformPackageName(goos, goarch)] = version;
+  }
+  return {
+    ...manifest,
+    version,
+    optionalDependencies: { ...manifest.optionalDependencies, ...optionalDependencies },
+  };
+}
+
+// stagePlatformPackage writes one @antakarsa/<goos>-<goarch> package: its
+// manifest plus only that target's two binaries, in the bundled layout the
+// plugins and doctor already resolve (bin/<goos>-<goarch>/).
+export function stagePlatformPackage({ releaseDir, stagedDir, version, goos, goarch, template }) {
+  rmSync(stagedDir, { recursive: true, force: true });
+  mkdirSync(stagedDir, { recursive: true });
+  writeFileSync(join(stagedDir, 'package.json'), renderPlatformManifest(template, { version, goos, goarch }));
+  const stagedBin = join(stagedDir, 'bin', `${goos}-${goarch}`);
+  mkdirSync(stagedBin, { recursive: true });
+  for (const name of [binaryName(goos), mcpBinaryName(goos)]) {
+    cpSync(join(releaseDir, 'bin', `${goos}-${goarch}`, name), join(stagedBin, name));
+  }
+  return stagedDir;
+}
+
+export function buildAndPackage(version, outDir, targets = TARGETS) {
   const releaseDir = join(outDir, version);
   mkdirSync(releaseDir, { recursive: true });
   for (const { goos, goarch } of targets) {
@@ -333,10 +406,28 @@ function buildAndPackage(version, outDir, targets = TARGETS) {
   }
 
   const npm = npmInvocation();
-  for (const pkg of ['packages/opencode-v2-plugin', 'packages/pi-plugin']) {
-    // The packages in this repo are private and unversioned in source; a
-    // release ships a staged copy with the release version so npm can name
-    // and pack it. Nothing tracked is modified.
+  // One npm package per target, so an install pulls only the platform it
+  // runs on. The template is filled per target and packed next to the Go
+  // archives; every tarball is later covered by SHA256SUMS like the rest.
+  const platformTemplate = readFileSync(platformTemplatePath, 'utf8');
+  for (const { goos, goarch } of targets) {
+    const stage = join(outDir, '.stage', `platform-${goos}-${goarch}`);
+    const staged = join(stage, 'package');
+    stagePlatformPackage({
+      releaseDir,
+      stagedDir: staged,
+      version,
+      goos,
+      goarch,
+      template: platformTemplate,
+    });
+    run(npm.command, [...npm.args, 'pack', staged, '--pack-destination', releaseDir]);
+    rmSync(stage, { recursive: true, force: true });
+  }
+
+  for (const pkg of ['packages/types', 'packages/opencode-v2-plugin', 'packages/pi-plugin']) {
+    // A release ships a staged copy with the release version so npm can
+    // name and pack it. Nothing tracked is modified.
     const source = join(repoRoot, pkg);
     const stage = join(outDir, '.stage', pkg.replace(/[\\/]/g, '-'));
     const staged = join(stage, 'package');
@@ -348,20 +439,25 @@ function buildAndPackage(version, outDir, targets = TARGETS) {
     });
     const manifestPath = join(staged, 'package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    manifest.version = version;
-    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-    // Bundled npm layout: drop the freshly built binaries (console and
-    // GUI sibling) for the targets this release covers into the staged
-    // package's bin/, replacing any stale dev-tree copy the source copy
-    // carried along. A combined release stages every target; a
-    // per-platform release stages only its own, since locateBinary
-    // resolves one bin/<goos>-<goarch>/ pair at runtime.
-    rmSync(join(staged, 'bin'), { recursive: true, force: true });
-    for (const { goos, goarch } of targets) {
-      const stagedBin = join(staged, 'bin', `${goos}-${goarch}`);
-      mkdirSync(stagedBin, { recursive: true });
-      for (const name of [binaryName(goos), mcpBinaryName(goos)]) {
-        cpSync(join(releaseDir, 'bin', `${goos}-${goarch}`, name), join(stagedBin, name));
+    const isPlugin = pkg !== 'packages/types';
+    const released = isPlugin
+      ? pluginManifestForRelease(manifest, version, targets)
+      : { ...manifest, version };
+    writeFileSync(manifestPath, JSON.stringify(released, null, 2) + '\n');
+    if (isPlugin) {
+      // Bundled npm layout: drop the freshly built binaries (console and
+      // GUI sibling) for the targets this release covers into the staged
+      // package's bin/, replacing any stale dev-tree copy the source copy
+      // carried along. A combined release stages every target; a
+      // per-platform release stages only its own, since locateBinary
+      // resolves one bin/<goos>-<goarch>/ pair at runtime.
+      rmSync(join(staged, 'bin'), { recursive: true, force: true });
+      for (const { goos, goarch } of targets) {
+        const stagedBin = join(staged, 'bin', `${goos}-${goarch}`);
+        mkdirSync(stagedBin, { recursive: true });
+        for (const name of [binaryName(goos), mcpBinaryName(goos)]) {
+          cpSync(join(releaseDir, 'bin', `${goos}-${goarch}`, name), join(stagedBin, name));
+        }
       }
     }
     run(npm.command, [...npm.args, 'pack', staged, '--pack-destination', releaseDir]);
