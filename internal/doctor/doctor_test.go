@@ -120,6 +120,58 @@ func TestCollectRecordsMalformedDefinition(t *testing.T) {
 	}
 }
 
+func TestCollectReportsConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"max_concurrent": 3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTAKARSA_CONFIG", path)
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.Config.Path != path || !report.Config.Loaded || report.Config.Error != "" {
+		t.Fatalf("config = %+v, want the loaded file at %s", report.Config, path)
+	}
+	text := report.Text()
+	if !strings.Contains(text, "config_path="+path) || !strings.Contains(text, "config_loaded=true") {
+		t.Fatalf("text does not report the config: %s", text)
+	}
+	if err := contract.ValidateResult("doctor", report); err != nil {
+		t.Fatalf("doctor report does not match schemas/doctor.json: %v", err)
+	}
+}
+
+func TestCollectReportsMissingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("ANTAKARSA_CONFIG", path)
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.Config.Path != path || report.Config.Loaded || report.Config.Error != "" {
+		t.Fatalf("config = %+v, want the missing file reported without an error", report.Config)
+	}
+	if !strings.Contains(report.Text(), "config_loaded=false") {
+		t.Fatalf("text does not report the missing config: %s", report.Text())
+	}
+}
+
+func TestCollectReportsMalformedConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"max_concurrent":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTAKARSA_CONFIG", path)
+
+	report := Collect(context.Background(), t.TempDir(), fakeProber)
+	if report.Config.Path != path || report.Config.Loaded {
+		t.Fatalf("config = %+v, want the malformed file not loaded", report.Config)
+	}
+	if !strings.Contains(report.Config.Error, path) {
+		t.Fatalf("config error = %q, want it to name the file", report.Config.Error)
+	}
+	if !strings.Contains(report.Text(), `config_error="`) {
+		t.Fatalf("text does not report the config error: %s", report.Text())
+	}
+}
+
 func TestBinarySourceReportsTheOverride(t *testing.T) {
 	t.Setenv("ANTAKARSA_BIN", `C:\tools\antakarsa.exe`)
 
@@ -166,7 +218,7 @@ func TestBinaryLookupHonoursOverride(t *testing.T) {
 func TestTextContainsEveryField(t *testing.T) {
 	report := Collect(context.Background(), t.TempDir(), fakeProber)
 	text := report.Text()
-	for _, field := range []string{"binary=", "binary_source=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agentbox_found=", "agentbox_contract_version=", "agent=claude", "plugins_none="} {
+	for _, field := range []string{"binary=", "binary_source=", "config_path=", "config_loaded=", "binary_version=", "contract_version=", "go_version=", "git_version=", "platform=", "supported=", "cross_boundary=", "agentbox_found=", "agentbox_contract_version=", "agent=claude", "plugins_none="} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("text missing %s: %s", field, text)
 		}
@@ -269,10 +321,20 @@ func TestBinarySourceIsOneOfTheKnownValues(t *testing.T) {
 // antakarsa found on PATH. Tests that need probed versions stub
 // probeBinaryVersions themselves (see stubBinaryProber).
 func TestMain(m *testing.M) {
+	// Keep the config lookup off the real user directory: a missing file under
+	// a throwaway directory is every default.
+	dir, err := os.MkdirTemp("", "antakarsa-doctor-config-")
+	if err == nil {
+		_ = os.Setenv("ANTAKARSA_CONFIG", filepath.Join(dir, "config.json"))
+	}
 	probeBinaryVersions = func(ctx context.Context, path string) (string, string, bool) {
 		return "", "", false
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
 }
 
 func stubBinaryProber(t *testing.T, fn func(ctx context.Context, path string) (string, string, bool)) {

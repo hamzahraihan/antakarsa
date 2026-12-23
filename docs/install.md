@@ -161,6 +161,10 @@ advertises every flag the frozen argv layout uses, so an upstream rename is
 visible before a task is created; a missing binary is reported, not treated as
 an error, because the sandbox is opt-in.
 
+User settings for concurrency, worktree root, agent choice and sandbox defaults
+can also live in a JSON config file; see
+[configuration.md](configuration.md) for its location, keys and precedence.
+
 ## Versions
 
 The binary, the per-platform packages, the types and the plugin packages share

@@ -18,6 +18,7 @@ import (
 var schemaFiles = []string{
 	"check_conflicts.json",
 	"common.json",
+	"config.json",
 	"create_task.json",
 	"doctor.json",
 	"event.json",

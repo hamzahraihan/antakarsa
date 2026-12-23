@@ -36,6 +36,13 @@ func TestMain(m *testing.M) {
 		binary += ".exe"
 		agentboxStandin += ".exe"
 	}
+	// Keep the CLI's config lookup off the real user directory: the temp dir
+	// has no config.json, so every run sees the defaults. The CLI inherits
+	// this environment, exactly like a developer's shell would.
+	if err := os.Setenv("ANTAKARSA_CONFIG", filepath.Join(dir, "config.json")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	for _, target := range []struct{ out, pkg string }{
 		{binary, "./cmd/antakarsa"},
 		{agentboxStandin, "./test/agentboxstandin"},

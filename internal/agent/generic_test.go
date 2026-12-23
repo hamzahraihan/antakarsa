@@ -438,6 +438,7 @@ func TestLoadRegistryUserDirShadowsRepoDir(t *testing.T) {
 
 func TestDefinitionsDirDefaultsToUserConfigDir(t *testing.T) {
 	t.Setenv("ANTAKARSA_AGENTS_DIR", "")
+	t.Setenv("ANTAKARSA_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	config := t.TempDir()
 	switch runtime.GOOS {
 	case "windows":
@@ -451,12 +452,52 @@ func TestDefinitionsDirDefaultsToUserConfigDir(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		want = filepath.Join(config, ".config", "antakarsa", "agents")
 	}
-	if got := DefinitionsDir(t.TempDir()); got != want {
+	got, err := DefinitionsDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefinitionsDir: %v", err)
+	}
+	if got != want {
 		t.Fatalf("DefinitionsDir = %q, want the user config dir %q", got, want)
 	}
 	t.Setenv("ANTAKARSA_AGENTS_DIR", "  explicit-dir  ")
-	if got := DefinitionsDir(t.TempDir()); got != "explicit-dir" {
+	got, err = DefinitionsDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefinitionsDir: %v", err)
+	}
+	if got != "explicit-dir" {
 		t.Fatalf("DefinitionsDir with env override = %q, want explicit-dir", got)
+	}
+}
+
+func TestDefinitionsDirUsesConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, "configured-agents")
+	body, err := json.Marshal(map[string]string{"agents_dir": agentsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTAKARSA_AGENTS_DIR", "")
+	t.Setenv("ANTAKARSA_CONFIG", cfgPath)
+
+	got, err := DefinitionsDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefinitionsDir: %v", err)
+	}
+	if got != agentsDir {
+		t.Fatalf("DefinitionsDir = %q, want the config file's %q", got, agentsDir)
+	}
+
+	t.Setenv("ANTAKARSA_AGENTS_DIR", "explicit-dir")
+	got, err = DefinitionsDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefinitionsDir: %v", err)
+	}
+	if got != "explicit-dir" {
+		t.Fatalf("DefinitionsDir = %q, want the env override to win", got)
 	}
 }
 

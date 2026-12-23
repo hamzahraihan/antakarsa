@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/config"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/doctor"
 	"github.com/hamzahraihan/antakarsa/internal/git"
@@ -314,79 +315,200 @@ func lookupAgent(repoRoot, name string) (agent.Agent, error) {
 	return a, nil
 }
 
-// selectAgent resolves the adapter for one command: the explicit name, then
-// ANTAKARSA_AGENT, then the fake agent. Built-in and definition-file adapters
-// share one registry, so a data file never shadows a built-in.
-func selectAgent(repoRoot, name string) (agent.Agent, error) {
-	if strings.TrimSpace(name) == "" {
-		name = strings.TrimSpace(os.Getenv("ANTAKARSA_AGENT"))
+// runtimeSettings is the effective configuration for one command after
+// precedence is applied per key: CLI flag > environment > config file >
+// built-in default. Sources records which layer won, for diagnostics.
+type runtimeSettings struct {
+	MaxConcurrent      int
+	WorktreeRoot       string
+	Agent              string
+	Sandbox            bool
+	AgentboxBin        string
+	AgentboxAllowMnt   bool
+	AgentboxExtraHosts []string
+	SandboxCPUSeconds  int
+	SandboxMemoryMB    int
+	Sources            map[string]config.Source
+}
+
+// loadConfig resolves and loads the user config file. A missing file yields
+// every default.
+func loadConfig() (config.Config, error) {
+	path, err := config.Path()
+	if err != nil {
+		return config.Config{}, err
 	}
-	return lookupAgent(repoRoot, name)
+	return config.Load(path)
+}
+
+// resolveSettings applies the precedence for every key the CLI consumes from
+// the config file. agentFlag and sandboxFlag are the command's own flags; the
+// other keys have no wire-level flag (create-task's --worktree-root is a
+// per-task override applied later, above this default).
+func resolveSettings(cfg config.Config, agentFlag string, sandboxFlag bool) (runtimeSettings, error) {
+	s := runtimeSettings{Sources: make(map[string]config.Source, len(config.Keys))}
+	var source config.Source
+
+	s.MaxConcurrent, source = resolveInt("ANTAKARSA_MAX_CONCURRENT", cfg.MaxConcurrent, 2)
+	s.Sources[config.KeyMaxConcurrent] = source
+	if s.MaxConcurrent <= 0 {
+		s.MaxConcurrent = 2
+	}
+	s.WorktreeRoot, source = resolveString("", "ANTAKARSA_WORKTREE_ROOT", cfg.WorktreeRoot, "")
+	s.Sources[config.KeyWorktreeRoot] = source
+	s.Agent, source = resolveString(agentFlag, "ANTAKARSA_AGENT", cfg.Agent, "")
+	s.Sources[config.KeyAgent] = source
+	s.Sandbox, source = resolveBool(sandboxFlag, "ANTAKARSA_SANDBOX", cfg.Sandbox, false)
+	s.Sources[config.KeySandbox] = source
+	s.AgentboxBin, source = resolveString("", "ANTAKARSA_AGENTBOX_BIN", cfg.AgentboxBin, "")
+	s.Sources[config.KeyAgentboxBin] = source
+	s.AgentboxAllowMnt, source = resolvePresenceBool("ANTAKARSA_AGENTBOX_ALLOW_MNT", cfg.AgentboxAllowMnt, false)
+	s.Sources[config.KeyAgentboxAllowMnt] = source
+	s.SandboxCPUSeconds, source = resolveInt("ANTAKARSA_SANDBOX_CPUS", cfg.SandboxCPUSeconds, 0)
+	s.Sources[config.KeySandboxCPUSeconds] = source
+	s.SandboxMemoryMB, source = resolveInt("ANTAKARSA_SANDBOX_MEMORY_MB", cfg.SandboxMemoryMB, 0)
+	s.Sources[config.KeySandboxMemoryMB] = source
+
+	hosts, source, err := resolveExtraHosts(cfg.AgentboxExtraHosts)
+	if err != nil {
+		return runtimeSettings{}, err
+	}
+	s.AgentboxExtraHosts = hosts
+	s.Sources[config.KeyAgentboxExtraHosts] = source
+	return s, nil
+}
+
+// resolveString applies flag > env > file > default. An empty flag or env
+// value means "not set".
+func resolveString(flagVal, envName string, fileVal *string, def string) (string, config.Source) {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return v, config.SourceFlag
+	}
+	if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+		return v, config.SourceEnv
+	}
+	if fileVal != nil {
+		return strings.TrimSpace(*fileVal), config.SourceFile
+	}
+	return def, config.SourceDefault
+}
+
+// resolveInt applies env > file > default. An unset, unparsable or negative
+// environment value counts as not set, matching the old envInt.
+func resolveInt(envName string, fileVal *int, def int) (int, config.Source) {
+	if n, ok := envInt(envName); ok {
+		return n, config.SourceEnv
+	}
+	if fileVal != nil {
+		return *fileVal, config.SourceFile
+	}
+	return def, config.SourceDefault
+}
+
+// resolveBool applies flag > env > file > default. A non-empty env value is
+// truthy only when it is 1 or true, like ANTAKARSA_SANDBOX always was.
+func resolveBool(flagSet bool, envName string, fileVal *bool, def bool) (bool, config.Source) {
+	if flagSet {
+		return true, config.SourceFlag
+	}
+	if v := os.Getenv(envName); v != "" {
+		return v == "1" || strings.EqualFold(v, "true"), config.SourceEnv
+	}
+	if fileVal != nil {
+		return *fileVal, config.SourceFile
+	}
+	return def, config.SourceDefault
+}
+
+// resolvePresenceBool applies env presence > file > default, for switches
+// where any non-empty env value (even "0") meant enabled.
+func resolvePresenceBool(envName string, fileVal *bool, def bool) (bool, config.Source) {
+	if os.Getenv(envName) != "" {
+		return true, config.SourceEnv
+	}
+	if fileVal != nil {
+		return *fileVal, config.SourceFile
+	}
+	return def, config.SourceDefault
+}
+
+// resolveExtraHosts applies env > file > default for the extra sandbox hosts.
+func resolveExtraHosts(fileVal *[]string) ([]string, config.Source, error) {
+	if strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_EXTRA_HOSTS")) != "" {
+		hosts, err := sandboxExtraHosts()
+		if err != nil {
+			return nil, "", err
+		}
+		return hosts, config.SourceEnv, nil
+	}
+	if fileVal != nil {
+		return append([]string(nil), (*fileVal)...), config.SourceFile, nil
+	}
+	return nil, config.SourceDefault, nil
 }
 
 // buildService resolves the agent and wires the core around one database.
 func buildService(repoRoot, dbPath, sessionID, agentName string, sandboxFlag bool) (*task.Service, *store.Store, error) {
+	fileConfig, err := loadConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	settings, err := resolveSettings(fileConfig, agentName, sandboxFlag)
+	if err != nil {
+		return nil, nil, err
+	}
 	st, err := store.Open(context.Background(), dbPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	g := git.New(repoRoot)
-	a, err := selectAgent(repoRoot, agentName)
+	a, err := lookupAgent(repoRoot, settings.Agent)
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err
 	}
 
-	maxConc := 2
-	if v := os.Getenv("ANTAKARSA_MAX_CONCURRENT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			maxConc = n
-		}
-	}
-
-	// Sandbox request: ANTAKARSA_SANDBOX=1 (or true) switches the runner
-	// from the default Direct to a per-task Agentbox that confines each
-	// child to its worktree, mounts the adapter's read-only paths,
-	// allows only the adapter's writable paths and network hosts, and
-	// reports blocked actions in get_status.violations. The Agentbox
-	// binary is looked up from ANTAKARSA_AGENTBOX_BIN or on PATH; when
-	// it is missing a sandboxed launch fails before it starts the child,
-	// which is the honest outcome — the runner never falls back to
-	// Direct when the user asked for a sandbox.
-	sandbox := sandboxEnabled() || sandboxFlag
-	agentboxBin := os.Getenv("ANTAKARSA_AGENTBOX_BIN")
-
-	cfg := task.Config{
+	// Sandbox request: a true flag, ANTAKARSA_SANDBOX=1 (or true), or the
+	// config file's sandbox switch moves the runner from the default Direct
+	// to a per-task Agentbox that confines each child to its worktree, mounts
+	// the adapter's read-only paths, allows only the adapter's writable paths
+	// and network hosts, and reports blocked actions in
+	// get_status.violations. The Agentbox binary is looked up from
+	// ANTAKARSA_AGENTBOX_BIN, the config file, or PATH; when it is missing a
+	// sandboxed launch fails before it starts the child, which is the honest
+	// outcome - the runner never falls back to Direct when the user asked for
+	// a sandbox.
+	taskConfig := task.Config{
 		SessionID: sessionID,
 		// Row-7 session scoping: the wiring session (the --session flag, or
 		// the MCP server process's startup session) confines this service's
 		// reads to its own tasks. Empty stays legacy see-all.
 		SessionScope:        sessionID,
-		MaxConcurrent:       maxConc,
-		WorktreeRootDefault: strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")),
+		MaxConcurrent:       settings.MaxConcurrent,
+		WorktreeRootDefault: settings.WorktreeRoot,
 		ResolveAgent: func(name string) (agent.Agent, error) {
 			return lookupAgent(repoRoot, name)
 		},
 		LaunchSupervisor: func(taskID string) error {
-			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name(), sandbox)
+			return spawnSupervisor(repoRoot, dbPath, taskID, a.Name(), settings.Sandbox)
 		},
-		SandboxCPUSeconds:  envInt("ANTAKARSA_SANDBOX_CPUS"),
-		SandboxMemoryBytes: int64(envInt("ANTAKARSA_SANDBOX_MEMORY_MB")) << 20,
+		SandboxCPUSeconds:  settings.SandboxCPUSeconds,
+		SandboxMemoryBytes: int64(settings.SandboxMemoryMB) << 20,
 	}
-	if sandbox {
-		cfg.RunnerFor = agentboxRunnerFor(agentboxBin, repoRoot)
+	if settings.Sandbox {
+		taskConfig.RunnerFor = agentboxRunnerFor(settings, repoRoot)
 	}
 
-	svc := task.New(repoRoot, st, g, a, runner.Direct{}, cfg)
+	svc := task.New(repoRoot, st, g, a, runner.Direct{}, taskConfig)
 	return svc, st, nil
 }
 
 // agentboxRunnerFor builds the RunnerFor callback for a sandboxed launch.
 // It constructs a fresh Agentbox runner per task so the SandboxSpec's
 // Worktree field is filled with that task's path, not a stale one.
-func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, runner.Limits) runner.Runner {
+func agentboxRunnerFor(settings runtimeSettings, repoRoot string) func(agent.Agent, string, runner.Limits) runner.Runner {
 	return func(a agent.Agent, worktree string, limits runner.Limits) runner.Runner {
-		sb, err := runner.NewAgentboxCLI(agentboxBin)
+		sb, err := runner.NewAgentboxCLI(settings.AgentboxBin)
 		if err != nil {
 			// Refuse the launch rather than silently run unsandboxed:
 			// the user asked for a sandbox and the binary is missing.
@@ -395,14 +517,7 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 			return runner.RefusingRunner{Reason: "sandbox requested but agentbox is unavailable: " + err.Error()}
 		}
 		profile := a.SandboxProfile()
-		extraHosts, err := sandboxExtraHosts()
-		if err != nil {
-			// A mistyped allowlist must refuse the launch, never fall
-			// back to the profile's hosts alone: the user asked for
-			// those destinations to be reachable and they are not.
-			return runner.RefusingRunner{Reason: "sandbox requested but ANTAKARSA_AGENTBOX_EXTRA_HOSTS is invalid: " + err.Error()}
-		}
-		profile.NetworkHosts = mergeNetworkHosts(profile.NetworkHosts, extraHosts)
+		profile.NetworkHosts = mergeNetworkHosts(profile.NetworkHosts, settings.AgentboxExtraHosts)
 		persistentHome, err := sandboxPersistentHome(worktree, a.Name())
 		if err != nil {
 			// Without a trustworthy home path the launch would silently
@@ -420,7 +535,7 @@ func agentboxRunnerFor(agentboxBin, repoRoot string) func(agent.Agent, string, r
 				PersistentHome: persistentHome,
 				// Opt-in for WSL: agentbox hides /mnt unless told otherwise,
 				// and the runner refuses a hidden worktree, repo or home.
-				AllowMnt: os.Getenv("ANTAKARSA_AGENTBOX_ALLOW_MNT") != "",
+				AllowMnt: settings.AgentboxAllowMnt,
 				Limits:   limits,
 			},
 		}
@@ -505,19 +620,14 @@ func validExtraHost(host string) bool {
 	return true
 }
 
-func sandboxEnabled() bool {
-	v := os.Getenv("ANTAKARSA_SANDBOX")
-	return v == "1" || strings.EqualFold(v, "true")
-}
-
 // envInt reads a non-negative integer from the environment. An unset,
-// unparsable or negative value means "not set" and returns zero.
-func envInt(name string) int {
+// unparsable or negative value means "not set".
+func envInt(name string) (int, bool) {
 	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
 	if err != nil || n < 0 {
-		return 0
+		return 0, false
 	}
-	return n
+	return n, true
 }
 
 func homeDir() string {

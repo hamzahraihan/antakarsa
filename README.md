@@ -432,6 +432,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 - [docs/host-matrix.md](docs/host-matrix.md): what each host has actually been observed doing.
 - [docs/demo.md](docs/demo.md): a recorded run of the whole workflow.
 - [docs/install.md](docs/install.md): release layout, verification and installation.
+- [docs/configuration.md](docs/configuration.md): the optional user config file, its keys and precedence.
 - [docs/agents/adapters.md](docs/agents/adapters.md): adapter flags, completion rules, data-file agents.
 - [docs/agentbox-contract.md](docs/agentbox-contract.md): the frozen Antakarsa ↔ agentbox interface.
 - [ROADMAP.md](ROADMAP.md): the phase plan and its current status.

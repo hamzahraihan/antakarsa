@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/hamzahraihan/antakarsa/internal/config"
 )
 
 // Registry resolves a stable adapter name to an Agent. Built-in adapters are
@@ -63,31 +65,44 @@ func BuiltinAdapters() []Agent {
 }
 
 // DefinitionsDir returns the primary directory generic adapter definitions
-// are read from: ANTAKARSA_AGENTS_DIR when set, otherwise the user-scoped
-// <UserConfigDir>/antakarsa/agents. Definitions are code-adjacent
-// configuration — a definition names a program to run — so the default source
-// is the user's own config, never the repository being worked on. The repo's
-// agents/ directory is loaded only on explicit opt-in; see DefinitionsDirs.
-func DefinitionsDir(repoRoot string) string {
+// are read from: ANTAKARSA_AGENTS_DIR when set, then the agents_dir key of the
+// user config file, then the user-scoped <UserConfigDir>/antakarsa/agents.
+// Definitions are code-adjacent configuration - a definition names a program
+// to run - so the default source is the user's own config, never the
+// repository being worked on. The repo's agents/ directory is loaded only on
+// explicit opt-in; see DefinitionsDirs.
+func DefinitionsDir(repoRoot string) (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTS_DIR")); dir != "" {
-		return dir
+		return dir, nil
+	}
+	cfg, err := config.LoadDefault()
+	if err != nil {
+		return "", err
+	}
+	if cfg.AgentsDir != nil {
+		if dir := strings.TrimSpace(*cfg.AgentsDir); dir != "" {
+			return dir, nil
+		}
 	}
 	configDir, err := os.UserConfigDir()
 	if err != nil || configDir == "" {
-		return ""
+		return "", nil
 	}
-	return filepath.Join(configDir, "antakarsa", "agents")
+	return filepath.Join(configDir, "antakarsa", "agents"), nil
 }
 
 // DefinitionsDirs returns every directory generic definitions are read from,
 // in precedence order: the user-scoped directory (DefinitionsDir) first, then
-// — only when ANTAKARSA_ALLOW_REPO_AGENTS is exactly "1" — the repository's
+// - only when ANTAKARSA_ALLOW_REPO_AGENTS is exactly "1" - the repository's
 // own <repoRoot>/agents. A definition in an earlier directory shadows one of
 // the same name in a later directory. Without the opt-in, a definition file
 // planted in a cloned repo is never loaded, let alone executed.
-func DefinitionsDirs(repoRoot string) []string {
+func DefinitionsDirs(repoRoot string) ([]string, error) {
 	var dirs []string
-	primary := DefinitionsDir(repoRoot)
+	primary, err := DefinitionsDir(repoRoot)
+	if err != nil {
+		return nil, err
+	}
 	if primary != "" {
 		dirs = append(dirs, primary)
 	}
@@ -97,7 +112,7 @@ func DefinitionsDirs(repoRoot string) []string {
 			dirs = append(dirs, repoDir)
 		}
 	}
-	return dirs
+	return dirs, nil
 }
 
 func sameDefinitionsDir(a, b string) bool {
@@ -124,7 +139,11 @@ func sameDefinitionsDir(a, b string) bool {
 func LoadAllDefinitions(repoRoot string) ([]Agent, error) {
 	var out []Agent
 	shadowed := map[string]bool{}
-	for _, dir := range DefinitionsDirs(repoRoot) {
+	dirs, err := DefinitionsDirs(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range dirs {
 		defs, err := LoadDefinitions(dir)
 		if err != nil {
 			return nil, err

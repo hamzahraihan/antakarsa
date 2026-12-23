@@ -20,6 +20,7 @@
         "platform",
         "supported",
         "cross_boundary",
+        "config",
         "agents",
         "agentbox"
       ],
@@ -38,6 +39,17 @@
         "supported": { "type": "boolean" },
         "reason": { "type": "string" },
         "cross_boundary": { "type": "boolean" },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The user config file doctor resolved (ANTAKARSA_CONFIG or <UserConfigDir>/antakarsa/config.json). A missing file is not an error; a malformed one lands in error.",
+          "required": ["path", "loaded"],
+          "properties": {
+            "path": { "type": "string", "description": "Resolved file location." },
+            "loaded": { "type": "boolean", "description": "True when the file existed and parsed." },
+            "error": { "type": "string", "description": "Why loading failed, when it did." }
+          }
+        },
         "agents": {
           "type": "array",
           "items": {
