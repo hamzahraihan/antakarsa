@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // schemas/ files that are not MCP tools.
-const NON_TOOL_SCHEMAS = new Set(["common", "contract", "doctor", "event", "version"]);
+const NON_TOOL_SCHEMAS = new Set(["common", "config", "contract", "doctor", "event", "version"]);
 
 export function loadSchemas(rootDir) {
   const tools = new Map();

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamzahraihan/antakarsa/internal/config"
 	"github.com/hamzahraihan/antakarsa/internal/mcp"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/worktree"
@@ -285,4 +286,267 @@ func TestSandboxPersistentHome(t *testing.T) {
 			t.Errorf("sandboxPersistentHome(%q): want an error", name)
 		}
 	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// configEnvNames is every environment variable resolveSettings consults.
+var configEnvNames = []string{
+	"ANTAKARSA_MAX_CONCURRENT",
+	"ANTAKARSA_WORKTREE_ROOT",
+	"ANTAKARSA_AGENT",
+	"ANTAKARSA_SANDBOX",
+	"ANTAKARSA_AGENTBOX_BIN",
+	"ANTAKARSA_AGENTBOX_ALLOW_MNT",
+	"ANTAKARSA_AGENTBOX_EXTRA_HOSTS",
+	"ANTAKARSA_SANDBOX_CPUS",
+	"ANTAKARSA_SANDBOX_MEMORY_MB",
+}
+
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range configEnvNames {
+		t.Setenv(name, "")
+	}
+}
+
+func TestResolveStringPrecedence(t *testing.T) {
+	file := "file-value"
+	cases := []struct {
+		name       string
+		flag, env  string
+		file       *string
+		def        string
+		want       string
+		wantSource config.Source
+	}{
+		{"flag wins", "flag-value", "env-value", &file, "default", "flag-value", config.SourceFlag},
+		{"env wins over file", "", "env-value", &file, "default", "env-value", config.SourceEnv},
+		{"file wins over default", "", "", &file, "default", "file-value", config.SourceFile},
+		{"default when nothing is set", "", "", nil, "default", "default", config.SourceDefault},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTAKARSA_TEST_VALUE", tc.env)
+			got, source := resolveString(tc.flag, "ANTAKARSA_TEST_VALUE", tc.file, tc.def)
+			if got != tc.want || source != tc.wantSource {
+				t.Errorf("resolveString = (%q, %q), want (%q, %q)", got, source, tc.want, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestResolveIntPrecedence(t *testing.T) {
+	cases := []struct {
+		name       string
+		env        string
+		file       *int
+		def        int
+		want       int
+		wantSource config.Source
+	}{
+		{"env wins", "5", ptr(3), 2, 5, config.SourceEnv},
+		{"invalid env falls through to file", "not-a-number", ptr(3), 2, 3, config.SourceFile},
+		{"negative env falls through to file", "-1", ptr(3), 2, 3, config.SourceFile},
+		{"file wins over default", "", ptr(3), 2, 3, config.SourceFile},
+		{"default when nothing is set", "", nil, 2, 2, config.SourceDefault},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTAKARSA_TEST_INT", tc.env)
+			got, source := resolveInt("ANTAKARSA_TEST_INT", tc.file, tc.def)
+			if got != tc.want || source != tc.wantSource {
+				t.Errorf("resolveInt = (%d, %q), want (%d, %q)", got, source, tc.want, tc.wantSource)
+			}
+		})
+	}
+}
+
+// TestResolveBoolPrecedence pins the presence-preserving bool rule: a false in
+// the file beats a default true, and an environment value still beats the file.
+func TestResolveBoolPrecedence(t *testing.T) {
+	cases := []struct {
+		name       string
+		flag       bool
+		env        string
+		file       *bool
+		def        bool
+		want       bool
+		wantSource config.Source
+	}{
+		{"flag wins", true, "1", ptr(false), false, true, config.SourceFlag},
+		{"env wins over file false", false, "1", ptr(false), true, true, config.SourceEnv},
+		{"env false wins over file true", false, "0", ptr(true), false, false, config.SourceEnv},
+		{"file false beats default true", false, "", ptr(false), true, false, config.SourceFile},
+		{"default when nothing is set", false, "", nil, true, true, config.SourceDefault},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTAKARSA_TEST_BOOL", tc.env)
+			got, source := resolveBool(tc.flag, "ANTAKARSA_TEST_BOOL", tc.file, tc.def)
+			if got != tc.want || source != tc.wantSource {
+				t.Errorf("resolveBool = (%t, %q), want (%t, %q)", got, source, tc.want, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestResolvePresenceBoolPrecedence(t *testing.T) {
+	cases := []struct {
+		name       string
+		env        string
+		file       *bool
+		def        bool
+		want       bool
+		wantSource config.Source
+	}{
+		{"env presence wins even when false-looking", "0", ptr(false), false, true, config.SourceEnv},
+		{"file wins when env is unset", "", ptr(true), false, true, config.SourceFile},
+		{"file false beats default true", "", ptr(false), true, false, config.SourceFile},
+		{"default when nothing is set", "", nil, true, true, config.SourceDefault},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTAKARSA_TEST_PRESENCE", tc.env)
+			got, source := resolvePresenceBool("ANTAKARSA_TEST_PRESENCE", tc.file, tc.def)
+			if got != tc.want || source != tc.wantSource {
+				t.Errorf("resolvePresenceBool = (%t, %q), want (%t, %q)", got, source, tc.want, tc.wantSource)
+			}
+		})
+	}
+}
+
+// TestResolveSettingsFromConfigFile pins every key's file value when no flag
+// or env var is set.
+func TestResolveSettingsFromConfigFile(t *testing.T) {
+	clearConfigEnv(t)
+	hosts := []string{"api.example.com"}
+	cfg := config.Config{
+		MaxConcurrent:      ptr(3),
+		WorktreeRoot:       ptr("/tmp/worktrees"),
+		Agent:              ptr("opencode"),
+		Sandbox:            ptr(true),
+		AgentboxBin:        ptr("/opt/agentbox"),
+		AgentboxAllowMnt:   ptr(true),
+		AgentboxExtraHosts: &hosts,
+		SandboxCPUSeconds:  ptr(60),
+		SandboxMemoryMB:    ptr(1024),
+	}
+	settings, err := resolveSettings(cfg, "", false)
+	if err != nil {
+		t.Fatalf("resolveSettings: %v", err)
+	}
+	if settings.MaxConcurrent != 3 || settings.WorktreeRoot != "/tmp/worktrees" ||
+		settings.Agent != "opencode" || !settings.Sandbox ||
+		settings.AgentboxBin != "/opt/agentbox" || !settings.AgentboxAllowMnt ||
+		strings.Join(settings.AgentboxExtraHosts, ",") != "api.example.com" ||
+		settings.SandboxCPUSeconds != 60 || settings.SandboxMemoryMB != 1024 {
+		t.Fatalf("settings = %+v, want every value from the file", settings)
+	}
+	for _, key := range []string{
+		config.KeyMaxConcurrent, config.KeyWorktreeRoot, config.KeyAgent,
+		config.KeySandbox, config.KeyAgentboxBin, config.KeyAgentboxAllowMnt,
+		config.KeyAgentboxExtraHosts, config.KeySandboxCPUSeconds, config.KeySandboxMemoryMB,
+	} {
+		if settings.Sources[key] != config.SourceFile {
+			t.Errorf("source(%s) = %q, want file", key, settings.Sources[key])
+		}
+	}
+}
+
+func TestResolveSettingsEnvBeatsFile(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ANTAKARSA_MAX_CONCURRENT", "7")
+	t.Setenv("ANTAKARSA_WORKTREE_ROOT", "/env/worktrees")
+	t.Setenv("ANTAKARSA_AGENT", "gemini")
+	t.Setenv("ANTAKARSA_SANDBOX", "1")
+	t.Setenv("ANTAKARSA_AGENTBOX_BIN", "/env/agentbox")
+	t.Setenv("ANTAKARSA_AGENTBOX_ALLOW_MNT", "0")
+	t.Setenv("ANTAKARSA_AGENTBOX_EXTRA_HOSTS", "env.example.com")
+	t.Setenv("ANTAKARSA_SANDBOX_CPUS", "90")
+	t.Setenv("ANTAKARSA_SANDBOX_MEMORY_MB", "2048")
+
+	hosts := []string{"file.example.com"}
+	cfg := config.Config{
+		MaxConcurrent:      ptr(3),
+		WorktreeRoot:       ptr("/file/worktrees"),
+		Agent:              ptr("opencode"),
+		Sandbox:            ptr(false),
+		AgentboxBin:        ptr("/file/agentbox"),
+		AgentboxAllowMnt:   ptr(false),
+		AgentboxExtraHosts: &hosts,
+		SandboxCPUSeconds:  ptr(60),
+		SandboxMemoryMB:    ptr(1024),
+	}
+	settings, err := resolveSettings(cfg, "", false)
+	if err != nil {
+		t.Fatalf("resolveSettings: %v", err)
+	}
+	if settings.MaxConcurrent != 7 || settings.WorktreeRoot != "/env/worktrees" ||
+		settings.Agent != "gemini" || !settings.Sandbox ||
+		settings.AgentboxBin != "/env/agentbox" || !settings.AgentboxAllowMnt ||
+		strings.Join(settings.AgentboxExtraHosts, ",") != "env.example.com" ||
+		settings.SandboxCPUSeconds != 90 || settings.SandboxMemoryMB != 2048 {
+		t.Fatalf("settings = %+v, want every value from the environment", settings)
+	}
+	for _, key := range []string{
+		config.KeyMaxConcurrent, config.KeyWorktreeRoot, config.KeyAgent,
+		config.KeySandbox, config.KeyAgentboxBin, config.KeyAgentboxAllowMnt,
+		config.KeyAgentboxExtraHosts, config.KeySandboxCPUSeconds, config.KeySandboxMemoryMB,
+	} {
+		if settings.Sources[key] != config.SourceEnv {
+			t.Errorf("source(%s) = %q, want env", key, settings.Sources[key])
+		}
+	}
+}
+
+func TestResolveSettingsFlagBeatsEnvAndFile(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ANTAKARSA_AGENT", "gemini")
+	t.Setenv("ANTAKARSA_SANDBOX", "")
+	cfg := config.Config{Agent: ptr("opencode"), Sandbox: ptr(false)}
+	settings, err := resolveSettings(cfg, "claude", true)
+	if err != nil {
+		t.Fatalf("resolveSettings: %v", err)
+	}
+	if settings.Agent != "claude" || settings.Sources[config.KeyAgent] != config.SourceFlag {
+		t.Errorf("agent = %q from %q, want the flag", settings.Agent, settings.Sources[config.KeyAgent])
+	}
+	if !settings.Sandbox || settings.Sources[config.KeySandbox] != config.SourceFlag {
+		t.Errorf("sandbox = %t from %q, want the flag", settings.Sandbox, settings.Sources[config.KeySandbox])
+	}
+}
+
+func TestResolveSettingsDefaultsWithoutConfig(t *testing.T) {
+	clearConfigEnv(t)
+	settings, err := resolveSettings(config.Config{}, "", false)
+	if err != nil {
+		t.Fatalf("resolveSettings: %v", err)
+	}
+	if settings.MaxConcurrent != 2 || settings.WorktreeRoot != "" || settings.Agent != "" ||
+		settings.Sandbox || settings.AgentboxBin != "" || settings.AgentboxAllowMnt ||
+		settings.AgentboxExtraHosts != nil || settings.SandboxCPUSeconds != 0 || settings.SandboxMemoryMB != 0 {
+		t.Fatalf("settings = %+v, want every default", settings)
+	}
+}
+
+func TestResolveSettingsRejectsInvalidEnvHosts(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ANTAKARSA_AGENTBOX_EXTRA_HOSTS", "https://api.example.com")
+	if _, err := resolveSettings(config.Config{}, "", false); err == nil {
+		t.Fatal("resolveSettings accepted a non-hostname allowlist entry")
+	}
+}
+
+func TestMain(m *testing.M) {
+	// Keep config lookups in tests off the real user directory.
+	dir, err := os.MkdirTemp("", "antakarsa-cli-config-")
+	if err == nil {
+		_ = os.Setenv("ANTAKARSA_CONFIG", filepath.Join(dir, "config.json"))
+	}
+	code := m.Run()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/config"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
 	"github.com/hamzahraihan/antakarsa/internal/platform"
@@ -56,6 +57,29 @@ type AgentboxInfo struct {
 	FlagsError string `json:"flags_error,omitempty"`
 }
 
+// ConfigInfo reports the user config file doctor resolved, without failing
+// the report when it is malformed: Error carries the load failure instead.
+type ConfigInfo struct {
+	Path   string `json:"path"`
+	Loaded bool   `json:"loaded"`
+	Error  string `json:"error,omitempty"`
+}
+
+func configInfo(cfg config.Config, err error) ConfigInfo {
+	info := ConfigInfo{Path: cfg.Path, Loaded: cfg.Loaded}
+	// Load reports no partial Config on error, but doctor still wants to show
+	// which file it tried to read.
+	if info.Path == "" {
+		if path, pathErr := config.Path(); pathErr == nil {
+			info.Path = path
+		}
+	}
+	if err != nil {
+		info.Error = err.Error()
+	}
+	return info
+}
+
 // Report is the complete doctor result, shared by text and JSON output.
 type Report struct {
 	Binary          string       `json:"binary"`
@@ -68,6 +92,7 @@ type Report struct {
 	Supported       bool         `json:"supported"`
 	Reason          string       `json:"reason,omitempty"`
 	CrossBoundary   bool         `json:"cross_boundary"`
+	Config          ConfigInfo   `json:"config"`
 	Agents          []AgentInfo  `json:"agents"`
 	Agentbox        AgentboxInfo `json:"agentbox"`
 	// AgentsError reports a malformed definition file; the remaining agents
@@ -180,6 +205,7 @@ func (g *probeGroup) wait() { g.wg.Wait() }
 // probes.
 func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, sandbox SandboxProber, flags FlagProber) Report {
 	candidates := binaryCandidates()
+	configFile, configErr := config.LoadDefault()
 	report := Report{
 		Binary:          "antakarsa",
 		BinarySource:    "fallback",
@@ -189,6 +215,7 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 		GitVersion:      "unknown",
 		Platform:        runtime.GOOS,
 		Supported:       runtime.GOOS == "linux" || runtime.GOOS == "darwin",
+		Config:          configInfo(configFile, configErr),
 		Agents:          []AgentInfo{},
 		Agentbox:        AgentboxInfo{ContractVersion: runner.AgentboxContractVersion},
 		candidates:      candidates,
@@ -225,7 +252,7 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 		})
 	}
 	group.run(func() {
-		report.Agentbox = probeAgentbox(ctx, sandbox, flags)
+		report.Agentbox = probeAgentbox(ctx, agentboxBinary(configFile), sandbox, flags)
 	})
 	for i, a := range adapters {
 		group.run(func() { agents[i] = probeAgent(probeCtx, a, prober) })
@@ -294,11 +321,23 @@ func defaultProber(ctx context.Context, name string) (string, bool) {
 	return strings.TrimSpace(string(out)), true
 }
 
-// probeAgentbox reports the sandbox binary named by ANTAKARSA_AGENTBOX_BIN or
-// found on PATH. A missing binary is reported, not treated as an error: the
-// sandbox is opt-in and a task without it runs through the Direct runner.
-func probeAgentbox(ctx context.Context, prober SandboxProber, flags FlagProber) AgentboxInfo {
-	binary := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_BIN"))
+// agentboxBinary resolves the sandbox binary: ANTAKARSA_AGENTBOX_BIN, then the
+// config file's agentbox_bin, then empty (PATH).
+func agentboxBinary(cfg config.Config) string {
+	if binary := strings.TrimSpace(os.Getenv("ANTAKARSA_AGENTBOX_BIN")); binary != "" {
+		return binary
+	}
+	if cfg.AgentboxBin != nil {
+		return strings.TrimSpace(*cfg.AgentboxBin)
+	}
+	return ""
+}
+
+// probeAgentbox reports the sandbox binary named by agentboxBinary or found on
+// PATH. A missing binary is reported, not treated as an error: the sandbox is
+// opt-in and a task without it runs through the Direct runner.
+func probeAgentbox(ctx context.Context, binary string, prober SandboxProber, flags FlagProber) AgentboxInfo {
+	binary = strings.TrimSpace(binary)
 	if prober != nil {
 		path, version, found := prober(ctx, binary)
 		info := AgentboxInfo{Found: found, Path: path, Version: version, ContractVersion: runner.AgentboxContractVersion}
@@ -404,6 +443,11 @@ func (r Report) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "binary=%s\n", r.Binary)
 	fmt.Fprintf(&b, "binary_source=%s\n", r.BinarySource)
+	fmt.Fprintf(&b, "config_path=%s\n", r.Config.Path)
+	fmt.Fprintf(&b, "config_loaded=%t\n", r.Config.Loaded)
+	if r.Config.Error != "" {
+		fmt.Fprintf(&b, "config_error=%q\n", r.Config.Error)
+	}
 	for _, c := range r.candidates {
 		fmt.Fprintf(&b, "binary_candidate=%s path=%s found=%t", c.Source, c.Path, c.Found)
 		if c.ContractVersion != "" {

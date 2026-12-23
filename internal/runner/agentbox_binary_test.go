@@ -991,6 +991,8 @@ func TestAgentboxRefusesUnstageableHomeFiles(t *testing.T) {
 // on the host.
 func TestAgentboxBuiltInAgentProfileBoundary(t *testing.T) {
 	dir := t.TempDir()
+	// Keep the registry's config lookup off the real user directory.
+	t.Setenv("ANTAKARSA_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	realHome, err := os.UserHomeDir()
 	if err != nil || realHome == "" {
 		t.Skip("no home directory to map profiles against")

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/config.json",
+  "title": "config",
+  "description": "Antakarsa's optional user configuration file: <UserConfigDir>/antakarsa/config.json, or the path in ANTAKARSA_CONFIG. Every key is optional, and a missing file means every default. Not an MCP tool and not part of the tool contract; internal/config loads it and the CLI applies flag > env > file > default per key.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "max_concurrent": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Global cap on concurrently running agent tasks (ANTAKARSA_MAX_CONCURRENT, default 2)."
+    },
+    "worktree_root": {
+      "type": "string",
+      "description": "Default worktree root when a create call passes neither worktree_root nor host_root (ANTAKARSA_WORKTREE_ROOT). Empty keeps the in-repo .ak root."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Default agent adapter name when neither --agent nor a per-task agent is given (ANTAKARSA_AGENT). Empty selects the fake agent."
+    },
+    "sandbox": {
+      "type": "boolean",
+      "description": "Run launched agents in the Agentbox sandbox by default (ANTAKARSA_SANDBOX)."
+    },
+    "agentbox_bin": {
+      "type": "string",
+      "description": "Path to the agentbox binary (ANTAKARSA_AGENTBOX_BIN). Empty looks on PATH."
+    },
+    "agentbox_allow_mnt": {
+      "type": "boolean",
+      "description": "Expose /mnt read-only to a WSL sandbox (ANTAKARSA_AGENTBOX_ALLOW_MNT)."
+    },
+    "agentbox_extra_hosts": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Extra plain hostnames added to every sandboxed profile's network allowlist (ANTAKARSA_AGENTBOX_EXTRA_HOSTS, comma-separated)."
+    },
+    "sandbox_cpus": {
+      "type": "integer",
+      "exclusiveMinimum": -1,
+      "description": "CPU-seconds ceiling for a sandboxed task; zero lets the sandbox choose (ANTAKARSA_SANDBOX_CPUS)."
+    },
+    "sandbox_memory_mb": {
+      "type": "integer",
+      "exclusiveMinimum": -1,
+      "description": "Memory ceiling in MiB for a sandboxed task; zero lets the sandbox choose (ANTAKARSA_SANDBOX_MEMORY_MB)."
+    },
+    "agents_dir": {
+      "type": "string",
+      "description": "Directory generic agent definitions are read from when ANTAKARSA_AGENTS_DIR is unset. Empty keeps <UserConfigDir>/antakarsa/agents."
+    }
+  }
+}
