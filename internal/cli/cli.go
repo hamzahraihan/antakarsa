@@ -918,7 +918,8 @@ func handleKillTask(args []string) {
 	if *jsonOut {
 		printJSON(res)
 	} else {
-		fmt.Printf("removed=%v status=%s\n", res.Removed, res.Status)
+		fmt.Printf("removed=%v worktree_removed=%v branch_deleted=%v status=%s\n",
+			res.Removed, res.WorktreeRemoved, res.BranchDeleted, res.Status)
 	}
 }
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://antakarsa.dev/schemas/kill_task.json",
   "title": "kill_task",
-  "description": "Terminate a task and remove its worktree and branch. A worktree or branch with uncommitted changes or unmerged commits is refused deletion unless force is true. An attached worktree may be a live session's working directory, so removing one always needs force. Requires an explicit confirm.",
+  "description": "Terminate a task and remove its worktree and branch. A worktree or branch with uncommitted changes or unmerged commits is refused deletion unless force is true. An attached worktree may be a live session's working directory, so removing one always needs force. Stale worktree registrations are pruned before the branch is deleted. Requires an explicit confirm.",
   "type": "object",
   "additionalProperties": false,
   "required": ["task_id", "confirm"],
@@ -28,14 +28,16 @@
       "type": "object",
       "description": "Kill result.",
       "additionalProperties": false,
-      "required": ["task_id", "status", "worktree_path", "branch", "removed"],
+      "required": ["task_id", "status", "worktree_path", "branch", "removed", "worktree_removed", "branch_deleted"],
       "properties": {
         "task_id": { "type": "string" },
         "status": { "type": "string", "enum": ["killed", "failed"] },
         "worktree_path": { "type": "string" },
         "branch": { "type": "string" },
-        "removed": { "type": "boolean", "description": "True when the worktree and branch were removed." },
-        "reason": { "type": ["string", "null"], "description": "Why the kill or removal was refused, when removed is false." }
+        "removed": { "type": "boolean", "description": "True only when both worktree_removed and branch_deleted are true." },
+        "worktree_removed": { "type": "boolean", "description": "True when the task's worktree is gone after the kill: removed by this call or already absent." },
+        "branch_deleted": { "type": "boolean", "description": "True when the task's branch no longer exists after the kill: deleted by this call or already absent." },
+        "reason": { "type": ["string", "null"], "description": "Why the kill was refused or why the worktree or branch was not removed, when removed, worktree_removed or branch_deleted is false; null when both are gone." }
       }
     }
   }

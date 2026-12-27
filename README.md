@@ -71,7 +71,7 @@ gate, merge, clean up.
 | **Parallelism** | As many as you can juggle | Per-task isolation, concurrency cap (default 2), recursion guard |
 | **Review and conflict check** | `git diff` by hand; merge and find out | `get-diff` against the base; `check-conflicts` via `git merge-tree`, touching nothing |
 | **Merging** | `git merge`, conflicts land in your tree | `merge-task --confirm` after the gate; `--refresh-base` only when asked |
-| **Cleanup safety** | `git worktree remove --force` and hope | `kill-task` refuses a dirty or unmerged worktree without `--force` |
+| **Cleanup safety** | `git worktree remove --force` and hope | `kill-task` refuses a dirty or unmerged worktree without `--force`, and reports worktree and branch removal separately |
 | **Any-agent support** | Whatever you type | Built-in adapters plus a generic data-file adapter |
 | **Sandboxing** | None | Opt-in `agentbox` sandbox (`--sandbox`) |
 | **Host / MCP integration** | None | Stdio MCP server with 9 tools, an OpenCode v2 plugin and host skills |
@@ -357,7 +357,7 @@ reaches the child verbatim.
 | `get-diff` | Show the reviewable diff of a task branch. |
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch through the gate ([Merge gate and safety](#merge-gate-and-safety)); `--refresh-base` refreshes a checked-out base when safe. |
-| `kill-task` | Stop a task and remove its worktree; `--force` for dirty or unmerged work. |
+| `kill-task` | Stop a task and remove its worktree and branch; `--force` for dirty, unmerged or attached work; reports `worktree_removed` and `branch_deleted` separately. |
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
 | `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
@@ -390,7 +390,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.15.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.16.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

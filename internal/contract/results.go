@@ -225,12 +225,18 @@ type ResumeTaskResult struct {
 	GitignoreWarning *string    `json:"gitignore_warning"`
 }
 
-// KillTaskResult is the payload of kill_task.
+// KillTaskResult is the payload of kill_task. WorktreeRemoved and
+// BranchDeleted report each removal independently and are true when the
+// worktree directory or branch is gone after the kill (removed by the call or
+// already absent). Removed is true only when both are true. Reason explains
+// any refusal or failure that left one of them behind.
 type KillTaskResult struct {
-	TaskID       string     `json:"task_id"`
-	Status       TaskStatus `json:"status"`
-	WorktreePath string     `json:"worktree_path"`
-	Branch       string     `json:"branch"`
-	Removed      bool       `json:"removed"`
-	Reason       *string    `json:"reason"`
+	TaskID          string     `json:"task_id"`
+	Status          TaskStatus `json:"status"`
+	WorktreePath    string     `json:"worktree_path"`
+	Branch          string     `json:"branch"`
+	Removed         bool       `json:"removed"`
+	WorktreeRemoved bool       `json:"worktree_removed"`
+	BranchDeleted   bool       `json:"branch_deleted"`
+	Reason          *string    `json:"reason"`
 }

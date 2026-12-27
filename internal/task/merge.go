@@ -172,7 +172,16 @@ func mergeWarning(base string, w *git.MergeWarning) string {
 	return fmt.Sprintf("base branch %q was refreshed at %s, but git reported: %s. Verify that checkout before continuing.", base, w.Path, w.Detail)
 }
 
-// Kill terminates a launched agent and removes its worktree when safe.
+// Kill terminates a launched agent and removes its worktree and branch when
+// safe. The two removals are reported independently: WorktreeRemoved and
+// BranchDeleted are true when the worktree directory and branch are gone after
+// the call (removed by it or already absent), Removed is true only when both
+// are true, and Reason explains any refusal or failure. Refusals before
+// removal (missing confirmation, stale PID, dirty/unmerged/attached worktree
+// without force) return an error. Once removal is allowed, a cleanup failure
+// is reported in those fields with status killed rather than as an error: the
+// agent is already stopped, and the result is the caller's record of what
+// remains on disk.
 func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contract.KillTaskResult, error) {
 	if !args.Confirm {
 		return contract.KillTaskResult{}, contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true")
@@ -239,14 +248,46 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 		return result, contract.Wrap(contract.ErrDirtyWorktree, "task %s not removed: %s", t.ID, reason)
 	}
 
+	var problems []string
 	if _, statErr := os.Stat(t.WorktreePath); statErr == nil {
 		if err := s.git.WorktreeRemove(ctx, t.WorktreePath, args.Force); err != nil {
-			return contract.KillTaskResult{}, err
+			problems = append(problems, fmt.Sprintf("remove worktree %s: %v", t.WorktreePath, err))
+		} else {
+			result.WorktreeRemoved = true
 		}
+	} else if errors.Is(statErr, os.ErrNotExist) {
+		// The directory is already gone, so the worktree is removed; a stale
+		// registration may remain and is cleared by the prune below.
+		result.WorktreeRemoved = true
+	} else {
+		problems = append(problems, fmt.Sprintf("inspect worktree %s: %v", t.WorktreePath, statErr))
 	}
-	_ = s.git.DeleteBranch(ctx, t.Branch, args.Force)
-	_ = s.git.WorktreePrune(ctx)
-	result.Removed = true
+
+	// Clear registrations for worktrees whose directory disappeared (including
+	// a task worktree removed outside git) before deleting the branch: git
+	// refuses to delete a branch checked out in any registered worktree, stale
+	// or not.
+	pruneErr := s.git.WorktreePrune(ctx)
+	if err := s.git.DeleteBranch(ctx, t.Branch, args.Force); err != nil {
+		// An already-absent branch is a successful deletion; anything else
+		// leaves the branch in place and is reported.
+		exists, checkErr := s.git.BranchExists(ctx, t.Branch)
+		if checkErr == nil && !exists {
+			result.BranchDeleted = true
+		} else {
+			problems = append(problems, fmt.Sprintf("delete branch %s: %v", t.Branch, err))
+			if pruneErr != nil {
+				problems = append(problems, fmt.Sprintf("prune worktrees: %v", pruneErr))
+			}
+		}
+	} else {
+		result.BranchDeleted = true
+	}
+	result.Removed = result.WorktreeRemoved && result.BranchDeleted
+	if len(problems) > 0 {
+		reason := strings.Join(problems, "; ")
+		result.Reason = &reason
+	}
 	result.Status = contract.StatusKilled
 	_ = s.store.SetStatus(ctx, t.ID, string(contract.StatusKilled), string(contract.OutcomeKilled), nil, nil)
 	if !recorded {

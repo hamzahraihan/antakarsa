@@ -178,6 +178,8 @@ $ antakarsa kill-task --task-id t_40b66c713de5db3296b10c46 --confirm --force --j
   "worktree_path": "G:\\Temp\\tmp\\ak-demo\\repo\\.ak\\worktree-gamma",
   "branch": "ak/gamma",
   "removed": true,
+  "worktree_removed": true,
+  "branch_deleted": true,
   "reason": null
 }
 ```

@@ -96,4 +96,4 @@ cap.
 | `get_diff` | `task_id`, optional `stat` | `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
 | `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
 | `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `merged`, `commit`, `status`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
-| `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `status`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. |
+| `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `worktree_removed`, `branch_deleted`, `status`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. Reports worktree and branch removal separately. |
