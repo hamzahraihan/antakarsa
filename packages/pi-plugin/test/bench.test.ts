@@ -56,11 +56,11 @@ test("three invocations on one host probe the contract version once", () => {
     let probes = 0;
     const captured = fakeHost();
     const plugin = createPlugin(
-      { repoRoot: "/repo", worktreePath: "/repo/.ak/worktree-a", contractVersion: "1.18.0" },
+      { repoRoot: "/repo", worktreePath: "/repo/.ak/worktree-a", contractVersion: "1.19.0" },
       {
         probeContractVersion: () => {
           probes += 1;
-          return "1.18.0";
+          return "1.19.0";
         },
       },
     );
@@ -101,8 +101,8 @@ test("a 50-dir PATH is walked once, and a repeated invocation walks it zero time
 
     const captured = fakeHost();
     const plugin = createPlugin(
-      { repoRoot: "/repo", worktreePath: "/repo/.ak/worktree-a", contractVersion: "1.18.0" },
-      { probeContractVersion: () => "1.18.0" },
+      { repoRoot: "/repo", worktreePath: "/repo/.ak/worktree-a", contractVersion: "1.19.0" },
+      { probeContractVersion: () => "1.19.0" },
     );
     plugin(captured.host);
     // One scan of 50 dirs is ~50 sibling checks plus the console check in the

@@ -22,7 +22,8 @@
         "cross_boundary",
         "config",
         "agents",
-        "agentbox"
+        "agentbox",
+        "task_health"
       ],
       "properties": {
         "binary": { "type": "string" },
@@ -67,6 +68,71 @@
           }
         },
         "agents_error": { "type": "string" },
+        "task_health": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Read-only task and worktree health for this repository's own SQLite store (<repo>/.ak/antakarsa.db) and known worktree roots (default <repo>/.ak, configured root, recorded task worktree roots). Never creates .ak/ or the database and never prunes registrations.",
+          "required": ["stale_attached_tasks", "orphan_worktrees", "stale_registrations"],
+          "properties": {
+            "stale_attached_tasks": {
+              "type": "array",
+              "description": "Attached tasks that still hold a session slot but whose worktree is missing, whose branch is missing, or whose branch is already merged into its base branch.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["task_id", "name", "worktree_path", "worktree_exists", "branch", "branch_exists", "branch_merged", "age_seconds", "created_at", "reasons"],
+                "properties": {
+                  "task_id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "worktree_path": { "type": "string" },
+                  "worktree_exists": { "type": "boolean" },
+                  "branch": { "type": "string" },
+                  "branch_exists": { "type": "boolean" },
+                  "branch_merged": { "type": "boolean", "description": "True when the branch exists and all its commits are reachable from its base branch." },
+                  "age_seconds": { "type": "integer", "description": "Whole seconds since the task was created (never negative)." },
+                  "created_at": { "type": "string", "format": "date-time" },
+                  "reasons": {
+                    "type": "array",
+                    "description": "Why the task is flagged: worktree missing, branch missing or branch merged.",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
+            },
+            "orphan_worktrees": {
+              "type": "array",
+              "description": "Worktree directories under the known roots that no task row references.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "name", "root"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "name": { "type": "string" },
+                  "root": { "type": "string" }
+                }
+              }
+            },
+            "stale_registrations": {
+              "type": "array",
+              "description": "Git worktree registrations whose directory is missing. Reported only; never pruned by doctor.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "branch"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "branch": { "type": "string" }
+                }
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "description": "Non-fatal problems reading the task store or scanning a worktree root while collecting task health.",
+              "items": { "type": "string" }
+            }
+          }
+        },
         "agentbox": {
           "type": "object",
           "additionalProperties": false,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
+	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
 func fakeProber(ctx context.Context, name string) (string, bool) {
@@ -204,6 +205,99 @@ func TestReportValidatesAgainstSchema(t *testing.T) {
 	}
 	if err := contract.ValidateResult("doctor", report); err != nil {
 		t.Fatalf("doctor report does not match schemas/doctor.json: %v", err)
+	}
+}
+
+// TestCollectTaskHealthAbsentDatabase pins the read-only rule: doctor on a
+// repository with no task database reports empty task-health arrays, does not
+// create .ak/ or the database, and renders the task-health fields in text.
+func TestCollectTaskHealthAbsentDatabase(t *testing.T) {
+	t.Setenv("ANTAKARSA_WORKTREE_ROOT", "")
+	dir := t.TempDir()
+	report := Collect(context.Background(), dir, fakeProber)
+	th := report.TaskHealth
+	if th.StaleAttachedTasks == nil || th.OrphanWorktrees == nil || th.StaleRegistrations == nil {
+		t.Fatalf("task_health arrays must be non-nil: %+v", th)
+	}
+	if len(th.StaleAttachedTasks) != 0 || len(th.OrphanWorktrees) != 0 || len(th.StaleRegistrations) != 0 {
+		t.Fatalf("task health without a database = %+v, want no findings", th)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".ak")); !os.IsNotExist(err) {
+		t.Fatalf("doctor created .ak/: err = %v, want not-exist", err)
+	}
+	if err := contract.ValidateResult("doctor", report); err != nil {
+		t.Fatalf("report with empty task_health does not match schema: %v", err)
+	}
+	text := report.Text()
+	for _, want := range []string{
+		"task_health_stale_attached_tasks=0",
+		"task_health_orphan_worktrees=0",
+		"task_health_stale_registrations=0",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestCollectTaskHealthReportsStaleAttachedAndOrphans pins that doctor carries
+// stale attached tasks and orphan worktree directories in both the report and
+// its text rendering.
+func TestCollectTaskHealthReportsStaleAttachedAndOrphans(t *testing.T) {
+	t.Setenv("ANTAKARSA_WORKTREE_ROOT", "")
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, ".ak", "antakarsa.db")
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	created := time.Now().UTC().Add(-2 * time.Hour)
+	if err := st.Create(context.Background(), store.Task{
+		ID: "t_stale_attach", Name: "stale-attach", Title: "stale-attach", Prompt: "p",
+		Mode: "attach", Status: string(contract.StatusAttached), Outcome: "unknown", Agent: "fake",
+		RepoRoot: dir, WorktreePath: filepath.Join(dir, ".ak", "worktree-gone"),
+		Branch: "ak/gone", BaseBranch: "main", CreatedAt: created,
+	}); err != nil {
+		t.Fatalf("Create stale task: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	orphan := filepath.Join(dir, ".ak", "worktree-orphan")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	report := Collect(context.Background(), dir, fakeProber)
+	th := report.TaskHealth
+	if len(th.StaleAttachedTasks) != 1 {
+		t.Fatalf("stale attached tasks = %+v, want one", th.StaleAttachedTasks)
+	}
+	stale := th.StaleAttachedTasks[0]
+	if stale.TaskID != "t_stale_attach" || stale.Name != "stale-attach" || stale.WorktreeExists ||
+		stale.BranchExists || stale.BranchMerged || stale.AgeSeconds < 7000 {
+		t.Fatalf("stale attached task = %+v, want missing worktree and branch with age", stale)
+	}
+	if got := strings.Join(stale.Reasons, ","); got != "worktree missing,branch missing" {
+		t.Errorf("reasons = %q, want worktree missing,branch missing", got)
+	}
+	if len(th.OrphanWorktrees) != 1 || th.OrphanWorktrees[0].Path != orphan {
+		t.Fatalf("orphan worktrees = %+v, want %s", th.OrphanWorktrees, orphan)
+	}
+	if err := contract.ValidateResult("doctor", report); err != nil {
+		t.Fatalf("report with findings does not match schema: %v", err)
+	}
+	text := report.Text()
+	for _, want := range []string{
+		"task_health_stale_attached_tasks=1",
+		"task_health_stale_attached_task=t_stale_attach name=stale-attach",
+		"worktree_exists=false branch_exists=false branch_merged=false",
+		"task_health_orphan_worktrees=1",
+		"task_health_orphan_worktree=" + orphan,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q:\n%s", want, text)
+		}
 	}
 }
 

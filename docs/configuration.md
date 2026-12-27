@@ -59,6 +59,8 @@ a value, not an absence.
 - `worktree_root` is the fallback when a create call passes neither
   `worktree_root` nor `host_root`; a relative path resolves against the
   repository root, and an outside root is never added to `.gitignore`.
+  `antakarsa doctor` scans the default `.ak` root, this configured root and
+  the parent directories of recorded task worktrees for orphan worktrees.
 - `agent` names an adapter (`claude`, `gemini`, `opencode`, a data-file name) or
   the scripted `fake` agent. An unknown name fails before a worktree exists.
 - `sandbox`, `agentbox_bin`, `agentbox_allow_mnt`, `agentbox_extra_hosts`,

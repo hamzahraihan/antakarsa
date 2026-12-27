@@ -38,6 +38,12 @@ registry before a worktree exists. Built-in adapters are `claude`, `gemini` and
 `opencode`; a JSON definition in `agents/` adds any other headless agent without a Go
 change. See `docs/agents/adapters.md`.
 
+`antakarsa doctor` also reports read-only task and worktree health for the
+repository: stale attached tasks (missing worktree or branch, already-merged
+branch, age), orphan worktree directories under known roots, and stale git
+worktree registrations. It never creates `.ak/` or the task database and never
+prunes registrations.
+
 ## Workflow
 
 1. `create_task` with a name, the user's prompt verbatim, and a mode. Orchestrator

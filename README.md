@@ -265,7 +265,16 @@ Check what your machine has:
 
 `doctor` reports the chosen binary and why, binary and contract versions, git
 version, every detected adapter with its version and supported modes, and the
-`agentbox` sandbox binary with its pinned flag check.
+`agentbox` sandbox binary with its pinned flag check. It also reports read-only
+task and worktree health for the repository under `task_health`:
+`stale_attached_tasks` (attached tasks that still hold a session slot but whose
+worktree is missing, whose branch is missing, or whose branch is already
+merged, with task id, name, age and branch state), `orphan_worktrees` (worktree
+directories under the default, configured or recorded roots that no task row
+references) and `stale_registrations` (git worktree registrations whose
+directory is missing; doctor reports them and never prunes them). A repository
+with no task database reports no task findings and doctor never creates `.ak/`
+or the database.
 
 ### Choosing a real agent
 
@@ -369,7 +378,7 @@ reaches the child verbatim.
 | `kill-task` | Stop a task and remove its worktree and branch; `--force` for dirty, unmerged or attached work; reports `worktree_removed` and `branch_deleted` separately. |
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
 | `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
-| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
+| `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, every registered adapter with its version and supported modes, and read-only task/worktree health (stale attached tasks, orphan worktrees, stale git worktree registrations). |
 | `mcp` | Serve MCP over stdio with all ten tools and task-log resources. |
 
 All commands accept `--repo` (default `.`).
@@ -399,7 +408,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.18.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.19.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin
