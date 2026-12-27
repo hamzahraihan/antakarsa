@@ -13,6 +13,7 @@ import (
 var ToolNames = []string{
 	"create_task",
 	"list_tasks",
+	"session_status",
 	"get_status",
 	"wait",
 	"get_diff",
@@ -34,7 +35,7 @@ func NewHandler(svc *task.Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-// Handle implements MethodHandler for the nine tools and task-log resources.
+// Handle implements MethodHandler for the ten tools and task-log resources.
 func (h *Handler) Handle(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
 	switch method {
 	case "tools/list":
@@ -131,6 +132,13 @@ func (h *Handler) callTool(ctx context.Context, params json.RawMessage) (any, *E
 			return ToolError(err), nil
 		}
 		result, err := h.svc.ListTasks(ctx, args)
+		return toolResult(result, err)
+	case "session_status":
+		var args contract.SessionStatusArgs
+		if err := decode(&args, request.Arguments); err != nil {
+			return ToolError(err), nil
+		}
+		result, err := h.svc.SessionStatus(ctx, args)
 		return toolResult(result, err)
 	case "get_status":
 		var args contract.GetStatusArgs

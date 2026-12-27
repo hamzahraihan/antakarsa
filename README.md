@@ -144,7 +144,11 @@ subagents and the shell tool, and no observed guard does both. Skills use
 ### Supervision and observability
 
 - Detached supervisor, per-task timeout, global concurrency cap (default 2,
-  `ANTAKARSA_MAX_CONCURRENT`) and a per-session task limit.
+  `ANTAKARSA_MAX_CONCURRENT`) and a per-session task limit. `session-status`
+  (and the MCP `session_status` tool) reports the active tasks and live
+  reservations holding that session's slots in this repository's store, the
+  configured limit and the remaining slots; a refused create or resume names
+  every occupant in the structured error details.
 - Recursion guard: a launched child gets `ANTAKARSA_DEPTH=1` and cannot create
   nested tasks.
 - `agent_plugins` is `inherit` by default (the child loads your normal plugins)
@@ -192,7 +196,8 @@ subagents and the shell tool, and no observed guard does both. Skills use
 
 ### Host integration
 
-- `antakarsa mcp`: stdio MCP server with all nine tools and task-log resources.
+- `antakarsa mcp`: stdio MCP server with all ten tools (including
+  `session_status`) and task-log resources.
   It answers `initialize` before the database or git (72.5, 39.8 and 45.0 ms
   measured on Windows; see [docs/host-matrix.md](docs/host-matrix.md)), so a
   headless host does not drop it.
@@ -336,7 +341,7 @@ use antakarsa, add auth
 ```
 
 The host model follows [skills/antakarsa/SKILL.md](skills/antakarsa/SKILL.md)
-and drives the nine tools. Antakarsa itself parses no keywords, and the prompt
+and drives the ten tools. Antakarsa itself parses no keywords, and the prompt
 reaches the child verbatim.
 
 - **Sandboxing is a server-level switch,** not a per-prompt one: the OpenCode
@@ -355,6 +360,7 @@ reaches the child verbatim.
 |---|---|
 | `create-task` | Create a worktree, branch and task record; launch or attach, choosing an adapter with `--agent`. |
 | `list-tasks` | List tasks, optionally filtered with `--status`; `--limit`/`--cursor` page the newest-first listing (`next_cursor` in the output resumes it). |
+| `session-status` | Report active tasks and live reservations, their count, the configured session limit and remaining slots for this repository's session bucket (`--session`, default `(default)`); same rows the session limit counts. |
 | `get-status` | Show the state and outcome of one task. |
 | `wait` | Block until any listed task finishes or a timeout expires. |
 | `get-diff` | Show the reviewable diff of a task branch. |
@@ -364,7 +370,7 @@ reaches the child verbatim.
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
 | `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, and every registered adapter with its version and supported modes. |
-| `mcp` | Serve MCP over stdio with all nine tools and task-log resources. |
+| `mcp` | Serve MCP over stdio with all ten tools and task-log resources. |
 
 All commands accept `--repo` (default `.`).
 
@@ -393,7 +399,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.16.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.17.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin
@@ -429,7 +435,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 ## Docs map
 
 - [docs/mcp-tools.md](docs/mcp-tools.md) and
-  [docs/json-schema.md](docs/json-schema.md): the nine MCP tools and every
+  [docs/json-schema.md](docs/json-schema.md): the ten MCP tools and every
   `--json` output shape; `schemas/` is the source of truth.
 - [docs/security.md](docs/security.md): exactly what is and is not confined.
 - [docs/host-matrix.md](docs/host-matrix.md): what each host has actually been observed doing.

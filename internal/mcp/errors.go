@@ -24,6 +24,8 @@ func ToolError(err error) map[string]any {
 		hint = " Review the branch with get_diff before merging."
 	case errors.Is(err, contract.ErrHasChanges), errors.Is(err, contract.ErrDirtyWorktree):
 		hint = " Pass force:true only after reviewing what will be discarded."
+	case errors.Is(err, contract.ErrMaxTasks):
+		hint = " Finish, merge or kill an active task, or check session_status."
 	case errors.Is(err, contract.ErrUnsupported):
 		hint = " Use a supported mode or adapter."
 	}

@@ -1,9 +1,9 @@
 # MCP tools
 
-`antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the nine task tools
+`antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the ten task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.16.0`; the binary version is `0.2.0`.
+The contract version is `1.17.0`; the binary version is `0.2.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -27,10 +27,27 @@ Without it, the server's `--agent` value, `ANTAKARSA_AGENT`, then the scripted
 Relative values resolve against the repository root; a root outside the
 repository is a caller choice and is never added to `.gitignore`.
 
+`session_status` and the per-session limit use one store rule and one session
+bucket. The store scope is the repository the command or server is wired to
+(`<repo>/.ak/antakarsa.db`): entries in another repository's store are never
+counted, even when they carry the same host session id. Within that store the
+bucket is the session id stamped on tasks at create (`--session` on the CLI or
+the MCP server; empty means the default session, reported as `(default)` and
+also covering legacy tasks whose `session_id` is NULL). "Active" means every
+non-terminal task (`attached`, `running`, `conflicted`) plus live reservations
+for the bucket; `completed`, `failed`, `timed_out`, `killed` and `merged` rows
+are not counted. `limit` is the configured per-session cap (default 8) and
+`remaining` is `limit - active_count`, floored at 0. `active_tasks` lists the
+same rows the cap counts, newest first; an entry carries `task_id`, `kind`
+(`task` or `reservation`), `name` (null for a live reservation), `repo_root`
+(the service repository for a reservation), `mode`, `status` (the task status
+or `reserved`) and `created_at`.
+
 | Tool | Arguments | Result | Behaviour |
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Creates a worktree and branch, records the task and returns immediately. `launch` starts the agent; `attach` only records the task. |
 | `list_tasks` | optional `status`, `limit`, `cursor` | `tasks[]`, optional `next_cursor` | Returns tasks newest first; filter by any status. Without `limit` and `cursor` it returns every row, as before. `limit` (must be > 0) bounds the page; pass a page's `next_cursor` back as `cursor` and loop until `next_cursor` is absent. `cursor` alone pages with a default limit of 50. An undecodable cursor is invalid input. |
+| `session_status` | none | `session`, `limit`, `active_count`, `remaining`, `active_tasks[]` | Reports the configured session bucket's non-terminal tasks and live reservations (the same rows the per-session limit counts), the configured limit and the remaining slots. Matches the CLI `session-status`. |
 | `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `tokens_in`, `tokens_out`, `cost_usd`, `reason`, `violations`, `created_at`, `updated_at` | Reports the persisted state; `outcome` distinguishes clean exit, crash, timeout and kill. `reason` carries Antakarsa's own explanation of a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports the blocked actions it hit in `violations`. `tokens_in`, `tokens_out` and `cost_usd` are the lifetime usage totals the agent adapter reported for the task, across all runs including resumed ones, where each run's usage is aggregated from its events (summed per-step, latest for cumulative) and added to the totals; each is null when the adapter never reported usage, and zero when it reported zero. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any listed task finishes or the timeout expires. |
 | `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Returns the reviewable diff of the task branch against its base. |
@@ -69,7 +86,7 @@ and still writes the human-readable error to stderr, with exit codes unchanged:
 - `checks_failed` (`ErrChecksFailed`, exit 4): the merge gate checks did not pass.
 - `needs_confirmation` (`ErrNeedsConfirmation`, exit 1): a destructive call lacked `confirm: true`.
 - `has_changes` (`ErrHasChanges`, exit 1): the worktree has uncommitted changes or unmerged commits.
-- `session_task_limit` (`ErrMaxTasks`, exit 1): the concurrency cap or per-session limit was reached.
+- `session_task_limit` (`ErrMaxTasks`, exit 1): the per-session limit or the global concurrency cap was reached. A per-session refusal carries `details.limit_kind` `"session"` with `session`, `limit`, `active_count`, `remaining` and `active_tasks` (the same entries as `session_status`, one per counted slot); a concurrency refusal carries `limit_kind` `"concurrency"` and `max_concurrent`.
 - `agent_failure` (`ErrAgentFailed`, exit 1): the agent process exited unsuccessfully.
 - `timeout` (`ErrTimeout`, exit 1): the operation exceeded its deadline.
 - `unsupported` (`ErrUnsupported`, exit 1): the mode, host, agent or operation is not supported.
