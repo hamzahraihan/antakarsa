@@ -129,7 +129,10 @@ subagents and the shell tool, and no observed guard does both. Skills use
 ### Workspace lifecycle
 
 - One worktree and branch per task: `.ak/worktree-{name}`, `ak/{name}`, recorded
-  in SQLite, the source of truth for mode, PID, session ID and status.
+  in SQLite, the source of truth for mode, PID, session ID and status. A name
+  collision gets a numeric suffix by default; `create-task --on-collision fail`
+  (MCP `on_collision: "fail"`) refuses with a conflict error naming the taken
+  path/branch instead.
 - Names are slugged and validated (no separators, `..` or leading dashes), and
   every path is resolved with symlinks evaluated and checked inside its root
   before any create, delete or merge.
@@ -380,7 +383,7 @@ reaches the child verbatim.
 
 | Command | Purpose |
 |---|---|
-| `create-task` | Create a worktree, branch and task record; launch or attach, choosing an adapter with `--agent`. |
+| `create-task` | Create a worktree, branch and task record; launch or attach, choosing an adapter with `--agent`. `--on-collision suffix` (default) adds a numeric suffix; `fail` refuses with a conflict error naming the taken path/branch. |
 | `list-tasks` | List tasks, optionally filtered with `--status`; `--limit`/`--cursor` page the newest-first listing (`next_cursor` in the output resumes it). |
 | `session-status` | Report active tasks and live reservations, their count, the configured session limit and remaining slots for this repository's session bucket (`--session`, default `(default)`); same rows the session limit counts. |
 | `get-status` | Show the state and outcome of one task. |
@@ -422,7 +425,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.20.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.21.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

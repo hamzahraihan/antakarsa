@@ -42,6 +42,16 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	if err != nil {
 		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "%v", err)
 	}
+	policy := args.OnCollision
+	if policy == "" {
+		policy = contract.CollisionSuffix
+	}
+	if policy != contract.CollisionSuffix && policy != contract.CollisionFail {
+		return contract.CreateTaskResult{}, contract.WithDetails(
+			contract.Wrap(contract.ErrInvalidInput, "invalid on_collision %q: want %q or %q",
+				args.OnCollision, contract.CollisionSuffix, contract.CollisionFail),
+			map[string]any{"field": "on_collision", "value": args.OnCollision})
+	}
 	// Bound the timeout before any worktree exists: an out-of-range value
 	// must be rejected, never overflow into a negative duration. A
 	// non-positive timeout keeps the configured default, as before.
@@ -70,6 +80,15 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 	// is created. doctor reports the same condition.
 	if refused, detail := platform.Classify(hostGOOS, s.repoRoot, os.Getenv("WSL_DISTRO_NAME")); refused {
 		return contract.CreateTaskResult{}, fmt.Errorf("%w: %s", contract.ErrCrossBoundary, detail)
+	}
+	// With the fail policy, check the requested slug's path and branch before
+	// reserving a slot or calling Prepare (which can append .gitignore), so a
+	// collision leaves nothing behind. allocate re-checks the same condition
+	// after Prepare in case another process took the name meanwhile.
+	if policy == contract.CollisionFail {
+		if err := s.checkRequestedCollision(ctx, args.Name, args.WorktreeRoot, args.HostRoot); err != nil {
+			return contract.CreateTaskResult{}, err
+		}
 	}
 	// Reserve a slot before any worktree or git work. The reservation is held
 	// for the whole create and released if anything below fails, so a slow
@@ -100,7 +119,7 @@ func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (con
 		return contract.CreateTaskResult{}, err
 	}
 
-	path, branch, err := s.allocate(ctx, prepared.Root, prepared.Slug)
+	path, branch, err := s.allocate(ctx, prepared.Root, prepared.Slug, args.Name, policy)
 	if err != nil {
 		return contract.CreateTaskResult{}, err
 	}

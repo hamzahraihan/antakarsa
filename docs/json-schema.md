@@ -64,7 +64,7 @@ field callers can branch on without parsing messages. MCP tool failures return
 the same envelope in `structuredContent` with `isError: true` rather than a
 JSON-RPC protocol error.
 
-The contract version is `1.20.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
+The contract version is `1.21.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
 `schemas/contract.json` holds the version shared with generated TypeScript
 types. Shims check the contract version at startup and refuse a mismatch, naming
 both the detected and supported versions. A change to any tool, argument or

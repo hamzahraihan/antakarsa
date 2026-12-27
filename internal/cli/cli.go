@@ -792,6 +792,7 @@ func handleCreateTask(args []string) {
 	session := fs.String("session", "", "session id")
 	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
 	agentPlugins := fs.String("agent-plugins", "inherit", "host plugins: inherit or none")
+	onCollision := fs.String("on-collision", "suffix", "worktree/branch name collision policy: suffix or fail")
 	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	parseFlags(fs, args)
@@ -811,6 +812,7 @@ func handleCreateTask(args []string) {
 		Timeout:      *timeout,
 		AgentPlugins: *agentPlugins,
 		Agent:        *agentName,
+		OnCollision:  *onCollision,
 	})
 	if err != nil {
 		failWithJSON(err, *jsonOut)

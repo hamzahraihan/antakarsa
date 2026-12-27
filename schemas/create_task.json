@@ -9,7 +9,7 @@
   "properties": {
     "name": {
       "type": "string",
-      "description": "Issue or session name. Slugged before use as a path; path separators, leading dashes, '.' and '..' are rejected or slugged. A collision gets a numeric suffix.",
+      "description": "Issue or session name. Slugged before use as a path; path separators, leading dashes, '.' and '..' are rejected or slugged. A collision gets a numeric suffix by default, or a conflict error when on_collision is fail.",
       "minLength": 1
     },
     "prompt": {
@@ -47,6 +47,12 @@
       "type": "string",
       "description": "Optional agent adapter name for this task, validated against the registry before any worktree is created. A named value wins over the adapter the server or command started with; empty uses that default.",
       "minLength": 1
+    },
+    "on_collision": {
+      "type": "string",
+      "enum": ["suffix", "fail"],
+      "default": "suffix",
+      "description": "Worktree/branch name collision policy. 'suffix' (default) adds a numeric suffix (slug-2, slug-3, ...) when the requested path or branch is taken. 'fail' refuses creation with a conflict error naming the requested slug and the colliding worktree path and/or branch, creating no worktree, branch or task."
     }
   },
   "$defs": {
