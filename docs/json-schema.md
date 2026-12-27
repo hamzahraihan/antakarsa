@@ -10,12 +10,17 @@ an error, so adding a keyword forces the validator to be updated.
 `common.json` defines the shared vocabulary: mode (`launch` or `attach`), status
 (`attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
 `conflicted`, `merged`), outcome (`unknown`, `clean_exit`, `nonzero_exit`,
-`crashed`, `timed_out`, `killed`) and the Envelope reserved for the Phase 2 MCP
-layer.
+`crashed`, `timed_out`, `killed`) and the error Envelope (`ok`, `error`, `code`,
+`details`) used by failing `--json` commands and MCP tool-error
+`structuredContent`.
 
 Every CLI command supports `--json`. The flag makes the command write one JSON
-document to stdout and nothing else; logs go to stderr. The document is the
-tool's `$defs.result` object from its schema. For example:
+document to stdout and nothing else; logs go to stderr. On success the document
+is the tool's `$defs.result` object from its schema. On failure it is the error
+Envelope from `schemas/common.json`: `ok` false, `error` text, a stable `code`
+listed in [docs/mcp-tools.md](mcp-tools.md), and `details` (an object when the
+service attached context, null otherwise), while stderr still carries the
+human-readable error. For example:
 
 ```console
 $ antakarsa create-task --repo . --name issue-42 --prompt "..." --json
@@ -39,12 +44,14 @@ so it has no tool argument schema). `antakarsa events --json` writes one
 document. `wait --json` writes `outcome`, `finished`, `pending` and a `tasks`
 array of `task_id`, `status` and `outcome`.
 
-Errors are written to stderr and mapped to exit codes by
-`contract.ExitCodeFor`: 0 success, 1 general error, 2 invalid input, 3 merge
-conflict, 4 failed merge checks. A conflict or failed check still returns a
-result payload to the caller through the MCP layer in Phase 2.
+Errors are mapped to exit codes by `contract.ExitCodeFor`: 0 success, 1
+general error, 2 invalid input, 3 merge conflict, 4 failed merge checks. The
+codes are unchanged; the stable error `code` in the envelope is a separate
+field callers can branch on without parsing messages. MCP tool failures return
+the same envelope in `structuredContent` with `isError: true` rather than a
+JSON-RPC protocol error.
 
-The contract version is `1.16.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
+The contract version is `1.17.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
 `schemas/contract.json` holds the version shared with generated TypeScript
 types. Shims check the contract version at startup and refuse a mismatch, naming
 both the detected and supported versions. A change to any tool, argument or

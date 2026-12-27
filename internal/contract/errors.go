@@ -38,6 +38,127 @@ var (
 	ErrCrossBoundary = errors.New("cross-boundary setup refused")
 )
 
+// Stable machine-readable error codes. Each code is documented in
+// docs/mcp-tools.md and pinned by schemas/common.json; callers branch on the
+// code, never on message text.
+const (
+	// CodeInvalidInput means an argument or flag failed validation.
+	CodeInvalidInput = "invalid_input"
+	// CodeNotFound means no task matches the requested identifier.
+	CodeNotFound = "not_found"
+	// CodeConflict means a merge conflicts with the base branch.
+	CodeConflict = "conflict"
+	// CodeChecksFailed means the merge gate checks did not pass.
+	CodeChecksFailed = "checks_failed"
+	// CodeNeedsConfirmation means a destructive call lacked explicit confirmation.
+	CodeNeedsConfirmation = "needs_confirmation"
+	// CodeHasChanges means the worktree has uncommitted changes or unmerged commits.
+	CodeHasChanges = "has_changes"
+	// CodeSessionTaskLimit means the global concurrency cap or per-session limit was reached.
+	CodeSessionTaskLimit = "session_task_limit"
+	// CodeAgentFailure means the agent process exited unsuccessfully.
+	CodeAgentFailure = "agent_failure"
+	// CodeTimeout means an operation exceeded its deadline.
+	CodeTimeout = "timeout"
+	// CodeUnsupported means the requested mode, host or agent is not supported.
+	CodeUnsupported = "unsupported"
+	// CodeRecursion means a launched agent tried to create a nested task.
+	CodeRecursion = "recursion"
+	// CodeDirtyWorktree means a worktree still holds changes that would be lost.
+	CodeDirtyWorktree = "dirty_worktree"
+	// CodeCrossBoundary means the host and repository live in different environments.
+	CodeCrossBoundary = "cross_boundary"
+	// CodeInternal is the fallback for errors that match no sentinel below.
+	CodeInternal = "internal"
+)
+
+// ErrorCodeFor maps an error to its stable machine-readable code by matching
+// the contract's sentinel errors through errors.Is, so wrapped errors map the
+// same as the sentinel itself and unknown errors fall back to CodeInternal.
+func ErrorCodeFor(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrInvalidInput):
+		return CodeInvalidInput
+	case errors.Is(err, ErrNotFound):
+		return CodeNotFound
+	case errors.Is(err, ErrConflict):
+		return CodeConflict
+	case errors.Is(err, ErrChecksFailed):
+		return CodeChecksFailed
+	case errors.Is(err, ErrNeedsConfirmation):
+		return CodeNeedsConfirmation
+	case errors.Is(err, ErrHasChanges):
+		return CodeHasChanges
+	case errors.Is(err, ErrMaxTasks):
+		return CodeSessionTaskLimit
+	case errors.Is(err, ErrAgentFailed):
+		return CodeAgentFailure
+	case errors.Is(err, ErrTimeout):
+		return CodeTimeout
+	case errors.Is(err, ErrUnsupported):
+		return CodeUnsupported
+	case errors.Is(err, ErrRecursion):
+		return CodeRecursion
+	case errors.Is(err, ErrDirtyWorktree):
+		return CodeDirtyWorktree
+	case errors.Is(err, ErrCrossBoundary):
+		return CodeCrossBoundary
+	default:
+		return CodeInternal
+	}
+}
+
+// detailer is implemented by errors that carry structured error details.
+type detailer interface {
+	Details() map[string]any
+}
+
+// detailedError attaches structured context to an error without changing its
+// message or its wrapping chain.
+type detailedError struct {
+	err     error
+	details map[string]any
+}
+
+func (e *detailedError) Error() string           { return e.err.Error() }
+func (e *detailedError) Unwrap() error           { return e.err }
+func (e *detailedError) Details() map[string]any { return e.details }
+
+// WithDetails attaches structured details to err while keeping its message and
+// its errors.Is/errors.As chain intact. Nil errors and empty details are
+// returned unchanged.
+func WithDetails(err error, details map[string]any) error {
+	if err == nil || len(details) == 0 {
+		return err
+	}
+	return &detailedError{err: err, details: details}
+}
+
+// DetailsFor returns the structured details attached to err, if any.
+func DetailsFor(err error) map[string]any {
+	var d detailer
+	if errors.As(err, &d) {
+		return d.Details()
+	}
+	return nil
+}
+
+// ErrorEnvelopeFor builds the machine-readable error envelope for err. Details
+// is nil (marshalled as null) when the error carries none.
+func ErrorEnvelopeFor(err error) Envelope {
+	if err == nil {
+		return Envelope{OK: true}
+	}
+	return Envelope{
+		OK:      false,
+		Error:   err.Error(),
+		Code:    ErrorCodeFor(err),
+		Details: DetailsFor(err),
+	}
+}
+
 // ExitCodeFor maps an error to the CLI exit code that reports it. Unrecognised
 // errors map to ExitError so a failure is never reported as success.
 func ExitCodeFor(err error) int {

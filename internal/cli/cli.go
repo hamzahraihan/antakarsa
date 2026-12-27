@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -76,6 +77,9 @@ func Run(args []string) {
 	case "__supervise":
 		handleSupervise(args[1:])
 	default:
+		if hasJSONFlag(args[1:]) {
+			printJSON(contract.ErrorEnvelopeFor(contract.Wrap(contract.ErrInvalidInput, "unknown command %q", args[0])))
+		}
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
 		usage()
 		os.Exit(contract.ExitUsage)
@@ -114,6 +118,9 @@ func RunMCP(args []string) {
 	case "__supervise":
 		handleSupervise(args[1:])
 	default:
+		if hasJSONFlag(args[1:]) {
+			printJSON(contract.ErrorEnvelopeFor(contract.Wrap(contract.ErrInvalidInput, "unknown command %q", args[0])))
+		}
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
 		fmt.Fprintln(os.Stderr, "usage: antakarsa-mcp [mcp|events|list-tasks|--version] [flags]")
 		os.Exit(contract.ExitUsage)
@@ -126,9 +133,9 @@ func usage() {
 }
 
 func handleVersion(args []string) {
-	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	res := contract.VersionResult{
 		BinaryVersion:   contract.BinaryVersion,
 		ContractVersion: contract.ContractVersion,
@@ -141,13 +148,16 @@ func handleVersion(args []string) {
 }
 
 func handleDoctor(args []string) {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	repo := fs.String("repo", ".", "repository root")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 
 	report := doctor.Collect(context.Background(), *repo, nil)
 	if report.CrossBoundary {
+		if *jsonOut {
+			printJSON(contract.Envelope{OK: false, Error: report.Reason, Code: contract.CodeCrossBoundary})
+		}
 		fmt.Fprintln(os.Stderr, "error:", report.Reason)
 		os.Exit(contract.ExitError)
 	}
@@ -226,12 +236,12 @@ func (l *lazyMCPHandler) Close() {
 }
 
 func handleMCP(args []string) {
-	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	session := fs.String("session", "", "session id")
 	agentName := fs.String("agent", "", "agent adapter name (default fake, or ANTAKARSA_AGENT)")
 	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox (ANTAKARSA_AGENTBOX_BIN or agentbox on PATH)")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 
 	h := &lazyMCPHandler{repo: *repo, session: *session, agent: *agentName, sandbox: *sandbox}
 	defer h.Close()
@@ -690,7 +700,7 @@ func spawnSupervisor(repoRoot, dbPath, taskID, agentName string, sandbox bool) e
 }
 
 func handleCreateTask(args []string) {
-	fs := flag.NewFlagSet("create-task", flag.ExitOnError)
+	fs := flag.NewFlagSet("create-task", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	name := fs.String("name", "", "task name")
 	prompt := fs.String("prompt", "", "prompt passed to the agent verbatim")
@@ -703,11 +713,11 @@ func handleCreateTask(args []string) {
 	agentPlugins := fs.String("agent-plugins", "inherit", "host plugins: inherit or none")
 	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 
 	w, err := wire(*repo, *session, *agentName, *sandbox)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 
@@ -722,7 +732,7 @@ func handleCreateTask(args []string) {
 		Agent:        *agentName,
 	})
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -732,16 +742,16 @@ func handleCreateTask(args []string) {
 }
 
 func handleListTasks(args []string) {
-	fs := flag.NewFlagSet("list-tasks", flag.ExitOnError)
+	fs := flag.NewFlagSet("list-tasks", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	status := fs.String("status", "", "filter by status")
 	limit := fs.Int("limit", 0, "page size (must be > 0); omit with --cursor for every row")
 	cursor := fs.String("cursor", "", "pagination cursor from a previous response's next_cursor")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	root, err := resolveRepoRoot(*repo)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
@@ -754,7 +764,7 @@ func handleListTasks(args []string) {
 	}
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.ListTasks(context.Background(), contract.ListTasksArgs{
@@ -763,7 +773,7 @@ func handleListTasks(args []string) {
 		Cursor: *cursor,
 	})
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -778,19 +788,19 @@ func handleListTasks(args []string) {
 }
 
 func handleGetStatus(args []string) {
-	fs := flag.NewFlagSet("get-status", flag.ExitOnError)
+	fs := flag.NewFlagSet("get-status", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.Status(context.Background(), *id)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -800,15 +810,15 @@ func handleGetStatus(args []string) {
 }
 
 func handleWait(args []string) {
-	fs := flag.NewFlagSet("wait", flag.ExitOnError)
+	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	ids := fs.String("task-ids", "", "comma-separated task ids")
 	timeout := fs.Float64("timeout", 60, "timeout in seconds")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	list := []string{}
@@ -820,7 +830,7 @@ func handleWait(args []string) {
 	}
 	res, err := w.service.Wait(context.Background(), list, time.Duration(*timeout*float64(time.Second)))
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -830,20 +840,20 @@ func handleWait(args []string) {
 }
 
 func handleGetDiff(args []string) {
-	fs := flag.NewFlagSet("get-diff", flag.ExitOnError)
+	fs := flag.NewFlagSet("get-diff", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	stat := fs.Bool("stat", false, "include stat")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.Diff(context.Background(), contract.GetDiffArgs{TaskID: *id, Stat: *stat})
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -853,19 +863,19 @@ func handleGetDiff(args []string) {
 }
 
 func handleCheckConflicts(args []string) {
-	fs := flag.NewFlagSet("check-conflicts", flag.ExitOnError)
+	fs := flag.NewFlagSet("check-conflicts", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.CheckConflicts(context.Background(), *id)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -875,21 +885,21 @@ func handleCheckConflicts(args []string) {
 }
 
 func handleMergeTask(args []string) {
-	fs := flag.NewFlagSet("merge-task", flag.ExitOnError)
+	fs := flag.NewFlagSet("merge-task", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	confirm := fs.Bool("confirm", false, "confirm merge")
 	refreshBase := fs.Bool("refresh-base", false, "fast-forward a checked-out base branch")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.Merge(context.Background(), contract.MergeTaskArgs{TaskID: *id, Confirm: *confirm, RefreshBase: *refreshBase})
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -899,21 +909,21 @@ func handleMergeTask(args []string) {
 }
 
 func handleKillTask(args []string) {
-	fs := flag.NewFlagSet("kill-task", flag.ExitOnError)
+	fs := flag.NewFlagSet("kill-task", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	confirm := fs.Bool("confirm", false, "confirm kill")
 	force := fs.Bool("force", false, "force removal")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.Kill(context.Background(), contract.KillTaskArgs{TaskID: *id, Confirm: *confirm, Force: *force})
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -924,21 +934,21 @@ func handleKillTask(args []string) {
 }
 
 func handleResumeTask(args []string) {
-	fs := flag.NewFlagSet("resume-task", flag.ExitOnError)
+	fs := flag.NewFlagSet("resume-task", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	id := fs.String("task-id", "", "task id")
 	prompt := fs.String("prompt", "", "prompt passed to the agent verbatim, replacing the stored prompt")
 	timeout := fs.Float64("timeout", 0, "timeout in seconds (0 reuses the task's stored timeout)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	w, err := wire(*repo, "", agent.FakeName, false)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer w.store.Close()
 	res, err := w.service.Resume(context.Background(), *id, *prompt, *timeout)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	if *jsonOut {
 		printJSON(res)
@@ -962,7 +972,7 @@ func pollDelay(batchLen, limit int) time.Duration {
 }
 
 func handleEvents(args []string) {
-	fs := flag.NewFlagSet("events", flag.ExitOnError)
+	fs := flag.NewFlagSet("events", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	taskID := fs.String("task-id", "", "only events for this task")
 	session := fs.String("session", "", "only events for tasks in this host session (empty = all sessions)")
@@ -970,15 +980,15 @@ func handleEvents(args []string) {
 	fromEnd := fs.Bool("from-end", false, "start after the newest event instead of the beginning")
 	follow := fs.Bool("follow", false, "keep streaming new events until interrupted")
 	jsonOut := fs.Bool("json", false, "emit one JSON object per line")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	if *fromEnd && *since != 0 {
-		fmt.Fprintln(os.Stderr, "events accepts --from-end or --since, not both")
-		os.Exit(contract.ExitUsage)
+		failWithJSONLine(contract.Wrap(contract.ErrInvalidInput,
+			"events accepts --from-end or --since, not both"), *jsonOut)
 	}
 
 	root, err := resolveRepoRoot(*repo)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
@@ -994,7 +1004,7 @@ func handleEvents(args []string) {
 	}
 	st, err := store.Open(ctx, dbPath)
 	if err != nil {
-		fail(err)
+		failWithJSON(err, *jsonOut)
 	}
 	defer st.Close()
 
@@ -1002,7 +1012,7 @@ func handleEvents(args []string) {
 	if *fromEnd {
 		cursor, err = st.LastEventID(ctx)
 		if err != nil {
-			fail(err)
+			failWithJSON(err, *jsonOut)
 		}
 	}
 	for {
@@ -1011,7 +1021,7 @@ func handleEvents(args []string) {
 			if ctx.Err() != nil {
 				return
 			}
-			fail(err)
+			failWithJSON(err, *jsonOut)
 		}
 		for _, e := range events {
 			printEvent(e, *jsonOut)
@@ -1047,16 +1057,16 @@ func printEvent(e store.Event, jsonOut bool) {
 	}
 	line, err := json.Marshal(record)
 	if err != nil {
-		fail(err)
+		failWithJSONLine(err, jsonOut)
 	}
 	fmt.Println(string(line))
 }
 
 func handleFakeAgent(args []string) {
-	fs := flag.NewFlagSet("fake-agent", flag.ExitOnError)
+	fs := flag.NewFlagSet("fake-agent", flag.ContinueOnError)
 	script := fs.String("script", "", "script path")
 	workdir := fs.String("workdir", "", "working directory")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	wd := *workdir
 	if wd == "" {
 		wd, _ = os.Getwd()
@@ -1066,12 +1076,12 @@ func handleFakeAgent(args []string) {
 }
 
 func handleSupervise(args []string) {
-	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
+	fs := flag.NewFlagSet("supervise", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "repository root")
 	db := fs.String("db", "", "db path")
 	agentName := fs.String("agent", agent.FakeName, "agent adapter name")
 	sandbox := fs.Bool("sandbox", false, "run launched agents in the Agentbox sandbox")
-	_ = fs.Parse(args)
+	parseFlags(fs, args)
 	if len(fs.Args()) < 1 {
 		fmt.Fprintln(os.Stderr, "supervise requires task id")
 		os.Exit(contract.ExitUsage)
@@ -1092,7 +1102,57 @@ func handleSupervise(args []string) {
 	}
 }
 
+// hasJSONFlag reports whether args ask for JSON output. It is read before flag
+// parsing succeeds so a usage error can still write a JSON error envelope, and
+// before --json is seen when it appears after the bad flag.
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--json", "-json", "--json=true", "-json=true":
+			return true
+		}
+	}
+	return false
+}
+
+// parseFlags parses command flags. Usage errors become invalid-input failures,
+// which write the --json error envelope when JSON output was requested and
+// still explain the problem on stderr; -h keeps its usual success exit.
+func parseFlags(fs *flag.FlagSet, args []string) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(contract.ExitOK)
+		}
+		failWithJSON(contract.Wrap(contract.ErrInvalidInput, "%v", err), hasJSONFlag(args))
+	}
+}
+
 func fail(err error) {
+	failWithJSON(err, false)
+}
+
+// failWithJSON reports a failure with the CLI's usual stderr message and exit
+// code, and first writes the machine-readable error envelope to stdout when
+// the command was run with --json.
+func failWithJSON(err error, jsonOut bool) {
+	if jsonOut {
+		printJSON(contract.ErrorEnvelopeFor(err))
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(contract.ExitCodeFor(err))
+}
+
+// failWithJSONLine is failWithJSON for the NDJSON events stream: the error
+// envelope is one compact line so a reader parsing objects line by line can
+// consume it like any other record.
+func failWithJSONLine(err error, jsonOut bool) {
+	if jsonOut {
+		b, marshalErr := json.Marshal(contract.ErrorEnvelopeFor(err))
+		if marshalErr != nil {
+			b, _ = json.Marshal(contract.Envelope{OK: false, Error: err.Error(), Code: contract.CodeInternal})
+		}
+		fmt.Println(string(b))
+	}
 	fmt.Fprintln(os.Stderr, "error:", err)
 	os.Exit(contract.ExitCodeFor(err))
 }

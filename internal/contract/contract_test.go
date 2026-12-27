@@ -141,7 +141,7 @@ func TestAttachResultHasNoPIDOrTimeout(t *testing.T) {
 }
 
 func TestEnvelopeShape(t *testing.T) {
-	raw, err := json.Marshal(Envelope{OK: false, Error: fmt.Sprintf("%v", ErrNotFound)})
+	raw, err := json.Marshal(Envelope{OK: false, Error: fmt.Sprintf("%v", ErrNotFound), Code: CodeNotFound})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -154,6 +154,88 @@ func TestEnvelopeShape(t *testing.T) {
 	}
 	if got["error"] != "task not found" {
 		t.Errorf("error = %v, want task not found", got["error"])
+	}
+	if got["code"] != CodeNotFound {
+		t.Errorf("code = %v, want %s", got["code"], CodeNotFound)
+	}
+	if _, present := got["details"]; !present || got["details"] != nil {
+		t.Errorf("details = %v (present=%t), want an explicit null", got["details"], present)
+	}
+}
+
+// TestErrorCodeForSentinels pins the stable code every sentinel maps to, so a
+// caller's branch on code cannot drift with message text.
+func TestErrorCodeForSentinels(t *testing.T) {
+	cases := []struct {
+		sentinel error
+		code     string
+	}{
+		{ErrInvalidInput, CodeInvalidInput},
+		{ErrNotFound, CodeNotFound},
+		{ErrConflict, CodeConflict},
+		{ErrChecksFailed, CodeChecksFailed},
+		{ErrNeedsConfirmation, CodeNeedsConfirmation},
+		{ErrHasChanges, CodeHasChanges},
+		{ErrMaxTasks, CodeSessionTaskLimit},
+		{ErrAgentFailed, CodeAgentFailure},
+		{ErrTimeout, CodeTimeout},
+		{ErrUnsupported, CodeUnsupported},
+		{ErrRecursion, CodeRecursion},
+		{ErrDirtyWorktree, CodeDirtyWorktree},
+		{ErrCrossBoundary, CodeCrossBoundary},
+		{errors.New("unclassified failure"), CodeInternal},
+	}
+	for _, tc := range cases {
+		if got := ErrorCodeFor(tc.sentinel); got != tc.code {
+			t.Errorf("ErrorCodeFor(%v) = %q, want %q", tc.sentinel, got, tc.code)
+		}
+		wrapped := Wrap(tc.sentinel, "task %q failed", "t-1")
+		if got := ErrorCodeFor(wrapped); got != tc.code {
+			t.Errorf("ErrorCodeFor(wrapped %v) = %q, want %q", tc.sentinel, got, tc.code)
+		}
+	}
+	if got := ErrorCodeFor(nil); got != "" {
+		t.Errorf("ErrorCodeFor(nil) = %q, want empty", got)
+	}
+}
+
+// TestErrorEnvelopeForDetails pins that details attach without changing the
+// error message or errors.Is, travel through further wrapping, and marshal as
+// an object in the envelope.
+func TestErrorEnvelopeForDetails(t *testing.T) {
+	err := WithDetails(Wrap(ErrNotFound, "task %s not found", "t-1"), map[string]any{"task_id": "t-1"})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("errors.Is(%v, ErrNotFound) = false", err)
+	}
+	if got, want := err.Error(), "task t-1 not found: task not found"; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	// Details survive another fmt wrap and are found through errors.As.
+	wrapped := fmt.Errorf("outer: %w", err)
+	env := ErrorEnvelopeFor(wrapped)
+	if env.OK || env.Code != CodeNotFound || env.Error != wrapped.Error() {
+		t.Fatalf("envelope = %+v, want ok false, code %s, error %q", env, CodeNotFound, wrapped.Error())
+	}
+	if env.Details == nil || env.Details["task_id"] != "t-1" {
+		t.Fatalf("details = %v, want task_id t-1", env.Details)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	details, ok := got["details"].(map[string]any)
+	if !ok || details["task_id"] != "t-1" {
+		t.Fatalf("marshalled details = %v, want object with task_id t-1", got["details"])
+	}
+	if WithDetails(nil, map[string]any{"x": 1}) != nil {
+		t.Fatal("WithDetails(nil) must stay nil")
+	}
+	if got := DetailsFor(fmt.Errorf("plain")); got != nil {
+		t.Fatalf("DetailsFor(plain) = %v, want nil", got)
 	}
 }
 

@@ -1,10 +1,14 @@
 package contract
 
-// Envelope is the common top level of every --json result. A command writes
-// exactly one Envelope to stdout, so a host agent can parse output uniformly.
+// Envelope is the machine-readable error envelope. A CLI command run with
+// --json writes exactly one Envelope to stdout when it fails, and an MCP
+// tool-level failure carries the same object as structuredContent with
+// isError true.
 type Envelope struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error"`
+	OK      bool           `json:"ok"`
+	Error   string         `json:"error"`
+	Code    string         `json:"code"`
+	Details map[string]any `json:"details"`
 }
 
 // VersionResult is the payload of `antakarsa --version --json`.

@@ -52,9 +52,11 @@ See `docs/agents/adapters.md` for flags, completion rules and plugin support.
 Task logs are MCP resources at `antakarsa://task/<task_id>/log`. Read them from
 the resource instead of asking for shell access.
 
-Errors come back as tool results with `isError: true` and an actionable message,
-not as protocol errors. Pass `confirm: true` for destructive calls and `force:
-true` only after reviewing what would be discarded.
+Errors come back as tool results with `isError: true`, an actionable message,
+and `structuredContent` carrying the error envelope (`ok: false`, `error`, a
+stable `code`, and `details` where available), not as protocol errors. Branch
+on `code` instead of matching message text. Pass `confirm: true` for destructive
+calls and `force: true` only after reviewing what would be discarded.
 
 ## Workspace modes
 

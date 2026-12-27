@@ -57,7 +57,10 @@ change. See `docs/agents/adapters.md`.
    it: the checkout may still show the old commit or need verification.
 
 Task logs are MCP resources at `antakarsa://task/<task_id>/log`. Errors come back
-as tool results with `isError: true` and an actionable message.
+as tool results with `isError: true`, an actionable message, and
+`structuredContent` carrying the error envelope (`ok: false`, `error`, a stable
+`code`, and `details` where available) instead of protocol errors; branch on
+`code`.
 
 ## Workspace modes
 

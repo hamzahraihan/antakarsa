@@ -187,7 +187,9 @@ func (s *Service) Wait(ctx context.Context, ids []string, timeout time.Duration)
 		for _, id := range ids {
 			st, ok := byID[id]
 			if !ok {
-				return contract.WaitResult{}, contract.Wrap(contract.ErrNotFound, "task %s not found", id)
+				return contract.WaitResult{}, contract.WithDetails(
+					contract.Wrap(contract.ErrNotFound, "task %s not found", id),
+					map[string]any{"task_id": id})
 			}
 			status := contract.TaskStatus(st.Status)
 			out.Tasks = append(out.Tasks, contract.TaskState{

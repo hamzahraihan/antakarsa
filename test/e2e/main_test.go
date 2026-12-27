@@ -4,7 +4,9 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -814,4 +816,159 @@ func doctorReport(t *testing.T, dir string, env []string) map[string]any {
 		t.Fatalf("decode doctor report: %v\n%s", err, out)
 	}
 	return report
+}
+
+// cliResult is one CLI run with stdout and stderr kept apart, so error
+// envelope tests can check both streams and the process exit code.
+type cliResult struct {
+	stdout   string
+	stderr   string
+	exitCode int
+}
+
+func runSplit(t *testing.T, dir string, args ...string) cliResult {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "ANTAKARSA_MAX_CONCURRENT=3", "GIT_CONFIG_NOSYSTEM=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("command %v: %v (stdout: %s, stderr: %s)", args, err, stdout.String(), stderr.String())
+		}
+		code = exitErr.ExitCode()
+	}
+	return cliResult{stdout: stdout.String(), stderr: stderr.String(), exitCode: code}
+}
+
+// decodeErrorEnvelope parses stdout as the --json error envelope and checks
+// the fields every failure carries before returning them.
+func decodeErrorEnvelope(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var env map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &env); err != nil {
+		t.Fatalf("stdout is not one JSON error envelope: %v\n%s", err, out)
+	}
+	if env["ok"] != false {
+		t.Errorf("ok = %v, want false", env["ok"])
+	}
+	if msg, _ := env["error"].(string); msg == "" {
+		t.Errorf("error = %v, want a non-empty message", env["error"])
+	}
+	if code, _ := env["code"].(string); code == "" {
+		t.Errorf("code = %v, want a non-empty stable code", env["code"])
+	}
+	if _, present := env["details"]; !present {
+		t.Errorf("details missing from envelope: %v", env)
+	}
+	return env
+}
+
+// TestJSONErrorsWriteStructuredEnvelope pins that a failing command run with
+// --json still writes one machine-readable error envelope to stdout, keeps the
+// human error on stderr, and keeps its exit code, across invalid arguments,
+// unknown flags, missing tasks, confirmations and dirty-worktree refusals.
+func TestJSONErrorsWriteStructuredEnvelope(t *testing.T) {
+	dir := repo(t)
+
+	cases := []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantExit int
+		wantErr  string
+	}{
+		{
+			name:     "invalid arguments",
+			args:     []string{"create-task", "--repo", dir, "--json"},
+			wantCode: "invalid_input",
+			wantExit: 2,
+			wantErr:  "name is required",
+		},
+		{
+			name:     "unknown flag with --json after it",
+			args:     []string{"get-status", "--repo", dir, "--bogus", "--json"},
+			wantCode: "invalid_input",
+			wantExit: 2,
+			wantErr:  "flag provided but not defined",
+		},
+		{
+			name:     "missing task",
+			args:     []string{"get-status", "--repo", dir, "--task-id", "t_missing", "--json"},
+			wantCode: "not_found",
+			wantExit: 1,
+			wantErr:  "not found",
+		},
+		{
+			name:     "missing confirmation",
+			args:     []string{"merge-task", "--repo", dir, "--task-id", "t_missing", "--json"},
+			wantCode: "needs_confirmation",
+			wantExit: 1,
+			wantErr:  "confirm must be true",
+		},
+		{
+			name:     "events conflicting flags",
+			args:     []string{"events", "--repo", dir, "--from-end", "--since", "1", "--json"},
+			wantCode: "invalid_input",
+			wantExit: 2,
+			wantErr:  "events accepts --from-end or --since",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runSplit(t, dir, tc.args...)
+			if res.exitCode != tc.wantExit {
+				t.Errorf("exit code = %d, want %d (stderr: %s)", res.exitCode, tc.wantExit, res.stderr)
+			}
+			env := decodeErrorEnvelope(t, res.stdout)
+			if env["code"] != tc.wantCode {
+				t.Errorf("code = %v, want %s", env["code"], tc.wantCode)
+			}
+			if !strings.Contains(res.stderr, "error:") || !strings.Contains(res.stderr, tc.wantErr) {
+				t.Errorf("stderr = %q, want human error mentioning %q", res.stderr, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("missing task details", func(t *testing.T) {
+		res := runSplit(t, dir, "get-status", "--repo", dir, "--task-id", "t_missing", "--json")
+		env := decodeErrorEnvelope(t, res.stdout)
+		details, _ := env["details"].(map[string]any)
+		if details["task_id"] != "t_missing" {
+			t.Errorf("details = %v, want task_id t_missing", env["details"])
+		}
+	})
+
+	t.Run("dirty worktree refusal", func(t *testing.T) {
+		created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "error-envelope",
+			"--prompt", "p", "--mode", "attach", "--json")
+		id, _ := created["task_id"].(string)
+		wt, _ := created["worktree_path"].(string)
+		if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := runSplit(t, dir, "kill-task", "--repo", dir, "--task-id", id, "--confirm", "--json")
+		if res.exitCode != 1 {
+			t.Errorf("exit code = %d, want 1 (stdout: %s, stderr: %s)", res.exitCode, res.stdout, res.stderr)
+		}
+		env := decodeErrorEnvelope(t, res.stdout)
+		if env["code"] != "dirty_worktree" {
+			t.Errorf("code = %v, want dirty_worktree", env["code"])
+		}
+		details, _ := env["details"].(map[string]any)
+		if details["task_id"] != id {
+			t.Errorf("details = %v, want task_id %s", env["details"], id)
+		}
+		if !strings.Contains(res.stderr, "not removed") {
+			t.Errorf("stderr = %q, want the refusal reason", res.stderr)
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Errorf("worktree was removed despite the refusal: %v", err)
+		}
+	})
 }
