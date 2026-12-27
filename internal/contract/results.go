@@ -225,6 +225,58 @@ type ResumeTaskResult struct {
 	GitignoreWarning *string    `json:"gitignore_warning"`
 }
 
+// PruneResult is the payload of `antakarsa prune --json`: what prune found,
+// what it did (or would do in dry-run) per candidate, and any non-fatal
+// warnings. DryRun and Applied are always opposites.
+type PruneResult struct {
+	DryRun             bool                     `json:"dry_run"`
+	Applied            bool                     `json:"applied"`
+	Force              bool                     `json:"force"`
+	OlderThanSeconds   *int64                   `json:"older_than_seconds"`
+	OrphanWorktrees    []PruneOrphanWorktree    `json:"orphan_worktrees"`
+	StaleRegistrations []PruneStaleRegistration `json:"stale_registrations"`
+	StaleAttachedTasks []PruneStaleAttachedTask `json:"stale_attached_tasks"`
+	Warnings           []string                 `json:"warnings,omitempty"`
+}
+
+// PruneOrphanWorktree is one orphan worktree directory candidate and what
+// prune did with it. Action is would_remove, would_refuse, removed, refused or
+// failed; Reason explains a refusal, failure or refusal-in-dry-run.
+type PruneOrphanWorktree struct {
+	Path   string  `json:"path"`
+	Name   string  `json:"name"`
+	Root   string  `json:"root"`
+	Action string  `json:"action"`
+	Reason *string `json:"reason"`
+}
+
+// PruneStaleRegistration is one stale git worktree registration candidate and
+// what prune did with it. Action is would_prune, pruned or failed.
+type PruneStaleRegistration struct {
+	Path   string  `json:"path"`
+	Branch string  `json:"branch"`
+	Action string  `json:"action"`
+	Reason *string `json:"reason"`
+}
+
+// PruneStaleAttachedTask is one stale attached task candidate and what prune
+// did with it. Action is would_reclaim, reclaimed, skipped or failed; skipped
+// covers a task whose worktree still exists or that is below the age
+// threshold.
+type PruneStaleAttachedTask struct {
+	TaskID         string  `json:"task_id"`
+	Name           string  `json:"name"`
+	WorktreePath   string  `json:"worktree_path"`
+	WorktreeExists bool    `json:"worktree_exists"`
+	Branch         string  `json:"branch"`
+	BranchExists   bool    `json:"branch_exists"`
+	BranchMerged   bool    `json:"branch_merged"`
+	AgeSeconds     int64   `json:"age_seconds"`
+	CreatedAt      string  `json:"created_at"`
+	Action         string  `json:"action"`
+	Reason         *string `json:"reason"`
+}
+
 // KillTaskResult is the payload of kill_task.
 type KillTaskResult struct {
 	TaskID       string     `json:"task_id"`

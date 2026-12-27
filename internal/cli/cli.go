@@ -28,6 +28,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/git"
 	"github.com/hamzahraihan/antakarsa/internal/mcp"
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
+	"github.com/hamzahraihan/antakarsa/internal/prune"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/task"
@@ -49,6 +50,8 @@ func Run(args []string) {
 		handleVersion(args[1:])
 	case "doctor":
 		handleDoctor(args[1:])
+	case "prune":
+		handlePrune(args[1:])
 	case "mcp":
 		handleMCP(args[1:])
 	case "create-task":
@@ -122,7 +125,7 @@ func RunMCP(args []string) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: antakarsa <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task resume-task events doctor mcp version")
+	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task resume-task events doctor prune mcp version")
 }
 
 func handleVersion(args []string) {
@@ -159,6 +162,78 @@ func handleDoctor(args []string) {
 	} else {
 		fmt.Print(report.Text())
 	}
+}
+
+// handlePrune reports and (with --confirm or --apply) reclaims the orphan
+// worktrees, stale registrations and stale attached tasks doctor reports. The
+// default is a read-only dry-run; --force permits removing dirty or unmerged
+// orphan worktrees; --older-than (alias --max-age) restricts attached-task
+// reclamation to tasks at least that old.
+func handlePrune(args []string) {
+	fs := flag.NewFlagSet("prune", flag.ExitOnError)
+	repo := fs.String("repo", ".", "repository root")
+	var apply bool
+	fs.BoolVar(&apply, "confirm", false, "apply the pruning (default is dry-run)")
+	fs.BoolVar(&apply, "apply", false, "apply the pruning (alias of --confirm)")
+	force := fs.Bool("force", false, "remove dirty or unmerged orphan worktrees")
+	var olderThanValue string
+	fs.StringVar(&olderThanValue, "older-than", "", "only reclaim stale attached tasks at least this old (duration, e.g. 24h)")
+	fs.StringVar(&olderThanValue, "max-age", "", "alias of --older-than")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	_ = fs.Parse(args)
+
+	olderThan, err := parseAgeThreshold(olderThanValue)
+	if err != nil {
+		fail(err)
+	}
+	res, err := prune.Run(context.Background(), prune.Options{
+		RepoRoot:     *repo,
+		WorktreeRoot: configuredPruneRoot(),
+		Apply:        apply,
+		Force:        *force,
+		OlderThan:    olderThan,
+	})
+	if err != nil {
+		fail(err)
+	}
+	if *jsonOut {
+		printJSON(res)
+	} else {
+		fmt.Print(prune.Text(res))
+	}
+	if problems := prune.Problems(res); len(problems) > 0 {
+		fmt.Fprintln(os.Stderr, "prune:", strings.Join(problems, "; "))
+		os.Exit(contract.ExitError)
+	}
+}
+
+func parseAgeThreshold(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, contract.Wrap(contract.ErrInvalidInput,
+			"invalid age threshold %q: use a positive duration such as 24h", value)
+	}
+	if d <= 0 {
+		return 0, contract.Wrap(contract.ErrInvalidInput, "age threshold must be positive, got %q", value)
+	}
+	return d, nil
+}
+
+// configuredPruneRoot resolves the configured fallback worktree root the way
+// doctor does: ANTAKARSA_WORKTREE_ROOT over the config file; empty means the
+// default .ak root only.
+func configuredPruneRoot() string {
+	if env := strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")); env != "" {
+		return env
+	}
+	if cfg, err := config.LoadDefault(); err == nil && cfg.WorktreeRoot != nil {
+		return strings.TrimSpace(*cfg.WorktreeRoot)
+	}
+	return ""
 }
 
 // lazyMCPHandler initialises the core only on the first tool or resource call,

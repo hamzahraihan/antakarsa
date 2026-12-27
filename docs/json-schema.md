@@ -37,7 +37,14 @@ writes its report, defined by `schemas/doctor.json` (`doctor` is not an MCP tool
 so it has no tool argument schema). Its `task_health` object carries
 `stale_attached_tasks`, `orphan_worktrees` and `stale_registrations` (plus
 optional `warnings`); the scan is read-only and never creates `.ak/` or the task
-database. `antakarsa events --json` writes one
+database. `antakarsa prune --json` writes its result, defined by
+`schemas/prune.json`: `dry_run`, `applied`, `force`, `older_than_seconds`, and
+per-candidate arrays `orphan_worktrees`, `stale_registrations` and
+`stale_attached_tasks` with an action (would_*/removed/refused/skipped/failed/
+pruned/reclaimed) and nullable reason. Dry-run is the default and changes
+nothing; `--confirm`/`--apply` prunes, `--force` allows dirty or unmerged
+orphans, and `--older-than`/`--max-age` filters attached tasks by age.
+`antakarsa events --json` writes one
 `schemas/event.json` result per line, in ascending `id`, rather than a single
 document. `wait --json` writes `outcome`, `finished`, `pending` and a `tasks`
 array of `task_id`, `status` and `outcome`.
@@ -47,7 +54,7 @@ Errors are written to stderr and mapped to exit codes by
 conflict, 4 failed merge checks. A conflict or failed check still returns a
 result payload to the caller through the MCP layer in Phase 2.
 
-The contract version is `1.16.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
+The contract version is `1.17.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
 `schemas/contract.json` holds the version shared with generated TypeScript
 types. Shims check the contract version at startup and refuse a mismatch, naming
 both the detected and supported versions. A change to any tool, argument or

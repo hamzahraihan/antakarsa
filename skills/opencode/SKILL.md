@@ -42,7 +42,12 @@ change. See `docs/agents/adapters.md`.
 repository: stale attached tasks (missing worktree or branch, already-merged
 branch, age), orphan worktree directories under known roots, and stale git
 worktree registrations. It never creates `.ak/` or the task database and never
-prunes registrations.
+prunes registrations. `antakarsa prune` reclaims those findings: dry-run by
+default, `--confirm`/`--apply` to remove clean orphan worktrees, prune stale
+registrations and kill missing-worktree attached tasks (returning their session
+slots), `--force` for dirty or unmerged orphans, and `--older-than`/`--max-age`
+to limit attached-task reclamation by age. `--json` reports each candidate's
+action and reason.
 
 ## Workflow
 
