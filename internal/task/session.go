@@ -14,9 +14,9 @@ import (
 // no-database path reports the same limit the full service would.
 const DefaultMaxTasksPerSession = 8
 
-// sessionLabelFor names a session bucket for humans: the empty/default bucket
+// SessionLabel names a session bucket for humans: the empty/default bucket
 // is "(default)", named sessions keep their id.
-func sessionLabelFor(sessionID string) string {
+func SessionLabel(sessionID string) string {
 	if sessionID == "" {
 		return "(default)"
 	}
@@ -39,7 +39,7 @@ func (s *Service) SessionStatus(ctx context.Context, _ contract.SessionStatusArg
 		remaining = 0
 	}
 	return contract.SessionStatusResult{
-		Session:     sessionLabelFor(s.config.SessionID),
+		Session:     SessionLabel(s.config.SessionID),
 		Limit:       limit,
 		ActiveCount: len(entries),
 		Remaining:   remaining,
@@ -85,6 +85,19 @@ func concurrencyLimitError(maxConcurrent int) error {
 		})
 }
 
+// sessionLimitDetails builds the structured details shared by both session
+// limit refusal paths.
+func sessionLimitDetails(label string, limit, active, remaining int, entries []contract.SessionActiveTask) map[string]any {
+	return map[string]any{
+		"limit_kind":   "session",
+		"session":      label,
+		"limit":        limit,
+		"active_count": active,
+		"remaining":    remaining,
+		"active_tasks": entries,
+	}
+}
+
 // sessionLimitError turns the store's session-limit refusal into the contract
 // error: ErrMaxTasks (code session_task_limit) with details naming the session
 // label, configured limit, active count, remaining slots and every occupying
@@ -98,17 +111,10 @@ func (s *Service) sessionLimitError(err error) error {
 		return contract.WithDetails(
 			contract.Wrap(contract.ErrMaxTasks,
 				"session %s reached its limit of %d active tasks", label, s.config.MaxTasksPerSession),
-			map[string]any{
-				"limit_kind":   "session",
-				"session":      label,
-				"limit":        s.config.MaxTasksPerSession,
-				"active_count": 0,
-				"remaining":    0,
-				"active_tasks": []contract.SessionActiveTask{},
-			})
+			sessionLimitDetails(label, s.config.MaxTasksPerSession, 0, 0, []contract.SessionActiveTask{}))
 	}
 	entries := s.sessionActiveEntries(limitErr.Occupants)
-	label := sessionLabelFor(limitErr.SessionID)
+	label := SessionLabel(limitErr.SessionID)
 	active := len(entries)
 	remaining := limitErr.Limit - active
 	if remaining < 0 {
@@ -117,12 +123,5 @@ func (s *Service) sessionLimitError(err error) error {
 	return contract.WithDetails(
 		contract.Wrap(contract.ErrMaxTasks,
 			"session %s reached its limit of %d active tasks", label, limitErr.Limit),
-		map[string]any{
-			"limit_kind":   "session",
-			"session":      label,
-			"limit":        limitErr.Limit,
-			"active_count": active,
-			"remaining":    remaining,
-			"active_tasks": entries,
-		})
+		sessionLimitDetails(label, limitErr.Limit, active, remaining, entries))
 }

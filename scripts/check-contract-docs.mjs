@@ -76,11 +76,19 @@ export function checkDocument(label, markdown, schemas) {
   return errors;
 }
 
+// Tool tables that document the MCP contract. The claude-plugin copy is a
+// duplicate of the skill table and is checked too so it cannot drift.
+export const DOC_PATHS = [
+  "docs/mcp-tools.md",
+  "skills/antakarsa/SKILL.md",
+  "skills/opencode/SKILL.md",
+  "claude-plugin/skills/antakarsa/SKILL.md",
+];
+
 export function checkAll(rootDir = root) {
   const schemas = loadSchemas(rootDir);
   const errors = [];
-  const docs = ["docs/mcp-tools.md", "skills/antakarsa/SKILL.md", "skills/opencode/SKILL.md"];
-  for (const doc of docs) {
+  for (const doc of DOC_PATHS) {
     errors.push(...checkDocument(doc, readFileSync(join(rootDir, doc), "utf8"), schemas));
   }
   const mcpTools = readFileSync(join(rootDir, "docs/mcp-tools.md"), "utf8");

@@ -138,6 +138,24 @@ func (c *Client) runStream(ctx context.Context, out io.Writer, args ...string) (
 	return stderr.String(), nil
 }
 
+// Init creates a new repository whose initial branch is named branch. It is
+// used by the test harness and by tooling that bootstraps a workspace.
+func (c *Client) Init(ctx context.Context, branch string) error {
+	_, err := c.run(ctx, "init", "-b", branch)
+	return err
+}
+
+// CreateBranch creates a local branch, optionally starting at startPoint. An
+// empty startPoint uses the current HEAD.
+func (c *Client) CreateBranch(ctx context.Context, branch, startPoint string) error {
+	args := []string{"branch", branch}
+	if startPoint != "" {
+		args = append(args, startPoint)
+	}
+	_, err := c.run(ctx, args...)
+	return err
+}
+
 // Version reports the installed git version as major and minor numbers. The
 // probe runs once per Client and the result is reused; a failed probe is not
 // cached, so the next call retries it.

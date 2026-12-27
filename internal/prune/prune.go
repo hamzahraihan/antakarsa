@@ -111,7 +111,7 @@ func Run(ctx context.Context, opts Options) (contract.PruneResult, error) {
 	worktrees, _ := gitClient.WorktreeList(ctx)
 	registered := make(map[string]git.Worktree, len(worktrees))
 	for _, wt := range worktrees {
-		registered[pathKey(wt.Path)] = wt
+		registered[health.PathKey(wt.Path)] = wt
 	}
 	base := resolveBaseBranch(ctx, gitClient)
 
@@ -138,14 +138,53 @@ func resolveBaseBranch(ctx context.Context, gc *git.Client) string {
 	return ""
 }
 
+// recordAction sets an entry's action and optional reason in one place so
+// every candidate loop reports the same way.
+func recordAction(action *string, reason **string, value, text string) {
+	*action = value
+	if text != "" {
+		r := text
+		*reason = &r
+	}
+}
+
+func orphanEntry(candidate health.OrphanWorktree) contract.PruneOrphanWorktree {
+	return contract.PruneOrphanWorktree{
+		Path: candidate.Path,
+		Name: candidate.Name,
+		Root: candidate.Root,
+	}
+}
+
+func registrationEntry(candidate health.StaleRegistration) contract.PruneStaleRegistration {
+	return contract.PruneStaleRegistration{
+		Path:   candidate.Path,
+		Branch: candidate.Branch,
+	}
+}
+
+func attachedTaskEntry(candidate health.StaleAttachedTask) contract.PruneStaleAttachedTask {
+	return contract.PruneStaleAttachedTask{
+		TaskID:         candidate.TaskID,
+		Name:           candidate.Name,
+		WorktreePath:   candidate.WorktreePath,
+		WorktreeExists: candidate.WorktreeExists,
+		Branch:         candidate.Branch,
+		BranchExists:   candidate.BranchExists,
+		BranchMerged:   candidate.BranchMerged,
+		AgeSeconds:     candidate.AgeSeconds,
+		CreatedAt:      candidate.CreatedAt,
+	}
+}
+
 func pruneOrphans(ctx context.Context, repoRoot string, candidates []health.OrphanWorktree, registered map[string]git.Worktree, base string, gc *git.Client, opts Options, result *contract.PruneResult) {
+	record := func(entry contract.PruneOrphanWorktree, action, reason string) {
+		recordAction(&entry.Action, &entry.Reason, action, reason)
+		result.OrphanWorktrees = append(result.OrphanWorktrees, entry)
+	}
 	for _, candidate := range candidates {
-		entry := contract.PruneOrphanWorktree{
-			Path: candidate.Path,
-			Name: candidate.Name,
-			Root: candidate.Root,
-		}
-		key := pathKey(candidate.Path)
+		entry := orphanEntry(candidate)
+		key := health.PathKey(candidate.Path)
 		wt, isRegistered := registered[key]
 		hasGit := false
 		if _, err := os.Lstat(filepath.Join(candidate.Path, ".git")); err == nil {
@@ -186,18 +225,15 @@ func pruneOrphans(ctx context.Context, repoRoot string, candidates []health.Orph
 		}
 		if len(reasons) > 0 && !opts.Force {
 			reason := strings.Join(reasons, "; ") + "; pass --force to remove"
-			entry.Reason = &reason
+			action := ActionWouldRefuse
 			if opts.Apply {
-				entry.Action = ActionRefused
-			} else {
-				entry.Action = ActionWouldRefuse
+				action = ActionRefused
 			}
-			result.OrphanWorktrees = append(result.OrphanWorktrees, entry)
+			record(entry, action, reason)
 			continue
 		}
 		if !opts.Apply {
-			entry.Action = ActionWouldRemove
-			result.OrphanWorktrees = append(result.OrphanWorktrees, entry)
+			record(entry, ActionWouldRemove, "")
 			continue
 		}
 		var removeErr error
@@ -207,39 +243,45 @@ func pruneOrphans(ctx context.Context, repoRoot string, candidates []health.Orph
 			removeErr = os.RemoveAll(candidate.Path)
 		}
 		if removeErr != nil {
-			reason := removeErr.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
+			record(entry, ActionFailed, removeErr.Error())
 		} else {
-			entry.Action = ActionRemoved
+			record(entry, ActionRemoved, "")
 		}
-		result.OrphanWorktrees = append(result.OrphanWorktrees, entry)
 	}
 }
 
+// pruneRegistrations clears only stale registrations that no task row
+// references. `git worktree prune` has no per-path selection and would also
+// remove registrations a task row still points at, so each eligible entry is
+// removed individually (and only after confirming its directory is still
+// absent).
 func pruneRegistrations(ctx context.Context, candidates []health.StaleRegistration, gc *git.Client, opts Options, result *contract.PruneResult) {
-	if len(candidates) == 0 {
-		return
-	}
-	var pruneErr error
-	if opts.Apply {
-		pruneErr = gc.WorktreePrune(ctx)
+	record := func(entry contract.PruneStaleRegistration, action, reason string) {
+		recordAction(&entry.Action, &entry.Reason, action, reason)
+		result.StaleRegistrations = append(result.StaleRegistrations, entry)
 	}
 	for _, candidate := range candidates {
-		entry := contract.PruneStaleRegistration{
-			Path:   candidate.Path,
-			Branch: candidate.Branch,
+		entry := registrationEntry(candidate)
+		if candidate.Referenced {
+			record(entry, ActionSkipped, "stale registration is referenced by a task row; prune only removes unreferenced registrations")
+			continue
 		}
 		if !opts.Apply {
-			entry.Action = ActionWouldPrune
-		} else if pruneErr != nil {
-			reason := pruneErr.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
-		} else {
-			entry.Action = ActionPruned
+			record(entry, ActionWouldPrune, "")
+			continue
 		}
-		result.StaleRegistrations = append(result.StaleRegistrations, entry)
+		if _, err := os.Stat(candidate.Path); err == nil {
+			record(entry, ActionSkipped, "worktree path exists now; leaving the registration")
+			continue
+		} else if !os.IsNotExist(err) {
+			record(entry, ActionFailed, fmt.Sprintf("inspect worktree %s: %v", candidate.Path, err))
+			continue
+		}
+		if err := gc.WorktreeRemove(ctx, candidate.Path, false); err != nil {
+			record(entry, ActionFailed, err.Error())
+			continue
+		}
+		record(entry, ActionPruned, "")
 	}
 }
 
@@ -253,12 +295,7 @@ func pruneAttached(ctx context.Context, repoRoot string, candidates []health.Sta
 			_ = st.Close()
 		}
 	}()
-	dbPath := opts.DBPath
-	if strings.TrimSpace(dbPath) == "" {
-		dbPath = health.DefaultDBPath(repoRoot)
-	} else if !filepath.IsAbs(dbPath) {
-		dbPath = filepath.Join(repoRoot, dbPath)
-	}
+	dbPath := health.ResolveDBPath(repoRoot, opts.DBPath)
 	openStore := func() error {
 		if st != nil {
 			return nil
@@ -274,84 +311,52 @@ func pruneAttached(ctx context.Context, repoRoot string, candidates []health.Sta
 		return nil
 	}
 
+	record := func(entry contract.PruneStaleAttachedTask, action, reason string) {
+		recordAction(&entry.Action, &entry.Reason, action, reason)
+		result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+	}
 	for _, candidate := range candidates {
-		entry := contract.PruneStaleAttachedTask{
-			TaskID:         candidate.TaskID,
-			Name:           candidate.Name,
-			WorktreePath:   candidate.WorktreePath,
-			WorktreeExists: candidate.WorktreeExists,
-			Branch:         candidate.Branch,
-			BranchExists:   candidate.BranchExists,
-			BranchMerged:   candidate.BranchMerged,
-			AgeSeconds:     candidate.AgeSeconds,
-			CreatedAt:      candidate.CreatedAt,
-		}
+		entry := attachedTaskEntry(candidate)
 		if candidate.WorktreeExists {
-			reason := "worktree still exists; prune never expires an attached task whose worktree is present"
-			entry.Action = ActionSkipped
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionSkipped, "worktree still exists; prune never expires an attached task whose worktree is present")
 			continue
 		}
 		if opts.OlderThan > 0 && time.Duration(candidate.AgeSeconds)*time.Second < opts.OlderThan {
-			reason := fmt.Sprintf("age %ds is below the older-than threshold %s", candidate.AgeSeconds, opts.OlderThan)
-			entry.Action = ActionSkipped
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionSkipped, fmt.Sprintf("age %ds is below the older-than threshold %s", candidate.AgeSeconds, opts.OlderThan))
 			continue
 		}
 		if !opts.Apply {
-			entry.Action = ActionWouldReclaim
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionWouldReclaim, "")
 			continue
 		}
 		if err := openStore(); err != nil {
-			reason := err.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionFailed, err.Error())
 			continue
 		}
 		// Re-check immediately before mutating: the task must still be
 		// attached and its worktree must still be missing.
 		current, err := st.Get(ctx, candidate.TaskID)
 		if err != nil {
-			reason := err.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionFailed, err.Error())
 			continue
 		}
 		if current.Status != string(contract.StatusAttached) {
-			reason := fmt.Sprintf("task status changed to %s", current.Status)
-			entry.Action = ActionSkipped
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionSkipped, fmt.Sprintf("task status changed to %s", current.Status))
 			continue
 		}
 		if info, statErr := os.Stat(current.WorktreePath); statErr == nil && info.IsDir() {
-			reason := "worktree exists now; leaving the attached task untouched"
-			entry.Action = ActionSkipped
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionSkipped, "worktree exists now; leaving the attached task untouched")
 			continue
 		}
 		if err := st.SetStatus(ctx, current.ID, string(contract.StatusKilled), string(contract.OutcomeKilled), nil, nil); err != nil {
-			reason := err.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionFailed, err.Error())
 			continue
 		}
 		if err := st.AppendEvent(ctx, current.ID, "lifecycle", "killed"); err != nil {
-			reason := "status set to killed but appending the lifecycle event failed: " + err.Error()
-			entry.Action = ActionFailed
-			entry.Reason = &reason
-			result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+			record(entry, ActionFailed, "status set to killed but appending the lifecycle event failed: "+err.Error())
 			continue
 		}
-		entry.Action = ActionReclaimed
-		result.StaleAttachedTasks = append(result.StaleAttachedTasks, entry)
+		record(entry, ActionReclaimed, "")
 	}
 	return nil
 }
@@ -424,17 +429,4 @@ func Text(result contract.PruneResult) string {
 		fmt.Fprintf(&b, "warning=%q\n", warning)
 	}
 	return b.String()
-}
-
-// pathKey mirrors the health package's path identity normalisation.
-func pathKey(path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
-	abs = filepath.Clean(abs)
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return abs
 }

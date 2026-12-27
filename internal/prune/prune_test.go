@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,30 +15,26 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func initRepo(t *testing.T) string {
 	t.Helper()
+	ctx := context.Background()
 	dir := t.TempDir()
-	runGit(t, dir, "init", "-b", "main")
-	runGit(t, dir, "config", "user.name", "Antakarsa Prune Test")
-	runGit(t, dir, "config", "user.email", "prune@antakarsa.invalid")
-	runGit(t, dir, "config", "commit.gpgsign", "false")
+	gc := git.New(dir)
+	if err := gc.Init(ctx, "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if err := gc.SetIdentity(ctx, "Antakarsa Prune Test", "prune@antakarsa.invalid"); err != nil {
+		t.Fatalf("set identity: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("initial\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, dir, "add", "README.md")
-	runGit(t, dir, "commit", "-m", "initial")
+	if err := gc.AddAll(ctx); err != nil {
+		t.Fatalf("stage initial commit: %v", err)
+	}
+	if _, err := gc.Commit(ctx, "initial"); err != nil {
+		t.Fatalf("commit initial: %v", err)
+	}
 	return dir
 }
 
@@ -48,16 +43,24 @@ func addWorktree(t *testing.T, repo, path, branch string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, repo, "worktree", "add", "-b", branch, path, "main")
+	if err := git.New(repo).WorktreeAdd(context.Background(), path, branch, "main"); err != nil {
+		t.Fatalf("worktree add %s (%s): %v", path, branch, err)
+	}
 }
 
 func commitFile(t *testing.T, dir, name string) {
 	t.Helper()
+	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, dir, "add", name)
-	runGit(t, dir, "commit", "-m", "add "+name)
+	gc := git.New(dir).InWorktree(dir)
+	if err := gc.AddAll(ctx); err != nil {
+		t.Fatalf("stage %s: %v", name, err)
+	}
+	if _, err := gc.Commit(ctx, "add "+name); err != nil {
+		t.Fatalf("commit %s: %v", name, err)
+	}
 }
 
 func seedTask(t *testing.T, st *store.Store, id, name, wtPath, branch, base string, createdAt time.Time) {
@@ -193,24 +196,24 @@ func TestRunDryRunReportsWithoutMutating(t *testing.T) {
 
 	orphanActions := map[string]string{}
 	for _, o := range res.OrphanWorktrees {
-		orphanActions[pathKey(o.Path)] = o.Action
+		orphanActions[health.PathKey(o.Path)] = o.Action
 		if o.Reason == nil || *o.Reason == "" {
 			if o.Action == ActionWouldRefuse {
 				t.Errorf("refused orphan %s has no reason", o.Path)
 			}
 		}
 	}
-	if orphanActions[pathKey(orphanClean)] != ActionWouldRemove {
-		t.Errorf("clean orphan action = %q, want would_remove", orphanActions[pathKey(orphanClean)])
+	if orphanActions[health.PathKey(orphanClean)] != ActionWouldRemove {
+		t.Errorf("clean orphan action = %q, want would_remove", orphanActions[health.PathKey(orphanClean)])
 	}
-	if orphanActions[pathKey(orphanDirty)] != ActionWouldRefuse {
-		t.Errorf("dirty orphan action = %q, want would_refuse", orphanActions[pathKey(orphanDirty)])
+	if orphanActions[health.PathKey(orphanDirty)] != ActionWouldRefuse {
+		t.Errorf("dirty orphan action = %q, want would_refuse", orphanActions[health.PathKey(orphanDirty)])
 	}
-	if orphanActions[pathKey(orphanUnmerged)] != ActionWouldRefuse {
-		t.Errorf("unmerged orphan action = %q, want would_refuse", orphanActions[pathKey(orphanUnmerged)])
+	if orphanActions[health.PathKey(orphanUnmerged)] != ActionWouldRefuse {
+		t.Errorf("unmerged orphan action = %q, want would_refuse", orphanActions[health.PathKey(orphanUnmerged)])
 	}
 	if len(res.StaleRegistrations) != 1 || res.StaleRegistrations[0].Action != ActionWouldPrune ||
-		pathKey(res.StaleRegistrations[0].Path) != pathKey(stalePath) {
+		health.PathKey(res.StaleRegistrations[0].Path) != health.PathKey(stalePath) {
 		t.Fatalf("stale registrations = %+v, want %s would_prune", res.StaleRegistrations, stalePath)
 	}
 	attached := map[string]contract.PruneStaleAttachedTask{}
@@ -330,16 +333,16 @@ func TestRunApplyReclaimsSafelyAndRefusesDirty(t *testing.T) {
 
 	actions := map[string]contract.PruneOrphanWorktree{}
 	for _, o := range res.OrphanWorktrees {
-		actions[pathKey(o.Path)] = o
+		actions[health.PathKey(o.Path)] = o
 	}
-	if got := actions[pathKey(orphanClean)]; got.Action != ActionRemoved {
+	if got := actions[health.PathKey(orphanClean)]; got.Action != ActionRemoved {
 		t.Errorf("clean orphan = %+v, want removed", got)
 	}
-	if got, ok := actions[pathKey(orphanDirty)]; !ok || got.Action != ActionRefused || got.Reason == nil ||
+	if got, ok := actions[health.PathKey(orphanDirty)]; !ok || got.Action != ActionRefused || got.Reason == nil ||
 		!strings.Contains(*got.Reason, "uncommitted changes") {
 		t.Errorf("dirty orphan = %+v, want refused for uncommitted changes", got)
 	}
-	if got, ok := actions[pathKey(orphanUnmerged)]; !ok || got.Action != ActionRefused || got.Reason == nil ||
+	if got, ok := actions[health.PathKey(orphanUnmerged)]; !ok || got.Action != ActionRefused || got.Reason == nil ||
 		!strings.Contains(*got.Reason, "unmerged commit") {
 		t.Errorf("unmerged orphan = %+v, want refused for unmerged commits", got)
 	}
@@ -360,7 +363,7 @@ func TestRunApplyReclaimsSafelyAndRefusesDirty(t *testing.T) {
 		t.Fatalf("WorktreeList: %v", err)
 	}
 	for _, wt := range regs {
-		if pathKey(wt.Path) == pathKey(stalePath) {
+		if health.PathKey(wt.Path) == health.PathKey(stalePath) {
 			t.Errorf("stale registration %s survived prune", stalePath)
 		}
 	}
@@ -426,10 +429,10 @@ func TestRunApplyReclaimsSafelyAndRefusesDirty(t *testing.T) {
 	}
 	forcedActions := map[string]string{}
 	for _, o := range forced.OrphanWorktrees {
-		forcedActions[pathKey(o.Path)] = o.Action
+		forcedActions[health.PathKey(o.Path)] = o.Action
 	}
 	for _, path := range []string{orphanDirty, orphanUnmerged} {
-		if got := forcedActions[pathKey(path)]; got != ActionRemoved {
+		if got := forcedActions[health.PathKey(path)]; got != ActionRemoved {
 			t.Errorf("forced orphan %s action = %q, want removed", path, got)
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -438,6 +441,100 @@ func TestRunApplyReclaimsSafelyAndRefusesDirty(t *testing.T) {
 	}
 	if problems := Problems(forced); len(problems) != 0 {
 		t.Errorf("forced apply problems = %v, want none", problems)
+	}
+}
+
+// TestRunRegistrationsSkipReferenced pins that stale git worktree
+// registrations referenced by a task row are reported as skipped with a reason
+// and never pruned (including during apply), while an unreferenced stale
+// registration is still selectively pruned.
+func TestRunRegistrationsSkipReferenced(t *testing.T) {
+	repo := initRepo(t)
+	defaultRoot := filepath.Join(repo, ".ak")
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	referencedPath := filepath.Join(defaultRoot, "worktree-referenced-reg")
+	addWorktree(t, repo, referencedPath, "ak/referenced-reg")
+	if err := os.RemoveAll(referencedPath); err != nil {
+		t.Fatal(err)
+	}
+	unreferencedPath := filepath.Join(defaultRoot, "worktree-unreferenced-reg")
+	addWorktree(t, repo, unreferencedPath, "ak/unreferenced-reg")
+	if err := os.RemoveAll(unreferencedPath); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(context.Background(), health.DefaultDBPath(repo))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	// The attached task is young enough that --older-than skips it, but its
+	// row still references the stale registration path.
+	seedTask(t, st, "t_referenced", "referenced-reg", referencedPath, "ak/referenced-reg", "main", now.Add(-1*time.Hour))
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	dry, err := Run(context.Background(), Options{RepoRoot: repo, Now: now, OlderThan: 2 * time.Hour})
+	if err != nil {
+		t.Fatalf("Run dry-run: %v", err)
+	}
+	dryRegs := map[string]contract.PruneStaleRegistration{}
+	for _, reg := range dry.StaleRegistrations {
+		dryRegs[health.PathKey(reg.Path)] = reg
+	}
+	if got := dryRegs[health.PathKey(referencedPath)]; got.Action != ActionSkipped || got.Reason == nil ||
+		!strings.Contains(*got.Reason, "referenced by a task row") {
+		t.Errorf("referenced dry registration = %+v, want skipped with referenced reason", got)
+	}
+	if got := dryRegs[health.PathKey(unreferencedPath)]; got.Action != ActionWouldPrune {
+		t.Errorf("unreferenced dry registration = %+v, want would_prune", got)
+	}
+
+	applied, err := Run(context.Background(), Options{RepoRoot: repo, Now: now, Apply: true, OlderThan: 2 * time.Hour})
+	if err != nil {
+		t.Fatalf("Run apply: %v", err)
+	}
+	if err := contract.ValidateResult("prune", applied); err != nil {
+		t.Fatalf("apply result does not match schema: %v", err)
+	}
+	appliedRegs := map[string]contract.PruneStaleRegistration{}
+	for _, reg := range applied.StaleRegistrations {
+		appliedRegs[health.PathKey(reg.Path)] = reg
+	}
+	if got := appliedRegs[health.PathKey(referencedPath)]; got.Action != ActionSkipped || got.Reason == nil ||
+		!strings.Contains(*got.Reason, "referenced by a task row") {
+		t.Errorf("referenced applied registration = %+v, want skipped with referenced reason", got)
+	}
+	if got := appliedRegs[health.PathKey(unreferencedPath)]; got.Action != ActionPruned {
+		t.Errorf("unreferenced applied registration = %+v, want pruned", got)
+	}
+
+	regs, err := git.New(repo).WorktreeList(context.Background())
+	if err != nil {
+		t.Fatalf("WorktreeList: %v", err)
+	}
+	remaining := map[string]bool{}
+	for _, wt := range regs {
+		remaining[health.PathKey(wt.Path)] = true
+	}
+	if !remaining[health.PathKey(referencedPath)] {
+		t.Errorf("referenced registration %s was pruned indirectly", referencedPath)
+	}
+	if remaining[health.PathKey(unreferencedPath)] {
+		t.Errorf("unreferenced registration %s survived apply", unreferencedPath)
+	}
+	if problems := Problems(applied); len(problems) != 0 {
+		t.Errorf("apply problems = %v, want none (skips are not failures)", problems)
+	}
+
+	ro, err := store.OpenReadOnly(context.Background(), health.DefaultDBPath(repo))
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	defer ro.Close()
+	if got := taskStatus(t, ro, "t_referenced"); got != string(contract.StatusAttached) {
+		t.Errorf("referenced task status = %s, want attached (below older-than)", got)
 	}
 }
 

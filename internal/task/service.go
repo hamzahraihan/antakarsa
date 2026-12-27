@@ -210,7 +210,7 @@ func (s *Service) reserve(ctx context.Context, id string, mode contract.Mode) er
 // sessionLabel names the session bucket in an error, including the default
 // bucket used when no session was given.
 func (s *Service) sessionLabel() string {
-	return sessionLabelFor(s.config.SessionID)
+	return SessionLabel(s.config.SessionID)
 }
 
 func recursionGuard() error {
@@ -257,27 +257,11 @@ func (s *Service) checkRequestedCollision(ctx context.Context, name, worktreeRoo
 	if err != nil {
 		return err
 	}
-	path := worktree.PathFor(root, slug)
-	if err := worktree.EnsureInside(root, path); err != nil {
-		return err
-	}
-	return s.collisionErrorFor(ctx, name, slug, path, "ak/"+slug)
-}
-
-// collisionErrorFor inspects the requested path and branch and returns nil
-// when both are free, or the structured conflict error when either is taken.
-func (s *Service) collisionErrorFor(ctx context.Context, name, slug, path, branch string) error {
-	pathTaken := false
-	if _, statErr := os.Lstat(path); statErr == nil {
-		pathTaken = true
-	} else if !os.IsNotExist(statErr) {
-		return statErr
-	}
-	branchTaken, err := s.git.BranchExists(ctx, branch)
+	candidate, err := worktree.Inspect(ctx, root, slug, s.git)
 	if err != nil {
 		return err
 	}
-	return s.collisionError(name, slug, path, branch, pathTaken, branchTaken)
+	return s.collisionError(name, slug, candidate.Path, candidate.Branch, candidate.PathExists, candidate.BranchExists)
 }
 
 // collisionError builds the ErrConflict refusal for the fail collision policy.
@@ -305,8 +289,8 @@ func (s *Service) collisionError(name, slug, path, branch string, pathTaken, bra
 	}
 	return contract.WithDetails(
 		contract.Wrap(contract.ErrConflict,
-			"worktree slug %q collides: %s already exists (on_collision=fail); choose another name or use on_collision=suffix",
-			slug, strings.Join(taken, " and ")),
+			"worktree slug %q collides: %s already exists (on_collision: %q); choose another name or use on_collision: %q",
+			slug, strings.Join(taken, " and "), contract.CollisionFail, contract.CollisionSuffix),
 		map[string]any{
 			"name":          name,
 			"slug":          slug,
@@ -321,39 +305,23 @@ func (s *Service) collisionError(name, slug, path, branch string, pathTaken, bra
 
 func (s *Service) allocate(ctx context.Context, root, slug, requestedName, policy string) (path, branch string, err error) {
 	if policy == contract.CollisionFail {
-		path = worktree.PathFor(root, slug)
-		if err := worktree.EnsureInside(root, path); err != nil {
-			return "", "", err
-		}
-		branch = "ak/" + slug
-		if err := s.collisionErrorFor(ctx, requestedName, slug, path, branch); err != nil {
-			return "", "", err
-		}
-		return path, branch, nil
-	}
-	for i := 1; i <= 1000; i++ {
-		candidate := slug
-		if i > 1 {
-			candidate = fmt.Sprintf("%s-%d", slug, i)
-		}
-		path = worktree.PathFor(root, candidate)
-		if err := worktree.EnsureInside(root, path); err != nil {
-			return "", "", err
-		}
-		if _, statErr := os.Lstat(path); statErr == nil {
-			continue
-		}
-		branch = "ak/" + candidate
-		exists, err := s.git.BranchExists(ctx, branch)
+		candidate, err := worktree.Inspect(ctx, root, slug, s.git)
 		if err != nil {
 			return "", "", err
 		}
-		if exists {
-			continue
+		if err := s.collisionError(requestedName, slug, candidate.Path, candidate.Branch, candidate.PathExists, candidate.BranchExists); err != nil {
+			return "", "", err
 		}
-		return path, branch, nil
+		return candidate.Path, candidate.Branch, nil
 	}
-	return "", "", contract.Wrap(contract.ErrInvalidInput, "no free worktree name for %q", slug)
+	candidate, err := worktree.AllocateSuffix(ctx, root, slug, s.git)
+	if err != nil {
+		if errors.Is(err, worktree.ErrNoFreeName) {
+			return "", "", contract.Wrap(contract.ErrInvalidInput, "no free worktree name for %q", slug)
+		}
+		return "", "", err
+	}
+	return candidate.Path, candidate.Branch, nil
 }
 
 // finish records the terminal state and the lifecycle event a stream reader

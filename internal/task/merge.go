@@ -242,9 +242,18 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 				return contract.KillTaskResult{}, err
 			}
 		}
-		unmerged, err := s.git.UnmergedCommits(ctx, t.Branch, t.BaseBranch)
+		// An already-absent branch has no unmerged commits to protect; the
+		// deletion step below reports it as deleted truthfully.
+		branchExists, err := s.git.BranchExists(ctx, t.Branch)
 		if err != nil {
 			return contract.KillTaskResult{}, err
+		}
+		unmerged := 0
+		if branchExists {
+			unmerged, err = s.git.UnmergedCommits(ctx, t.Branch, t.BaseBranch)
+			if err != nil {
+				return contract.KillTaskResult{}, err
+			}
 		}
 		if !clean {
 			reasons = append(reasons, "worktree has uncommitted changes")
@@ -260,13 +269,21 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 		reason := strings.Join(reasons, "; ") + "; pass force=true to remove anyway"
 		result.Reason = &reason
 		result.Status = contract.StatusKilled
+		// The refusal's result fields travel in the error details so both MCP
+		// and CLI callers see the same truthful record, while the message
+		// carries the human refusal reason.
 		return result, contract.WithDetails(
 			contract.Wrap(contract.ErrDirtyWorktree, "task %s not removed: %s", t.ID, reason),
 			map[string]any{
-				"task_id":       t.ID,
-				"worktree_path": t.WorktreePath,
-				"branch":        t.Branch,
-				"reasons":       reasons,
+				"task_id":          result.TaskID,
+				"status":           string(result.Status),
+				"worktree_path":    result.WorktreePath,
+				"branch":           result.Branch,
+				"removed":          result.Removed,
+				"worktree_removed": result.WorktreeRemoved,
+				"branch_deleted":   result.BranchDeleted,
+				"reason":           reason,
+				"reasons":          reasons,
 			})
 	}
 

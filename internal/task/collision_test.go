@@ -4,22 +4,19 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/git"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
 func makeBranch(t *testing.T, dir, branch string) {
 	t.Helper()
-	cmd := exec.Command("git", "branch", branch)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git branch %s: %v\n%s", branch, err, out)
+	if err := git.New(dir).CreateBranch(context.Background(), branch, ""); err != nil {
+		t.Fatalf("create branch %s: %v", branch, err)
 	}
 }
 
@@ -49,128 +46,147 @@ func assertNoTasks(t *testing.T, st *store.Store) {
 	}
 }
 
-// TestCreateCollisionFailPathRefusesAndLeaksNothing covers a filesystem path
-// collision with on_collision=fail: conflict error naming the slug/path, path
-// state in details, no branch/dir/task/gitignore created, and the session slot
-// is still available for a follow-up create.
-func TestCreateCollisionFailPathRefusesAndLeaksNothing(t *testing.T) {
-	t.Setenv("ANTAKARSA_DEPTH", "")
-	dir, st := newTestRepo(t)
-	ctx := context.Background()
-	taken := filepath.Join(dir, ".ak", "worktree-taken")
-	if err := os.MkdirAll(taken, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	svc := testService(dir, st, Config{
-		MaxConcurrent:      10,
-		MaxTasksPerSession: 1, // one slot: a leaked reservation would block the follow-up
-	})
-	_, err := svc.Create(ctx, contract.CreateTaskArgs{
-		Name: "taken", Prompt: "p", Mode: contract.ModeAttach, OnCollision: contract.CollisionFail,
-	})
-	details := collisionDetails(t, err)
-	if details["name"] != "taken" || details["slug"] != "taken" {
-		t.Errorf("details name/slug = %v/%v, want taken/taken", details["name"], details["slug"])
-	}
-	if details["path_exists"] != true || details["branch_exists"] != false || details["collision"] != "path" {
-		t.Errorf("details = %v, want path_exists true branch_exists false collision path", details)
-	}
-	wantPath := filepath.Join(dir, ".ak", "worktree-taken")
-	if details["worktree_path"] != wantPath || details["branch"] != "ak/taken" {
-		t.Errorf("details path/branch = %v/%v, want %s/ak/taken", details["worktree_path"], details["branch"], wantPath)
-	}
-	if !strings.Contains(err.Error(), "taken") || !strings.Contains(err.Error(), wantPath) {
-		t.Errorf("error = %q, want it to name the slug and colliding path", err)
-	}
-	if exists, _ := testGitBranchExists(t, dir, "ak/taken"); exists {
-		t.Error("branch ak/taken was created despite the collision refusal")
-	}
-	if _, statErr := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(statErr) {
-		t.Errorf(".gitignore was touched on a refused create: %v", statErr)
-	}
-	assertNoTasks(t, st)
-
-	// The slot is free: a follow-up create with the same session succeeds.
-	res, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "after-collision", Prompt: "p", Mode: contract.ModeAttach})
-	if err != nil {
-		t.Fatalf("follow-up Create after collision refusal: %v", err)
-	}
-	if res.Branch != "ak/after-collision" {
-		t.Errorf("follow-up branch = %q, want ak/after-collision", res.Branch)
-	}
+func testGitBranchExists(t *testing.T, dir, branch string) (bool, error) {
+	t.Helper()
+	return git.New(dir).BranchExists(context.Background(), branch)
 }
 
-// TestCreateCollisionFailBranchOnlyRefuses covers branch-only collision:
-// the path is free but ak/<slug> exists, so fail refuses naming the branch,
-// creates no worktree directory and leaks no slot.
-func TestCreateCollisionFailBranchOnlyRefuses(t *testing.T) {
+// TestCreateCollisionFailRefuses covers on_collision: "fail" for each collision
+// kind in one table: a filesystem path collision, a branch-only collision, and
+// both taken. Each refusal names the slug/path/branch in the error and
+// details, creates no branch/dir/task/gitignore, and leaves the session slot
+// free for a follow-up create.
+func TestCreateCollisionFailRefuses(t *testing.T) {
 	t.Setenv("ANTAKARSA_DEPTH", "")
-	dir, st := newTestRepo(t)
 	ctx := context.Background()
-	makeBranch(t, dir, "ak/taken-branch")
-	svc := testService(dir, st, Config{MaxConcurrent: 10, MaxTasksPerSession: 1})
 
-	_, err := svc.Create(ctx, contract.CreateTaskArgs{
-		Name: "taken-branch", Prompt: "p", Mode: contract.ModeAttach, OnCollision: contract.CollisionFail,
-	})
-	details := collisionDetails(t, err)
-	if details["path_exists"] != false || details["branch_exists"] != true || details["collision"] != "branch" {
-		t.Errorf("details = %v, want path_exists false branch_exists true collision branch", details)
+	cases := []struct {
+		name       string
+		requested  string
+		setup      func(t *testing.T, dir string, st *store.Store) (svc *Service, first *contract.CreateTaskResult)
+		wantPath   bool
+		wantBranch bool
+		kind       string
+	}{
+		{
+			name:      "path only",
+			requested: "taken",
+			setup: func(t *testing.T, dir string, st *store.Store) (*Service, *contract.CreateTaskResult) {
+				taken := filepath.Join(dir, ".ak", "worktree-taken")
+				if err := os.MkdirAll(taken, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return testService(dir, st, Config{MaxConcurrent: 10, MaxTasksPerSession: 1}), nil
+			},
+			wantPath: true,
+			kind:     "path",
+		},
+		{
+			name:      "branch only",
+			requested: "taken-branch",
+			setup: func(t *testing.T, dir string, st *store.Store) (*Service, *contract.CreateTaskResult) {
+				makeBranch(t, dir, "ak/taken-branch")
+				return testService(dir, st, Config{MaxConcurrent: 10, MaxTasksPerSession: 1}), nil
+			},
+			wantBranch: true,
+			kind:       "branch",
+		},
+		{
+			name:      "path and branch",
+			requested: "both",
+			setup: func(t *testing.T, dir string, st *store.Store) (*Service, *contract.CreateTaskResult) {
+				svc := testService(dir, st, Config{MaxConcurrent: 10})
+				first, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "both", Prompt: "p", Mode: contract.ModeAttach})
+				if err != nil {
+					t.Fatalf("first Create: %v", err)
+				}
+				return svc, &first
+			},
+			wantPath:   true,
+			wantBranch: true,
+			kind:       "path_and_branch",
+		},
 	}
-	if details["branch"] != "ak/taken-branch" {
-		t.Errorf("details.branch = %v, want ak/taken-branch", details["branch"])
-	}
-	if !strings.Contains(err.Error(), "ak/taken-branch") {
-		t.Errorf("error = %q, want it to name the colliding branch", err)
-	}
-	wantPath := filepath.Join(dir, ".ak", "worktree-taken-branch")
-	if _, statErr := os.Stat(wantPath); !os.IsNotExist(statErr) {
-		t.Errorf("refused branch collision created worktree path %s: %v", wantPath, statErr)
-	}
-	if _, statErr := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(statErr) {
-		t.Errorf(".gitignore was touched on a refused create: %v", statErr)
-	}
-	assertNoTasks(t, st)
 
-	if _, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "follow", Prompt: "p", Mode: contract.ModeAttach}); err != nil {
-		t.Fatalf("follow-up Create after branch collision refusal: %v", err)
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, st := newTestRepo(t)
+			svc, first := tc.setup(t, dir, st)
+			_, err := svc.Create(ctx, contract.CreateTaskArgs{
+				Name: tc.requested, Prompt: "p", Mode: contract.ModeAttach, OnCollision: contract.CollisionFail,
+			})
+			details := collisionDetails(t, err)
+			wantSlug := tc.requested
+			if details["name"] != tc.requested || details["slug"] != wantSlug {
+				t.Errorf("details name/slug = %v/%v, want %s/%s", details["name"], details["slug"], tc.requested, wantSlug)
+			}
+			if details["path_exists"] != tc.wantPath || details["branch_exists"] != tc.wantBranch || details["collision"] != tc.kind {
+				t.Errorf("details = %v, want path_exists %t branch_exists %t collision %s", details, tc.wantPath, tc.wantBranch, tc.kind)
+			}
+			wantPath := filepath.Join(dir, ".ak", "worktree-"+wantSlug)
+			wantBranch := "ak/" + wantSlug
+			if tc.kind == "path_and_branch" && first != nil {
+				wantPath, wantBranch = first.WorktreePath, first.Branch
+			}
+			if details["worktree_path"] != wantPath || details["branch"] != wantBranch {
+				t.Errorf("details path/branch = %v/%v, want %s/%s", details["worktree_path"], details["branch"], wantPath, wantBranch)
+			}
+			if !strings.Contains(err.Error(), wantSlug) {
+				t.Errorf("error = %q, want it to name the slug %q", err, wantSlug)
+			}
+			switch tc.kind {
+			case "path":
+				if !strings.Contains(err.Error(), wantPath) {
+					t.Errorf("error = %q, want it to name the colliding path %s", err, wantPath)
+				}
+			case "branch":
+				if !strings.Contains(err.Error(), wantBranch) {
+					t.Errorf("error = %q, want it to name the colliding branch %s", err, wantBranch)
+				}
+			case "path_and_branch":
+				if !strings.Contains(err.Error(), wantPath) || !strings.Contains(err.Error(), wantBranch) {
+					t.Errorf("error = %q, want it to name both path %s and branch %s", err, wantPath, wantBranch)
+				}
+			}
+			if tc.kind == "path" {
+				if exists, _ := testGitBranchExists(t, dir, wantBranch); exists {
+					t.Errorf("branch %s was created despite the collision refusal", wantBranch)
+				}
+			}
+			if tc.kind == "branch" {
+				if _, statErr := os.Stat(wantPath); !os.IsNotExist(statErr) {
+					t.Errorf("refused branch collision created worktree path %s: %v", wantPath, statErr)
+				}
+			}
+			if tc.kind != "path_and_branch" {
+				if _, statErr := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(statErr) {
+					t.Errorf(".gitignore was touched on a refused create: %v", statErr)
+				}
+			}
+			if tc.kind != "path_and_branch" {
+				assertNoTasks(t, st)
+			} else {
+				tasks, err := st.List(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(tasks) != 1 || tasks[0].ID != first.TaskID {
+					t.Fatalf("tasks = %+v, want only the first task", tasks)
+				}
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, ".ak", "worktree-"+wantSlug+"-2")); !os.IsNotExist(statErr) {
+				t.Errorf("refused create made a suffixed worktree: %v", statErr)
+			}
 
-// TestCreateCollisionFailBothTaken compares path+branch collision kind and
-// message when an existing task already owns both the path and branch.
-func TestCreateCollisionFailBothTaken(t *testing.T) {
-	t.Setenv("ANTAKARSA_DEPTH", "")
-	dir, st := newTestRepo(t)
-	ctx := context.Background()
-	svc := testService(dir, st, Config{MaxConcurrent: 10})
-	first, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "both", Prompt: "p", Mode: contract.ModeAttach})
-	if err != nil {
-		t.Fatalf("first Create: %v", err)
-	}
-	_, err = svc.Create(ctx, contract.CreateTaskArgs{
-		Name: "both", Prompt: "p", Mode: contract.ModeAttach, OnCollision: contract.CollisionFail,
-	})
-	details := collisionDetails(t, err)
-	if details["path_exists"] != true || details["branch_exists"] != true || details["collision"] != "path_and_branch" {
-		t.Fatalf("details = %v, want path_and_branch", details)
-	}
-	if details["worktree_path"] != first.WorktreePath || details["branch"] != first.Branch {
-		t.Errorf("details collision = %v/%v, want existing %s/%s", details["worktree_path"], details["branch"], first.WorktreePath, first.Branch)
-	}
-	if !strings.Contains(err.Error(), first.WorktreePath) || !strings.Contains(err.Error(), first.Branch) {
-		t.Errorf("error = %q, want it to name both the path and branch", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(dir, ".ak", "worktree-both-2")); !os.IsNotExist(statErr) {
-		t.Errorf("refused create made a suffixed worktree: %v", statErr)
-	}
-	tasks, err := st.List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tasks) != 1 || tasks[0].ID != first.TaskID {
-		t.Fatalf("tasks = %+v, want only the first task", tasks)
+			// The slot is free: a follow-up create with the same session succeeds.
+			res, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "after-collision", Prompt: "p", Mode: contract.ModeAttach})
+			if err != nil {
+				t.Fatalf("follow-up Create after collision refusal: %v", err)
+			}
+			if res.Branch != "ak/after-collision" {
+				t.Errorf("follow-up branch = %q, want ak/after-collision", res.Branch)
+			}
+		})
 	}
 }
 
@@ -255,16 +271,4 @@ func TestCreateRejectsInvalidCollisionPolicy(t *testing.T) {
 	if _, err := svc.Create(ctx, contract.CreateTaskArgs{Name: "after-invalid", Prompt: "p", Mode: contract.ModeAttach}); err != nil {
 		t.Fatalf("follow-up Create after invalid policy: %v", err)
 	}
-}
-
-func testGitBranchExists(t *testing.T, dir, branch string) (bool, error) {
-	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	err := cmd.Run()
-	if err == nil {
-		return true, nil
-	}
-	return false, nil
 }

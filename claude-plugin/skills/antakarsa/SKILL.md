@@ -37,7 +37,8 @@ branch, age), orphan worktree directories under known roots, and stale git
 worktree registrations. It never creates `.ak/` or the task database and never
 prunes registrations. `antakarsa prune` reclaims those findings: dry-run by
 default, `--confirm`/`--apply` to remove clean orphan worktrees, prune stale
-registrations and kill missing-worktree attached tasks (returning their session
+registrations no task row references (referenced ones are reported skipped) and
+kill missing-worktree attached tasks (returning their session
 slots), `--force` for dirty or unmerged orphans, and `--older-than`/`--max-age`
 to limit attached-task reclamation by age. `--json` reports each candidate's
 action and reason.
@@ -104,10 +105,11 @@ cap.
 |---|---|---|---|
 | `create_task` | `name`, `prompt`, `mode`, optional `worktree_root`, `host_root`, `timeout`, `agent_plugins`, `agent`, `on_collision` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Returns immediately; `launch` starts an agent, `attach` records only. `on_collision` is `suffix` (default) or `fail` (conflict error naming the taken path/branch). |
 | `list_tasks` | optional `status`, `limit`, `cursor` | `tasks[]`, optional `next_cursor` | Tasks newest first; filter by any status. No `limit`/`cursor` returns every row; loop on `next_cursor` for pages. |
-| `session_status` | none | `session`, `limit`, `active_count`, `remaining`, `active_tasks[]` | Active tasks and live reservations for this repository's session bucket (the same rows the session limit counts), the limit and remaining slots. |
-| `get_status` | `task_id` | task fields including `status`, `outcome`, `tokens_in`, `tokens_out`, `cost_usd`, `reason`, `violations` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. `tokens_in`, `tokens_out` and `cost_usd` are lifetime reported usage totals across all runs; null means the adapter never reported usage. |
+| `session_status` | none | `session`, `limit`, `active_count`, `remaining`, `active_tasks[]` | Active tasks and live reservations in this repository's store for the current session bucket (the same rows the session limit counts), the limit and remaining slots. |
+| `get_status` | `task_id` | `task_id`, `name`, `mode`, `status`, `outcome`, `pid`, `session_id`, `branch`, `base_branch`, `worktree_path`, `repo_root`, `exit_code`, `tokens_in`, `tokens_out`, `cost_usd`, `reason`, `violations`, `created_at`, `updated_at` | `outcome` separates clean exit, crash, timeout and kill. `reason` explains a refused launch or adapter failure, and is null after a clean exit. A sandboxed launch reports blocked actions in `violations`. `tokens_in`, `tokens_out` and `cost_usd` are lifetime reported usage totals across all runs; null means the adapter never reported usage. |
 | `wait` | `task_ids[]`, `timeout` | `outcome`, `finished[]`, `pending[]`, `tasks[]` | Returns when any task finishes or the timeout expires; never poll. |
-| `get_diff` | `task_id`, optional `stat` | `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
-| `check_conflicts` | `task_id` | `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
-| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `merged`, `commit`, `status`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
-| `kill_task` | `task_id`, `confirm`, optional `force` | `removed`, `worktree_removed`, `branch_deleted`, `status`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. Reports worktree and branch removal separately. |
+| `get_diff` | `task_id`, optional `stat` | `task_id`, `branch`, `base_branch`, `diff`, `stat` | Reviewable unified diff; does not touch a worktree. |
+| `check_conflicts` | `task_id` | `task_id`, `branch`, `base_branch`, `conflicted`, `conflicts[]` | Uses `git merge-tree` without changing any working tree. |
+| `merge_task` | `task_id`, `confirm`, optional `refresh_base` | `task_id`, `branch`, `base_branch`, `status`, `merged`, `commit`, `reason`, optional `warning` | Requires `confirm: true` and a clean gate; `refresh_base: true` refreshes a checked-out base when safe and warns when it cannot. |
+| `kill_task` | `task_id`, `confirm`, optional `force` | `task_id`, `status`, `worktree_path`, `branch`, `removed`, `worktree_removed`, `branch_deleted`, `reason` | Requires `confirm: true`; `force: true` for dirty, unmerged or attached worktrees. Prunes stale worktree registrations before deleting the branch; reports worktree and branch removal separately. |
+| `resume_task` | `task_id`, `prompt`, optional `timeout` | `task_id`, `worktree_path`, `branch`, `repo_root`, `mode`, `status`, `pid`, `timeout`, `gitignore_warning` | Resumes a failed, timed_out, completed or conflicted launch task by continuing its recorded agent session; the prompt overwrites the stored prompt, and an omitted or zero timeout reuses the stored timeout. |

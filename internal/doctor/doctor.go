@@ -276,22 +276,9 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 	}
 	report.TaskHealth = health.Collect(ctx, health.Options{
 		RepoRoot:     repoRoot,
-		WorktreeRoot: configuredWorktreeRoot(configFile),
+		WorktreeRoot: config.ConfiguredWorktreeRoot(configFile),
 	})
 	return report
-}
-
-// configuredWorktreeRoot resolves the configured fallback worktree root the
-// way the CLI does: ANTAKARSA_WORKTREE_ROOT wins over the config file, and an
-// unset value leaves health to scan only the default <repo>/.ak root.
-func configuredWorktreeRoot(cfg config.Config) string {
-	if env := strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")); env != "" {
-		return env
-	}
-	if cfg.WorktreeRoot != nil {
-		return strings.TrimSpace(*cfg.WorktreeRoot)
-	}
-	return ""
 }
 
 // probeAgent reports one adapter's presence and version, and the workspace

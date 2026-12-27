@@ -110,6 +110,21 @@ func Path() (string, error) {
 	return filepath.Join(dir, "antakarsa", "config.json"), nil
 }
 
+// ConfiguredWorktreeRoot resolves the fallback worktree root used when a
+// create call passes no worktree_root or host_root: ANTAKARSA_WORKTREE_ROOT
+// wins over the config file's worktree_root; empty means only the default
+// <repo>/.ak root applies. Doctor and prune share this selection so their
+// health scans see the same roots.
+func ConfiguredWorktreeRoot(cfg Config) string {
+	if env := strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")); env != "" {
+		return env
+	}
+	if cfg.WorktreeRoot != nil {
+		return strings.TrimSpace(*cfg.WorktreeRoot)
+	}
+	return ""
+}
+
 // LoadDefault resolves Path and loads it.
 func LoadDefault() (Config, error) {
 	path, err := Path()

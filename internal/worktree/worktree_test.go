@@ -72,24 +72,56 @@ func TestSlugLongNameIsTruncatedAndUnique(t *testing.T) {
 	}
 }
 
-func TestAllocateAvoidsCollisions(t *testing.T) {
+func TestAllocateSuffixAvoidsCollisions(t *testing.T) {
+	ctx := context.Background()
 	root := t.TempDir()
-	first, err := Allocate(root, "demo")
+	first, err := AllocateSuffix(ctx, root, "demo", nil)
 	if err != nil {
-		t.Fatalf("Allocate: %v", err)
+		t.Fatalf("AllocateSuffix: %v", err)
 	}
-	if err := os.MkdirAll(first, 0o755); err != nil {
+	if err := os.MkdirAll(first.Path, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	second, err := Allocate(root, "demo")
+	second, err := AllocateSuffix(ctx, root, "demo", nil)
 	if err != nil {
-		t.Fatalf("Allocate second: %v", err)
+		t.Fatalf("AllocateSuffix second: %v", err)
 	}
-	if second == first {
-		t.Fatalf("Allocate reused %q", first)
+	if second.Path == first.Path {
+		t.Fatalf("AllocateSuffix reused %q", first.Path)
 	}
-	if !strings.HasSuffix(second, "worktree-demo-2") {
-		t.Errorf("second path = %q, want suffix worktree-demo-2", second)
+	if !strings.HasSuffix(second.Path, "worktree-demo-2") || second.Branch != "ak/demo-2" {
+		t.Errorf("second candidate = %+v, want suffix worktree-demo-2 and ak/demo-2", second)
+	}
+}
+
+type fakeBranches map[string]bool
+
+func (f fakeBranches) BranchExists(_ context.Context, branch string) (bool, error) {
+	return f[branch], nil
+}
+
+func TestInspectReportsPathAndBranchCollisions(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	candidate, err := Inspect(ctx, root, "demo", fakeBranches{"ak/demo": true})
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if candidate.PathExists || !candidate.BranchExists || !candidate.Taken() {
+		t.Fatalf("candidate = %+v, want only branch taken", candidate)
+	}
+	if err := os.MkdirAll(candidate.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err = Inspect(ctx, root, "demo", fakeBranches{"ak/demo": true})
+	if err != nil {
+		t.Fatalf("Inspect path+branch: %v", err)
+	}
+	if !candidate.PathExists || !candidate.BranchExists {
+		t.Fatalf("candidate = %+v, want path and branch taken", candidate)
+	}
+	if _, err := AllocateSuffix(ctx, root, "demo", fakeBranches{"ak/demo": true, "ak/demo-2": true}); err != nil {
+		t.Fatalf("AllocateSuffix skipping branches: %v", err)
 	}
 }
 
@@ -314,9 +346,9 @@ func TestPrepareDefaultRoot(t *testing.T) {
 	if res.Slug != "add-auth" {
 		t.Errorf("slug = %q, want add-auth", res.Slug)
 	}
-	wantPath := filepath.Join(repo, ".ak", "worktree-add-auth")
-	if filepath.Clean(res.Path) != filepath.Clean(wantPath) {
-		t.Errorf("path = %q, want %q", res.Path, wantPath)
+	wantRoot := filepath.Join(repo, ".ak")
+	if filepath.Clean(res.Root) != filepath.Clean(wantRoot) {
+		t.Errorf("root = %q, want %q", res.Root, wantRoot)
 	}
 	if res.GitignoreWarning != "" {
 		t.Errorf("unexpected warning: %s", res.GitignoreWarning)
@@ -335,8 +367,8 @@ func TestPrepareOverrideOutsideRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	if !strings.HasPrefix(res.Path, external) {
-		t.Errorf("path = %q, want under %q", res.Path, external)
+	if filepath.Clean(res.Root) != filepath.Clean(external) {
+		t.Errorf("root = %q, want %q", res.Root, external)
 	}
 	if _, statErr := os.Stat(filepath.Join(repo, ".gitignore")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Error(".gitignore must not be touched for an external override")
@@ -355,8 +387,8 @@ func TestPrepareDefaultRootOutsideRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	if !strings.HasPrefix(res.Path, external) {
-		t.Errorf("path = %q, want under %q", res.Path, external)
+	if filepath.Clean(res.Root) != filepath.Clean(external) {
+		t.Errorf("root = %q, want %q", res.Root, external)
 	}
 	if _, statErr := os.Stat(filepath.Join(repo, ".gitignore")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Error(".gitignore must not be touched for an external default root")

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cellTokens, checkAll, checkDocument, loadSchemas, parseToolTable, root } from "./check-contract-docs.mjs";
+import { cellTokens, checkAll, checkDocument, DOC_PATHS, loadSchemas, parseToolTable, root } from "./check-contract-docs.mjs";
 
 test("documented tables match schemas/ (no drift)", () => {
   assert.deepEqual(checkAll(root), []);
+});
+
+test("the claude-plugin duplicated skill table is checked", () => {
+  assert.ok(DOC_PATHS.includes("claude-plugin/skills/antakarsa/SKILL.md"));
 });
 
 test("parseToolTable extracts backticked args/results, strips []", () => {

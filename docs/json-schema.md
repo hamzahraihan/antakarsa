@@ -48,7 +48,13 @@ per-candidate arrays `orphan_worktrees`, `stale_registrations` and
 `stale_attached_tasks` with an action (would_*/removed/refused/skipped/failed/
 pruned/reclaimed) and nullable reason. Dry-run is the default and changes
 nothing; `--confirm`/`--apply` prunes, `--force` allows dirty or unmerged
-orphans, and `--older-than`/`--max-age` filters attached tasks by age.
+orphans, and `--older-than`/`--max-age` filters attached tasks by age. A stale
+git worktree registration referenced by a task row is reported as `skipped` and
+never pruned; only unreferenced stale registrations are removed. When an apply
+run exits non-zero because any item was refused or failed, `prune --json`
+writes the error envelope instead, with `details.problems` and
+`details.result` carrying the partial result; without `--json` it prints the
+truthful text result and the stderr summary.
 `antakarsa events --json` writes one
 `schemas/event.json` result per line, in ascending `id`, rather than a single
 document. `wait --json` writes `outcome`, `finished`, `pending` and a `tasks`
@@ -58,13 +64,17 @@ array of `task_id`, `status` and `outcome`. `session-status --json` writes the
 bucket.
 
 Errors are mapped to exit codes by `contract.ExitCodeFor`: 0 success, 1
-general error, 2 invalid input, 3 merge conflict, 4 failed merge checks. The
-codes are unchanged; the stable error `code` in the envelope is a separate
-field callers can branch on without parsing messages. MCP tool failures return
-the same envelope in `structuredContent` with `isError: true` rather than a
-JSON-RPC protocol error.
+general error, 2 invalid input, 3 conflict (merge conflict or `create_task`
+collision), 4 failed merge checks. The codes are unchanged; the stable error
+`code` in the envelope is a separate field callers can branch on without parsing
+messages. MCP tool failures return the same envelope in `structuredContent`
+with `isError: true` rather than a JSON-RPC protocol error. A `kill_task`
+refusal carries the refusal result fields (`task_id`, `status`,
+`worktree_path`, `branch`, the three removal booleans) and `reasons` in the
+error `details`; every `kill_task` result includes `reason` (null only when both
+removals are true).
 
-The contract version is `1.21.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
+The contract version is `1.22.0` and the binary version is `0.2.0`. Timeout arguments (`create_task`, `wait`, `resume_task`) carry a `maximum` of 9223372036 seconds alongside `exclusiveMinimum` 0, so an out-of-range value is rejected by validation instead of overflowing a duration.
 `schemas/contract.json` holds the version shared with generated TypeScript
 types. Shims check the contract version at startup and refuse a mismatch, naming
 both the detected and supported versions. A change to any tool, argument or

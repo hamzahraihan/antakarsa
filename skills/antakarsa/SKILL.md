@@ -37,7 +37,8 @@ branch, age), orphan worktree directories under known roots, and stale git
 worktree registrations. It never creates `.ak/` or the task database and never
 prunes registrations. `antakarsa prune` reclaims those findings: dry-run by
 default, `--confirm`/`--apply` to remove clean orphan worktrees, prune stale
-registrations and kill missing-worktree attached tasks (returning their session
+registrations no task row references (referenced ones are reported skipped) and
+kill missing-worktree attached tasks (returning their session
 slots), `--force` for dirty or unmerged orphans, and `--older-than`/`--max-age`
 to limit attached-task reclamation by age. `--json` reports each candidate's
 action and reason.

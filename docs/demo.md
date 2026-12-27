@@ -173,11 +173,16 @@ $ antakarsa kill-task --task-id t_40b66c713de5db3296b10c46 --confirm --json
   "code": "dirty_worktree",
   "details": {
     "branch": "ak/gamma",
+    "branch_deleted": false,
+    "reason": "2 unmerged commit(s); pass force=true to remove anyway",
     "reasons": [
       "2 unmerged commit(s)"
     ],
+    "removed": false,
+    "status": "killed",
     "task_id": "t_40b66c713de5db3296b10c46",
-    "worktree_path": "G:\\Temp\\tmp\\ak-demo\\repo\\.ak\\worktree-gamma"
+    "worktree_path": "G:\\Temp\\tmp\\ak-demo\\repo\\.ak\\worktree-gamma",
+    "worktree_removed": false
   }
 }
 error: task t_40b66c713de5db3296b10c46 not removed: 2 unmerged commit(s); pass force=true to remove anyway: worktree has uncommitted changes or unmerged commits

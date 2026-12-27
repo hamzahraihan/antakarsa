@@ -13,13 +13,17 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrNotFound means no task matches the requested identifier.
 	ErrNotFound = errors.New("task not found")
-	// ErrConflict means a merge would conflict with the base branch.
+	// ErrConflict means a merge would conflict with the base branch, or a
+	// create_task with on_collision fail found the requested worktree path or
+	// branch already taken.
 	ErrConflict = errors.New("merge conflict")
 	// ErrChecksFailed means the merge checks did not pass.
 	ErrChecksFailed = errors.New("checks failed")
 	// ErrNeedsConfirmation means a destructive call lacked explicit confirmation.
 	ErrNeedsConfirmation = errors.New("confirmation required")
-	// ErrHasChanges means the worktree has uncommitted changes or unmerged commits.
+	// ErrHasChanges means the worktree has uncommitted changes or unmerged
+	// commits. It is the historical synonym of ErrDirtyWorktree: both codes
+	// stay stable in the schema, and both map to the same force hint.
 	ErrHasChanges = errors.New("uncommitted changes or unmerged commits")
 	// ErrMaxTasks means the global concurrency cap or a per-session limit was reached.
 	ErrMaxTasks = errors.New("task limit reached")
@@ -31,7 +35,8 @@ var (
 	ErrUnsupported = errors.New("unsupported operation")
 	// ErrRecursion means a launched agent tried to create a nested task.
 	ErrRecursion = errors.New("recursion guard triggered")
-	// ErrDirtyWorktree means a worktree still holds changes that would be lost.
+	// ErrDirtyWorktree means a worktree still holds changes that would be
+	// lost, including an attached worktree that needs force to remove.
 	ErrDirtyWorktree = errors.New("worktree has uncommitted changes or unmerged commits")
 	// ErrCrossBoundary means the host and repository live in different
 	// environments, such as a Windows host with a WSL repository.
@@ -46,13 +51,15 @@ const (
 	CodeInvalidInput = "invalid_input"
 	// CodeNotFound means no task matches the requested identifier.
 	CodeNotFound = "not_found"
-	// CodeConflict means a merge conflicts with the base branch.
+	// CodeConflict means a merge conflicts with the base branch or a
+	// create_task collision hit on_collision fail.
 	CodeConflict = "conflict"
 	// CodeChecksFailed means the merge gate checks did not pass.
 	CodeChecksFailed = "checks_failed"
 	// CodeNeedsConfirmation means a destructive call lacked explicit confirmation.
 	CodeNeedsConfirmation = "needs_confirmation"
-	// CodeHasChanges means the worktree has uncommitted changes or unmerged commits.
+	// CodeHasChanges is the historical synonym of CodeDirtyWorktree, kept so
+	// callers that branch on has_changes keep working.
 	CodeHasChanges = "has_changes"
 	// CodeSessionTaskLimit means the global concurrency cap or per-session limit was reached.
 	CodeSessionTaskLimit = "session_task_limit"
@@ -64,7 +71,8 @@ const (
 	CodeUnsupported = "unsupported"
 	// CodeRecursion means a launched agent tried to create a nested task.
 	CodeRecursion = "recursion"
-	// CodeDirtyWorktree means a worktree still holds changes that would be lost.
+	// CodeDirtyWorktree means a worktree still holds changes that would be
+	// lost, including an attached worktree that needs force to remove.
 	CodeDirtyWorktree = "dirty_worktree"
 	// CodeCrossBoundary means the host and repository live in different environments.
 	CodeCrossBoundary = "cross_boundary"

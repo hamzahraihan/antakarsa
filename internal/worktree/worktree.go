@@ -28,8 +28,6 @@ type Options struct {
 
 // Result is the resolved location of a task worktree.
 type Result struct {
-	// Path is the absolute worktree path.
-	Path string
 	// Slug is the validated, path-safe form of the task name.
 	Slug string
 	// Root is the absolute directory the worktree lives under.
@@ -39,9 +37,11 @@ type Result struct {
 	GitignoreWarning string
 }
 
-// Prepare resolves a worktree path for a task and makes sure its root is
-// ignored by the repository. It creates no worktree and does not touch the main
+// Prepare resolves the worktree root for a task and makes sure it is ignored
+// by the repository. It creates no worktree and does not touch the main
 // working tree apart from an append to .gitignore, which it never stages.
+// Allocation of the concrete path and branch is done by Inspect/AllocateSuffix
+// so the collision policy has one implementation.
 func Prepare(ctx context.Context, checker IgnoreChecker, opts Options) (Result, error) {
 	if opts.RepoRoot == "" {
 		return Result{}, fmt.Errorf("repo root is required")
@@ -61,18 +61,12 @@ func Prepare(ctx context.Context, checker IgnoreChecker, opts Options) (Result, 
 		return Result{}, err
 	}
 
-	path, err := Allocate(root, slug)
-	if err != nil {
-		return Result{}, err
-	}
-
 	warning, err := EnsureGitignore(ctx, checker, repoRoot, root)
 	if err != nil {
 		return Result{}, err
 	}
 
 	return Result{
-		Path:             path,
 		Slug:             slug,
 		Root:             root,
 		GitignoreWarning: warning,

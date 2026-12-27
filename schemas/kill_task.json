@@ -28,7 +28,7 @@
       "type": "object",
       "description": "Kill result.",
       "additionalProperties": false,
-      "required": ["task_id", "status", "worktree_path", "branch", "removed", "worktree_removed", "branch_deleted"],
+      "required": ["task_id", "status", "worktree_path", "branch", "removed", "worktree_removed", "branch_deleted", "reason"],
       "properties": {
         "task_id": { "type": "string" },
         "status": { "type": "string", "enum": ["killed", "failed"] },
@@ -37,7 +37,7 @@
         "removed": { "type": "boolean", "description": "True only when both worktree_removed and branch_deleted are true." },
         "worktree_removed": { "type": "boolean", "description": "True when the task's worktree is gone after the kill: removed by this call or already absent." },
         "branch_deleted": { "type": "boolean", "description": "True when the task's branch no longer exists after the kill: deleted by this call or already absent." },
-        "reason": { "type": ["string", "null"], "description": "Why the kill was refused or why the worktree or branch was not removed, when removed, worktree_removed or branch_deleted is false; null when both are gone." }
+        "reason": { "type": ["string", "null"], "description": "Human-readable reason for a refusal or cleanup failure; always present, and non-null whenever removed, worktree_removed or branch_deleted is false (null when both are removed)." }
       }
     }
   }

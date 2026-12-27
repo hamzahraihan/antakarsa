@@ -6,6 +6,11 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 )
 
+const (
+	hintReviewBranch = " Review the branch with get_diff before merging."
+	hintPassForce    = " Pass force:true only after reviewing what will be discarded."
+)
+
 // ToolError converts an expected failure into a tool result with isError set.
 // Protocol errors are the only failures that use a JSON-RPC error object. The
 // readable content keeps the actionable hint, while structuredContent carries
@@ -23,15 +28,15 @@ func ToolError(err error) map[string]any {
 	case errors.Is(err, contract.ErrConflict):
 		if details := contract.DetailsFor(err); details != nil {
 			if _, collision := details["collision"]; collision {
-				hint = " Choose another name, or pass on_collision:suffix to get a numeric suffix."
+				hint = " Choose another name, or pass on_collision: \"suffix\" to get a numeric suffix."
 				break
 			}
 		}
-		hint = " Review the branch with get_diff before merging."
+		hint = hintReviewBranch
 	case errors.Is(err, contract.ErrChecksFailed):
-		hint = " Review the branch with get_diff before merging."
+		hint = hintReviewBranch
 	case errors.Is(err, contract.ErrHasChanges), errors.Is(err, contract.ErrDirtyWorktree):
-		hint = " Pass force:true only after reviewing what will be discarded."
+		hint = hintPassForce
 	case errors.Is(err, contract.ErrMaxTasks):
 		hint = " Finish, merge or kill an active task, or check session_status."
 	case errors.Is(err, contract.ErrUnsupported):

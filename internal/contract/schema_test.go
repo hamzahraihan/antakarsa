@@ -434,6 +434,10 @@ func TestInvalidResults(t *testing.T) {
 			"missing contract_version", "version", `{"binary_version":"0.2.0"}`,
 		},
 		{
+			"missing reason on kill result", "kill_task",
+			`{"task_id":"t_1","status":"killed","worktree_path":"w","branch":"b","removed":false,"worktree_removed":false,"branch_deleted":false}`,
+		},
+		{
 			"wrong conflicts type", "check_conflicts",
 			`{"task_id":"t_1","branch":"b","base_branch":"main","conflicted":false,"conflicts":"x"}`,
 		},

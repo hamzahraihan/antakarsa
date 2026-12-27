@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/hamzahraihan/antakarsa/internal/config"
+	"github.com/hamzahraihan/antakarsa/internal/contract"
+	"github.com/hamzahraihan/antakarsa/internal/health"
 	"github.com/hamzahraihan/antakarsa/internal/mcp"
 	"github.com/hamzahraihan/antakarsa/internal/store"
-	"github.com/hamzahraihan/antakarsa/internal/worktree"
 )
 
 func TestSandboxExtraHosts(t *testing.T) {
@@ -168,7 +169,7 @@ func TestRunEventsWithoutDatabaseIsEmpty(t *testing.T) {
 func TestEventsSessionFlagFiltersStream(t *testing.T) {
 	root := t.TempDir()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(root, worktree.DefaultRoot, defaultDBName))
+	st, err := store.Open(ctx, health.DefaultDBPath(root))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -535,6 +536,48 @@ func TestResolveSettingsRejectsInvalidEnvHosts(t *testing.T) {
 	t.Setenv("ANTAKARSA_AGENTBOX_EXTRA_HOSTS", "https://api.example.com")
 	if _, err := resolveSettings(config.Config{}, "", false); err == nil {
 		t.Fatal("resolveSettings accepted a non-hostname allowlist entry")
+	}
+}
+
+// TestPruneProblemsErrorEnvelope pins the failure envelope built when prune
+// finishes with refusals or failures: general error code, human message with
+// the problems, and details carrying both the problem list and the partial
+// result.
+func TestPruneProblemsErrorEnvelope(t *testing.T) {
+	reason := "worktree has uncommitted changes; pass --force to remove"
+	result := contract.PruneResult{
+		DryRun:  false,
+		Applied: true,
+		Force:   false,
+		OrphanWorktrees: []contract.PruneOrphanWorktree{{
+			Path:   "/repo/.ak/worktree-dirty",
+			Name:   "worktree-dirty",
+			Root:   "/repo/.ak",
+			Action: "refused",
+			Reason: &reason,
+		}},
+		StaleRegistrations: []contract.PruneStaleRegistration{},
+		StaleAttachedTasks: []contract.PruneStaleAttachedTask{},
+	}
+	problems := []string{"orphan /repo/.ak/worktree-dirty: refused: " + reason}
+	env := contract.ErrorEnvelopeFor(pruneProblemsError(result, problems))
+	if env.OK || env.Code != contract.CodeInternal {
+		t.Fatalf("envelope = %+v, want ok false code internal", env)
+	}
+	if !strings.Contains(env.Error, problems[0]) {
+		t.Errorf("envelope.error = %q, want it to include the problem", env.Error)
+	}
+	details := env.Details
+	if details == nil {
+		t.Fatal("envelope details are nil")
+	}
+	gotProblems, ok := details["problems"].([]string)
+	if !ok || len(gotProblems) != 1 || gotProblems[0] != problems[0] {
+		t.Errorf("details.problems = %v, want %v", details["problems"], problems)
+	}
+	gotResult, ok := details["result"].(contract.PruneResult)
+	if !ok || !gotResult.Applied || len(gotResult.OrphanWorktrees) != 1 {
+		t.Errorf("details.result = %#v, want the partial applied result", details["result"])
 	}
 }
 

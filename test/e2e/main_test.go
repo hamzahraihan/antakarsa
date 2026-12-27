@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/hamzahraihan/antakarsa/internal/agent"
+	"github.com/hamzahraihan/antakarsa/internal/git"
 )
 
 var (
@@ -42,6 +44,14 @@ func TestMain(m *testing.M) {
 	// has no config.json, so every run sees the defaults. The CLI inherits
 	// this environment, exactly like a developer's shell would.
 	if err := os.Setenv("ANTAKARSA_CONFIG", filepath.Join(dir, "config.json")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// The CLI runs below get GIT_CONFIG_NOSYSTEM=1 so the host's system git
+	// config (for example core.autocrlf) cannot affect the temp repos. Keep
+	// in-process git.Client calls under the same rule so worktree checkouts
+	// and status checks agree.
+	if err := os.Setenv("GIT_CONFIG_NOSYSTEM", "1"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -955,6 +965,7 @@ func TestJSONErrorsWriteStructuredEnvelope(t *testing.T) {
 			"--prompt", "p", "--mode", "attach", "--json")
 		id, _ := created["task_id"].(string)
 		wt, _ := created["worktree_path"].(string)
+		branch, _ := created["branch"].(string)
 		if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -967,8 +978,20 @@ func TestJSONErrorsWriteStructuredEnvelope(t *testing.T) {
 			t.Errorf("code = %v, want dirty_worktree", env["code"])
 		}
 		details, _ := env["details"].(map[string]any)
-		if details["task_id"] != id {
-			t.Errorf("details = %v, want task_id %s", env["details"], id)
+		if details["task_id"] != id || details["worktree_path"] != wt || details["branch"] != branch {
+			t.Errorf("details = %v, want task_id %s worktree_path %s branch %s", env["details"], id, wt, branch)
+		}
+		if details["status"] != "killed" || details["removed"] != false ||
+			details["worktree_removed"] != false || details["branch_deleted"] != false {
+			t.Errorf("details = %v, want status killed and all removal flags false", details)
+		}
+		reason, _ := details["reason"].(string)
+		if !strings.Contains(reason, "uncommitted changes") || !strings.Contains(fmt.Sprint(env["error"]), reason) {
+			t.Errorf("details.reason = %q, error = %v, want human refusal reason", reason, env["error"])
+		}
+		reasons, _ := details["reasons"].([]any)
+		if len(reasons) == 0 || !strings.Contains(fmt.Sprint(reasons), "uncommitted changes") {
+			t.Errorf("details.reasons = %v, want uncommitted changes", details["reasons"])
 		}
 		if !strings.Contains(res.stderr, "not removed") {
 			t.Errorf("stderr = %q, want the refusal reason", res.stderr)
@@ -1076,11 +1099,11 @@ func TestDoctorTaskHealth(t *testing.T) {
 		t.Fatalf("remove task worktree: %v", err)
 	}
 	orphan := filepath.Join(dir, ".ak", "worktree-orphan")
-	gitCmd := exec.Command("git", "worktree", "add", "-b", "ak/orphan", orphan, "main")
-	gitCmd.Dir = dir
-	gitCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := gitCmd.CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add orphan: %v\n%s", err, out)
+	if err := os.MkdirAll(filepath.Dir(orphan), 0o755); err != nil {
+		t.Fatalf("mkdir orphan root: %v", err)
+	}
+	if err := git.New(dir).WorktreeAdd(context.Background(), orphan, "ak/orphan", "main"); err != nil {
+		t.Fatalf("worktree add orphan: %v", err)
 	}
 
 	report = doctorReport(t, dir, clearRoot)
@@ -1151,28 +1174,16 @@ func TestDoctorTaskHealth(t *testing.T) {
 }
 
 // runPruneJSON runs `prune ... --json` keeping stdout separate from stderr, so
-// a non-zero apply exit still yields the JSON result plus the stderr summary.
+// a non-zero apply exit still yields the JSON document (result or error
+// envelope) plus the stderr summary.
 func runPruneJSON(t *testing.T, dir string, args ...string) (map[string]any, int, string) {
 	t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "ANTAKARSA_MAX_CONCURRENT=3", "GIT_CONFIG_NOSYSTEM=1", "ANTAKARSA_WORKTREE_ROOT=")
-	out, err := cmd.Output()
-	code := 0
-	stderr := ""
-	if err != nil {
-		exitErr, ok := err.(*exec.ExitError)
-		if !ok {
-			t.Fatalf("command %v: %v", args, err)
-		}
-		code = exitErr.ExitCode()
-		stderr = string(exitErr.Stderr)
-	}
+	res := runSplitEnv(t, dir, []string{"ANTAKARSA_WORKTREE_ROOT="}, args...)
 	var result map[string]any
-	if decodeErr := json.Unmarshal(out, &result); decodeErr != nil {
-		t.Fatalf("decode prune output %q: %v (stderr: %s)", out, decodeErr, stderr)
+	if decodeErr := json.Unmarshal([]byte(res.stdout), &result); decodeErr != nil {
+		t.Fatalf("decode prune output %q: %v (stderr: %s)", res.stdout, decodeErr, res.stderr)
 	}
-	return result, code, stderr
+	return result, res.exitCode, res.stderr
 }
 
 func entriesByKey(t *testing.T, raw any, key string) map[string]map[string]any {
@@ -1188,12 +1199,15 @@ func entriesByKey(t *testing.T, raw any, key string) map[string]map[string]any {
 }
 
 // TestPruneCommand pins the CLI surface: default dry-run changes nothing and
-// creates no database, --confirm applies orphan removal/registration pruning/
-// attached-task reclamation, dirty orphan refusal exits non-zero with truthful
-// JSON, --force removes it, and --older-than filters attached reclamation.
+// creates no database, --confirm applies orphan removal, selective pruning of
+// unreferenced registrations, and attached-task reclamation, a dirty orphan
+// refusal exits non-zero with a structured error envelope (or text result
+// without --json), --force removes it, and --older-than filters attached
+// reclamation while referenced registrations stay skipped.
 func TestPruneCommand(t *testing.T) {
 	dir := repo(t)
 	clearRoot := []string{"ANTAKARSA_WORKTREE_ROOT="}
+	ctx := context.Background()
 
 	// No database: dry-run reports empty arrays and creates no .ak/.
 	fresh, code, _ := runPruneJSON(t, dir, "prune", "--repo", dir, "--json")
@@ -1210,7 +1224,9 @@ func TestPruneCommand(t *testing.T) {
 		t.Fatalf("prune dry-run created .ak/: %v", err)
 	}
 
-	// Seed an attached task whose worktree disappears and an orphan worktree.
+	// Seed an attached task whose worktree disappears (referenced stale
+	// registration), an orphan worktree (unreferenced) and a stale
+	// registration with no task row (selectively pruned).
 	created := runJSONEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "prune-stale",
 		"--prompt", "p", "--mode", "attach", "--json")
 	id, _ := created["task_id"].(string)
@@ -1219,11 +1235,15 @@ func TestPruneCommand(t *testing.T) {
 		t.Fatalf("remove task worktree: %v", err)
 	}
 	orphan := filepath.Join(dir, ".ak", "worktree-orphan")
-	addCmd := exec.Command("git", "worktree", "add", "-b", "ak/prune-orphan", orphan, "main")
-	addCmd.Dir = dir
-	addCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := addCmd.CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add orphan: %v\n%s", err, out)
+	if err := git.New(dir).WorktreeAdd(ctx, orphan, "ak/prune-orphan", "main"); err != nil {
+		t.Fatalf("worktree add orphan: %v", err)
+	}
+	unrefStale := filepath.Join(dir, ".ak", "worktree-unref-stale")
+	if err := git.New(dir).WorktreeAdd(ctx, unrefStale, "ak/unref-stale", "main"); err != nil {
+		t.Fatalf("worktree add unref stale: %v", err)
+	}
+	if err := os.RemoveAll(unrefStale); err != nil {
+		t.Fatalf("remove unref stale worktree: %v", err)
 	}
 
 	// Dry-run reports candidates and changes nothing.
@@ -1236,8 +1256,12 @@ func TestPruneCommand(t *testing.T) {
 		t.Errorf("orphan worktrees = %v, want %s would_remove", dry["orphan_worktrees"], orphan)
 	}
 	regs := entriesByKey(t, dry["stale_registrations"], "path")
-	if got := regs[wt]; got == nil || got["action"] != "would_prune" {
-		t.Errorf("stale registrations = %v, want %s would_prune", dry["stale_registrations"], wt)
+	if got := regs[wt]; got == nil || got["action"] != "skipped" ||
+		!strings.Contains(fmt.Sprint(got["reason"]), "referenced by a task row") {
+		t.Errorf("referenced stale registration = %v, want %s skipped with referenced reason", got, wt)
+	}
+	if got := regs[unrefStale]; got == nil || got["action"] != "would_prune" {
+		t.Errorf("unreferenced stale registration = %v, want %s would_prune", got, unrefStale)
 	}
 	tasks := entriesByKey(t, dry["stale_attached_tasks"], "task_id")
 	if got := tasks[id]; got == nil || got["action"] != "would_reclaim" {
@@ -1259,7 +1283,8 @@ func TestPruneCommand(t *testing.T) {
 		"dry_run=true",
 		"orphan_worktree path=" + orphan,
 		"action=would_remove",
-		"stale_registration path=" + wt,
+		"stale_registration path=" + wt + " branch=ak/prune-stale action=skipped",
+		"stale_registration path=" + unrefStale + " branch=ak/unref-stale action=would_prune",
 		"stale_attached_task task_id=" + id,
 		"action=would_reclaim",
 	} {
@@ -1268,7 +1293,8 @@ func TestPruneCommand(t *testing.T) {
 		}
 	}
 
-	// Apply with --confirm reclaims all three.
+	// Apply with --confirm removes the orphan, selectively prunes only the
+	// unreferenced stale registration, and reclaims the attached task.
 	applied, code, stderr := runPruneJSON(t, dir, "prune", "--repo", dir, "--confirm", "--json")
 	if code != 0 {
 		t.Fatalf("prune --confirm exit = %d (stderr: %s)\n%v", code, stderr, applied)
@@ -1279,8 +1305,13 @@ func TestPruneCommand(t *testing.T) {
 	if got := entriesByKey(t, applied["orphan_worktrees"], "path")[orphan]; got == nil || got["action"] != "removed" {
 		t.Errorf("applied orphan_worktrees = %v, want removed", applied["orphan_worktrees"])
 	}
-	if got := entriesByKey(t, applied["stale_registrations"], "path")[wt]; got == nil || got["action"] != "pruned" {
-		t.Errorf("applied stale_registrations = %v, want pruned", applied["stale_registrations"])
+	appliedRegs := entriesByKey(t, applied["stale_registrations"], "path")
+	if got := appliedRegs[unrefStale]; got == nil || got["action"] != "pruned" {
+		t.Errorf("applied unreferenced registration = %v, want pruned", got)
+	}
+	if got := appliedRegs[wt]; got == nil || got["action"] != "skipped" ||
+		!strings.Contains(fmt.Sprint(got["reason"]), "referenced by a task row") {
+		t.Errorf("applied referenced registration = %v, want skipped with referenced reason", got)
 	}
 	if got := entriesByKey(t, applied["stale_attached_tasks"], "task_id")[id]; got == nil || got["action"] != "reclaimed" {
 		t.Errorf("applied stale_attached_tasks = %v, want reclaimed", applied["stale_attached_tasks"])
@@ -1288,32 +1319,74 @@ func TestPruneCommand(t *testing.T) {
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Errorf("orphan %s still exists after apply: %v", orphan, err)
 	}
+	regsAfter, err := git.New(dir).WorktreeList(ctx)
+	if err != nil {
+		t.Fatalf("WorktreeList after apply: %v", err)
+	}
+	stillRegistered := map[string]bool{}
+	for _, reg := range regsAfter {
+		stillRegistered[strings.ReplaceAll(filepath.Clean(reg.Path), "\\", "/")] = true
+	}
+	if !stillRegistered[strings.ReplaceAll(filepath.Clean(wt), "\\", "/")] {
+		t.Errorf("referenced stale registration %s was pruned indirectly", wt)
+	}
+	if stillRegistered[strings.ReplaceAll(filepath.Clean(unrefStale), "\\", "/")] {
+		t.Errorf("unreferenced stale registration %s survived apply", unrefStale)
+	}
 	if st := runJSONEnv(t, dir, clearRoot, "get-status", "--repo", dir, "--task-id", id, "--json"); st["status"] != "killed" || st["outcome"] != "killed" {
 		t.Fatalf("reclaimed task status = %v/%v, want killed/killed", st["status"], st["outcome"])
 	}
 
-	// A dirty orphan is refused without --force (non-zero apply exit, truthful
-	// JSON), then removed with --force.
+	// A dirty orphan refused without --force: --json emits the shared error
+	// envelope with problems and partial result; without --json stdout keeps
+	// the human text result and stderr keeps the summary.
 	dirty := filepath.Join(dir, ".ak", "worktree-dirty-cli")
-	dirtyCmd := exec.Command("git", "worktree", "add", "-b", "ak/prune-dirty", dirty, "main")
-	dirtyCmd.Dir = dir
-	dirtyCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := dirtyCmd.CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add dirty: %v\n%s", err, out)
+	if err := git.New(dir).WorktreeAdd(ctx, dirty, "ak/prune-dirty", "main"); err != nil {
+		t.Fatalf("worktree add dirty: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dirty, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	refused, code, stderr := runPruneJSON(t, dir, "prune", "--repo", dir, "--apply", "--json")
-	if code == 0 {
-		t.Fatalf("prune --apply with dirty orphan exit = 0, want non-zero; result=%v", refused)
+	refused := runSplitEnv(t, dir, clearRoot, "prune", "--repo", dir, "--apply", "--json")
+	if refused.exitCode == 0 {
+		t.Fatalf("prune --apply with dirty orphan exit = 0, want non-zero (stdout: %s)", refused.stdout)
 	}
-	if got := entriesByKey(t, refused["orphan_worktrees"], "path")[dirty]; got == nil || got["action"] != "refused" ||
+	if refused.exitCode != 1 {
+		t.Errorf("prune --apply dirty exit = %d, want 1", refused.exitCode)
+	}
+	env := decodeErrorEnvelope(t, refused.stdout)
+	if env["code"] != "internal" {
+		t.Errorf("prune failure envelope code = %v, want internal", env["code"])
+	}
+	details, ok := env["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("prune failure details = %T, want object", env["details"])
+	}
+	problems, _ := details["problems"].([]any)
+	if len(problems) == 0 || !strings.Contains(fmt.Sprint(problems), dirty) {
+		t.Errorf("prune failure details.problems = %v, want the dirty orphan problem", details["problems"])
+	}
+	partial, ok := details["result"].(map[string]any)
+	if !ok || partial["applied"] != true || partial["dry_run"] != false {
+		t.Fatalf("prune failure details.result = %v, want the applied partial result", details["result"])
+	}
+	if got := entriesByKey(t, partial["orphan_worktrees"], "path")[dirty]; got == nil || got["action"] != "refused" ||
 		!strings.Contains(fmt.Sprint(got["reason"]), "uncommitted changes") {
-		t.Errorf("dirty orphan result = %v, want refused for uncommitted changes", refused["orphan_worktrees"])
+		t.Errorf("dirty orphan result = %v, want refused for uncommitted changes", got)
 	}
-	if !strings.Contains(stderr, "prune:") {
-		t.Errorf("stderr = %q, want a prune summary", stderr)
+	if !strings.Contains(refused.stderr, "prune:") {
+		t.Errorf("stderr = %q, want a prune summary", refused.stderr)
+	}
+	plain := runSplitEnv(t, dir, clearRoot, "prune", "--repo", dir, "--apply")
+	if plain.exitCode != 1 {
+		t.Errorf("non-JSON prune --apply dirty exit = %d, want 1 (stdout: %s)", plain.exitCode, plain.stdout)
+	}
+	if !strings.Contains(plain.stdout, "dry_run=false") || !strings.Contains(plain.stdout, "orphan_worktree path="+dirty) ||
+		!strings.Contains(plain.stdout, "action=refused") {
+		t.Errorf("non-JSON prune failure stdout = %q, want the truthful text result", plain.stdout)
+	}
+	if !strings.Contains(plain.stderr, "prune:") {
+		t.Errorf("non-JSON prune failure stderr = %q, want the summary", plain.stderr)
 	}
 	if info, err := os.Stat(dirty); err != nil || !info.IsDir() {
 		t.Fatalf("refused dirty orphan was removed: %v", err)
@@ -1329,7 +1402,8 @@ func TestPruneCommand(t *testing.T) {
 		t.Errorf("dirty orphan still exists after --force: %v", err)
 	}
 
-	// Age threshold: a freshly created stale attached task is skipped.
+	// Age threshold: a freshly created stale attached task is skipped, and its
+	// referenced registration stays skipped too.
 	young := runJSONEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "prune-young",
 		"--prompt", "p", "--mode", "attach", "--json")
 	youngID, _ := young["task_id"].(string)
@@ -1358,11 +1432,11 @@ func TestPruneCommand(t *testing.T) {
 	if res.exitCode != 2 {
 		t.Fatalf("invalid --older-than --json exit = %d, want 2 (stdout: %s, stderr: %s)", res.exitCode, res.stdout, res.stderr)
 	}
-	env := decodeErrorEnvelope(t, res.stdout)
+	env = decodeErrorEnvelope(t, res.stdout)
 	if env["code"] != "invalid_input" {
 		t.Errorf("invalid --older-than code = %v, want invalid_input", env["code"])
 	}
-	details, _ := env["details"].(map[string]any)
+	details, _ = env["details"].(map[string]any)
 	if details["field"] != "older_than" || details["value"] != "not-a-duration" {
 		t.Errorf("invalid --older-than details = %v, want field older_than value not-a-duration", details)
 	}
@@ -1370,7 +1444,7 @@ func TestPruneCommand(t *testing.T) {
 		t.Errorf("invalid --older-than stderr = %q, want the human message", res.stderr)
 	}
 	// Without --json the failure stays stderr-only (no envelope on stdout).
-	plain := runSplit(t, dir, "prune", "--repo", dir, "--older-than", "not-a-duration")
+	plain = runSplit(t, dir, "prune", "--repo", dir, "--older-than", "not-a-duration")
 	if plain.exitCode != 2 {
 		t.Fatalf("invalid --older-than exit = %d, want 2", plain.exitCode)
 	}
@@ -1454,11 +1528,8 @@ func TestCreateTaskCollisionCLI(t *testing.T) {
 
 	// Branch-only collision: path free, branch taken; fail reports collision
 	// branch and creates no worktree.
-	branchCmd := exec.Command("git", "branch", "ak/cli-branch-only")
-	branchCmd.Dir = dir
-	branchCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := branchCmd.CombinedOutput(); err != nil {
-		t.Fatalf("git branch: %v\n%s", err, out)
+	if err := git.New(dir).CreateBranch(context.Background(), "ak/cli-branch-only", ""); err != nil {
+		t.Fatalf("create branch: %v", err)
 	}
 	res = runSplitEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-branch-only",
 		"--prompt", "p", "--mode", "attach", "--on-collision", "fail", "--json")

@@ -296,7 +296,9 @@ type PruneOrphanWorktree struct {
 }
 
 // PruneStaleRegistration is one stale git worktree registration candidate and
-// what prune did with it. Action is would_prune, pruned or failed.
+// what prune did with it. Action is would_prune, pruned, skipped or failed;
+// skipped covers a registration a task row references or whose directory
+// reappeared, and Reason explains a skip or failure.
 type PruneStaleRegistration struct {
 	Path   string  `json:"path"`
 	Branch string  `json:"branch"`
@@ -325,8 +327,10 @@ type PruneStaleAttachedTask struct {
 // KillTaskResult is the payload of kill_task. WorktreeRemoved and
 // BranchDeleted report each removal independently and are true when the
 // worktree directory or branch is gone after the kill (removed by the call or
-// already absent). Removed is true only when both are true. Reason explains
-// any refusal or failure that left one of them behind.
+// already absent). Removed is true only when both are true. Reason is always
+// serialized: it explains any refusal or failure that left something behind,
+// and is null only when both are removed. A refusal without force also carries
+// these fields and reasons in the error details.
 type KillTaskResult struct {
 	TaskID          string     `json:"task_id"`
 	Status          TaskStatus `json:"status"`

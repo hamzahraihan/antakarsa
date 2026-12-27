@@ -61,10 +61,14 @@ type OrphanWorktree struct {
 }
 
 // StaleRegistration is a git worktree registration whose directory is missing.
-// The scan reports it and never prunes it.
+// The scan reports it and never prunes it. Referenced records whether a task
+// row points at the same worktree path; prune never removes referenced
+// registrations. It is Go-only context for prune and is not part of the
+// doctor JSON report.
 type StaleRegistration struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch"`
+	Path       string `json:"path"`
+	Branch     string `json:"branch"`
+	Referenced bool   `json:"-"`
 }
 
 // Report is the machine-readable result of one scan. The three finding arrays
@@ -80,6 +84,19 @@ type Report struct {
 
 // DefaultDBPath is the task database location for a repository.
 func DefaultDBPath(repoRoot string) string {
+	return ResolveDBPath(repoRoot, "")
+}
+
+// ResolveDBPath resolves the task database path for a repository: an override
+// replaces the default location, and a relative override resolves against the
+// repository root. Empty means <repoRoot>/.ak/antakarsa.db.
+func ResolveDBPath(repoRoot, override string) string {
+	if strings.TrimSpace(override) != "" {
+		if filepath.IsAbs(override) {
+			return override
+		}
+		return filepath.Join(repoRoot, override)
+	}
 	return filepath.Join(repoRoot, worktree.DefaultRoot, "antakarsa.db")
 }
 
@@ -109,17 +126,20 @@ func Collect(ctx context.Context, opts Options) Report {
 	}
 
 	allTasks := readTasks(ctx, repoRoot, opts.DBPath, &report)
+	referenced := taskWorktreePaths(allTasks)
 
 	gitClient := git.New(repoRoot)
 	worktrees, wtErr := gitClient.WorktreeList(ctx)
 	registered := make(map[string]git.Worktree, len(worktrees))
 	if wtErr == nil {
 		for _, wt := range worktrees {
-			registered[pathKey(wt.Path)] = wt
+			key := PathKey(wt.Path)
+			registered[key] = wt
 			if _, statErr := os.Stat(wt.Path); statErr != nil {
 				report.StaleRegistrations = append(report.StaleRegistrations, StaleRegistration{
-					Path:   cleanDisplay(wt.Path),
-					Branch: wt.Branch,
+					Path:       DisplayPath(wt.Path),
+					Branch:     wt.Branch,
+					Referenced: referenced[key],
 				})
 			}
 		}
@@ -140,19 +160,14 @@ func Collect(ctx context.Context, opts Options) Report {
 		}
 	}
 
-	report.OrphanWorktrees = findOrphans(repoRoot, opts.WorktreeRoot, allTasks, registered, &report)
+	report.OrphanWorktrees = findOrphans(repoRoot, opts.WorktreeRoot, allTasks, referenced, registered, &report)
 	return report
 }
 
 // readTasks reads every task row through the read-only store handle. A missing
 // database means no tasks, not an error, and must not be created.
 func readTasks(ctx context.Context, repoRoot, dbOverride string, report *Report) []store.Task {
-	dbPath := dbOverride
-	if strings.TrimSpace(dbPath) == "" {
-		dbPath = DefaultDBPath(repoRoot)
-	} else if !filepath.IsAbs(dbPath) {
-		dbPath = filepath.Join(repoRoot, dbPath)
-	}
+	dbPath := ResolveDBPath(repoRoot, dbOverride)
 	if _, err := os.Stat(dbPath); err != nil {
 		if !os.IsNotExist(err) {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("inspect task store %s: %v", dbPath, err))
@@ -211,7 +226,7 @@ func staleAttached(ctx context.Context, gc *git.Client, t store.Task, now time.T
 	return StaleAttachedTask{
 		TaskID:         t.ID,
 		Name:           t.Name,
-		WorktreePath:   cleanDisplay(t.WorktreePath),
+		WorktreePath:   DisplayPath(t.WorktreePath),
 		WorktreeExists: worktreeExists,
 		Branch:         t.Branch,
 		BranchExists:   branchExists,
@@ -226,13 +241,7 @@ func staleAttached(ctx context.Context, gc *git.Client, t store.Task, now time.T
 // task row references. Known roots are the default <repo>/.ak, the configured
 // fallback root when set, and the parent directory of every recorded task
 // worktree. The main repository checkout is never reported.
-func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, registered map[string]git.Worktree, report *Report) []OrphanWorktree {
-	referenced := make(map[string]bool, len(tasks))
-	for _, t := range tasks {
-		if strings.TrimSpace(t.WorktreePath) != "" {
-			referenced[pathKey(t.WorktreePath)] = true
-		}
-	}
+func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, referenced map[string]bool, registered map[string]git.Worktree, report *Report) []OrphanWorktree {
 	seenRoots := map[string]bool{}
 	roots := []string{}
 	addRoot := func(root string) {
@@ -243,7 +252,7 @@ func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, registered
 		if err != nil {
 			return
 		}
-		key := pathKey(abs)
+		key := PathKey(abs)
 		if seenRoots[key] {
 			return
 		}
@@ -273,7 +282,7 @@ func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, registered
 	}
 	sort.Strings(roots)
 
-	repoKey := pathKey(repoRoot)
+	repoKey := PathKey(repoRoot)
 	orphans := []OrphanWorktree{}
 	seenOrphans := map[string]bool{}
 	for _, root := range roots {
@@ -290,7 +299,7 @@ func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, registered
 			}
 			name := entry.Name()
 			path := filepath.Join(root, name)
-			key := pathKey(path)
+			key := PathKey(path)
 			if key == repoKey || referenced[key] || seenOrphans[key] {
 				continue
 			}
@@ -299,7 +308,7 @@ func findOrphans(repoRoot, configuredRoot string, tasks []store.Task, registered
 			}
 			seenOrphans[key] = true
 			orphans = append(orphans, OrphanWorktree{
-				Path: cleanDisplay(path),
+				Path: DisplayPath(path),
 				Name: name,
 				Root: root,
 			})
@@ -326,8 +335,20 @@ func isWorktreeDir(path, name string, registered map[string]git.Worktree, key st
 	return false
 }
 
-// cleanDisplay returns an absolute cleaned path for display.
-func cleanDisplay(path string) string {
+// taskWorktreePaths returns the identity keys of every worktree path a task
+// row references.
+func taskWorktreePaths(tasks []store.Task) map[string]bool {
+	referenced := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		if strings.TrimSpace(t.WorktreePath) != "" {
+			referenced[PathKey(t.WorktreePath)] = true
+		}
+	}
+	return referenced
+}
+
+// DisplayPath returns an absolute cleaned path for display.
+func DisplayPath(path string) string {
 	if path == "" {
 		return ""
 	}
@@ -337,10 +358,10 @@ func cleanDisplay(path string) string {
 	return filepath.Clean(path)
 }
 
-// pathKey normalises a path for identity comparisons, resolving symlinks when
+// PathKey normalises a path for identity comparisons, resolving symlinks when
 // the path (or its existing prefix) can be resolved so /var and /private/var
 // spellings of the same directory compare equal.
-func pathKey(path string) string {
+func PathKey(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path

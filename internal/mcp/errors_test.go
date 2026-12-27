@@ -66,6 +66,21 @@ func TestToolErrorStructuredEnvelope(t *testing.T) {
 	}
 }
 
+func TestToolErrorCollisionHint(t *testing.T) {
+	collision := contract.WithDetails(
+		contract.Wrap(contract.ErrConflict, "worktree slug %q collides", "demo"),
+		map[string]any{"collision": "path", "slug": "demo"})
+	result := ToolError(collision)
+	text := result["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, `on_collision: "suffix"`) {
+		t.Errorf("collision hint = %q, want the on_collision suffix guidance", text)
+	}
+	mergeText := ToolError(contract.ErrConflict)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(mergeText, "Review the branch with get_diff") || strings.Contains(mergeText, "on_collision") {
+		t.Errorf("merge conflict hint = %q, want the merge review hint", mergeText)
+	}
+}
+
 func TestToolErrorMapsSentinelsToStableCodes(t *testing.T) {
 	cases := []struct {
 		sentinel error

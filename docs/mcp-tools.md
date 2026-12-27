@@ -3,7 +3,7 @@
 `antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the ten task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.21.0`; the binary version is `0.2.0`.
+The contract version is `1.22.0`; the binary version is `0.2.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -69,19 +69,23 @@ or `reserved`) and `created_at`.
 branch it prunes stale git worktree registrations, so a branch whose worktree
 directory was removed outside git can still be deleted. `worktree_removed` and
 `branch_deleted` report each removal independently: true when the worktree
-directory or branch is absent after the kill (removed now or already absent).
-`removed` is true only when both are true, and `reason` names anything left
-behind. Refusals before removal (missing confirmation, stale PID, or a dirty,
-unmerged or attached worktree without `force`) return an error with all three
-flags false and `reason` explaining why. Once removal is allowed, a failed
-worktree removal or branch deletion is reported in those fields (`removed:
-false`, the affected flag false, and `reason` naming the failure) with
-`status: killed`, not as an error, because the agent is already stopped and
-the result is the caller's record of what remains on disk. `force` removes the
-worktree with `git worktree remove --force` and deletes the branch with
-`git branch -D`; without it a dirty worktree or unmerged branch is refused, and
-an attached worktree is always refused. A branch that is gone after the kill
-counts as deleted.
+directory or branch is absent after the kill (removed now or already absent,
+including a branch that was already deleted before a non-force kill). `removed`
+is true only when both are true, and `reason` is always present in the result:
+it is null only when both are removed and names what was left behind whenever
+any removal flag is false. Refusals before removal (missing confirmation, stale
+PID, or a dirty, unmerged or attached worktree without `force`) return an error
+whose `details` carry the same refusal result (`task_id`, `status`,
+`worktree_path`, `branch`, `removed`, `worktree_removed`, `branch_deleted`, and
+`reason`, with all three removal flags false) plus `reasons`, while the message
+explains the refusal. Once removal is allowed, a failed worktree removal or branch
+deletion is reported in those fields (`removed: false`, the affected flag false,
+and `reason` naming the failure) with `status: killed`, not as an error, because
+the agent is already stopped and the result is the caller's record of what
+remains on disk. `force` removes the worktree with `git worktree remove --force`
+and deletes the branch with `git branch -D`; without it a dirty worktree or
+unmerged branch is refused, and an attached worktree is always refused. A branch
+that is gone after the kill counts as deleted.
 
 Statuses: `attached`, `running`, `completed`, `failed`, `timed_out`, `killed`,
 `conflicted`, `merged`. Outcomes: `unknown`, `clean_exit`, `nonzero_exit`,
@@ -109,23 +113,24 @@ and still writes the human-readable error to stderr, with exit codes unchanged:
 
 - `invalid_input` (`ErrInvalidInput`, exit 2): an argument or flag failed validation.
 - `not_found` (`ErrNotFound`, exit 1): no task matches the identifier.
-- `conflict` (`ErrConflict`, exit 3): the merge conflicts with the base branch.
+- `conflict` (`ErrConflict`, exit 3): the merge conflicts with the base branch (`details`: `task_id`, `branch`, `base_branch`, `conflicts`), or `create_task` with `on_collision: "fail"` found the requested worktree path or branch already taken (`details`: `name`, `slug`, `worktree_path`, `branch`, `path_exists`, `branch_exists`, `collision` = `path`, `branch` or `path_and_branch`, `policy`).
 - `checks_failed` (`ErrChecksFailed`, exit 4): the merge gate checks did not pass.
 - `needs_confirmation` (`ErrNeedsConfirmation`, exit 1): a destructive call lacked `confirm: true`.
-- `has_changes` (`ErrHasChanges`, exit 1): the worktree has uncommitted changes or unmerged commits.
+- `has_changes` (`ErrHasChanges`, exit 1) and `dirty_worktree` (`ErrDirtyWorktree`, exit 1): the worktree has uncommitted changes or unmerged commits; both codes are kept for compatibility and map to the same force hint. A `kill_task` refusal carries the refusal result fields plus `reasons` in `details`.
 - `session_task_limit` (`ErrMaxTasks`, exit 1): the per-session limit or the global concurrency cap was reached. A per-session refusal carries `details.limit_kind` `"session"` with `session`, `limit`, `active_count`, `remaining` and `active_tasks` (the same entries as `session_status`, one per counted slot); a concurrency refusal carries `limit_kind` `"concurrency"` and `max_concurrent`.
 - `agent_failure` (`ErrAgentFailed`, exit 1): the agent process exited unsuccessfully.
 - `timeout` (`ErrTimeout`, exit 1): the operation exceeded its deadline.
 - `unsupported` (`ErrUnsupported`, exit 1): the mode, host, agent or operation is not supported.
 - `recursion` (`ErrRecursion`, exit 1): a launched agent tried to create a nested task.
-- `dirty_worktree` (`ErrDirtyWorktree`, exit 1): removal or cleanup would discard a dirty or unmerged worktree.
 - `cross_boundary` (`ErrCrossBoundary`, exit 1): host and repository live in different environments (for example a Windows host with a WSL repository).
-- `internal` (no sentinel, exit 1): any failure matching no sentinel above.
+- `internal` (no sentinel, exit 1): any failure matching no sentinel above, including a `prune --json` run that finished with per-item refusals or failures; that envelope's `details` carry `problems` (the human summary lines) and `result` (the partial `PruneResult`).
 
 `details` is an object when the service knows structured context (for example
-`task_id` on a not-found error, the conflicting paths on a conflict, or the
-reasons list on a dirty-worktree refusal) and null otherwise. Exit code 0 is
-success; the mapping in `contract.ExitCodeFor` is unchanged.
+`task_id` on a not-found error, the conflicting paths or colliding branch on a
+conflict, the refusal result fields and `reasons` list on a dirty-worktree
+refusal, or `problems` and `result` on a failing `prune --json`) and null
+otherwise. Exit code 0 is success; the mapping in `contract.ExitCodeFor` is
+unchanged.
 
 In `launch` mode Antakarsa controls the process and sandbox; in `attach` mode it
 does not, and a host may commit or change git config on its own. Only `launch`

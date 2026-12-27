@@ -159,6 +159,56 @@ func TestKillDeletesBranchBehindMissingWorktreeRegistration(t *testing.T) {
 	}
 }
 
+// TestKillSucceedsWhenBranchAlreadyAbsentWithoutForce pins the regression:
+// a clean task whose branch was already deleted outside Antakarsa must not
+// fail the unmerged-commit check. Non-force kill reports both removals true.
+func TestKillSucceedsWhenBranchAlreadyAbsentWithoutForce(t *testing.T) {
+	ctx := context.Background()
+	dir, st := newTestRepo(t)
+	svc := testService(dir, st, Config{LaunchSupervisor: noSupervisor})
+	res, err := svc.Create(ctx, contract.CreateTaskArgs{
+		Name: "branch-gone", Prompt: "p", Mode: contract.ModeLaunch,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// Point the task row at an already-absent branch while keeping its clean
+	// worktree: non-force kill must treat the missing branch as zero unmerged
+	// commits and report branch_deleted truthfully.
+	taskRow, err := st.Get(ctx, res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskRow.Branch = "ak/already-absent"
+	if err := st.Update(ctx, taskRow); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := git.New(dir).BranchExists(ctx, taskRow.Branch); err != nil || exists {
+		t.Fatalf("branch %s should not exist: exists=%t err=%v", taskRow.Branch, exists, err)
+	}
+
+	killed, err := svc.Kill(ctx, contract.KillTaskArgs{TaskID: res.TaskID, Confirm: true})
+	if err != nil {
+		t.Fatalf("Kill with absent branch returned error: %v", err)
+	}
+	if !killed.WorktreeRemoved || !killed.BranchDeleted || !killed.Removed {
+		t.Fatalf("kill result = %+v, want worktree_removed, branch_deleted and removed true", killed)
+	}
+	if killed.Reason != nil {
+		t.Fatalf("reason = %q, want nil when both are absent", *killed.Reason)
+	}
+	if _, err := os.Stat(res.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("worktree %s still exists after kill: %v", res.WorktreePath, err)
+	}
+	task, err := st.Get(ctx, res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != string(contract.StatusKilled) {
+		t.Errorf("stored status = %s, want killed", task.Status)
+	}
+}
+
 // TestKillReportsPartialRemovalTruthfully makes the branch deletion fail while
 // the worktree is removed: the task points at the checked-out main branch. The
 // result must report worktree_removed true, branch_deleted false, removed
@@ -288,6 +338,27 @@ func TestKillRefusesUnsafeRemovalWithoutForce(t *testing.T) {
 			}
 			if killed.Reason == nil || !strings.Contains(*killed.Reason, tc.wantReason) {
 				t.Fatalf("reason = %v, want it to mention %q", killed.Reason, tc.wantReason)
+			}
+			details := contract.DetailsFor(err)
+			if details == nil {
+				t.Fatalf("refusal error has no structured details: %v", err)
+			}
+			if details["task_id"] != taskID || details["worktree_path"] != task.WorktreePath || details["branch"] != branch {
+				t.Errorf("details = %v, want task_id %s worktree_path %s branch %s", details, taskID, task.WorktreePath, branch)
+			}
+			if details["status"] != string(killed.Status) || details["removed"] != false ||
+				details["worktree_removed"] != false || details["branch_deleted"] != false {
+				t.Errorf("details = %v, want status %s and all removal flags false", details, killed.Status)
+			}
+			if details["reason"] != *killed.Reason {
+				t.Errorf("details.reason = %v, want %q", details["reason"], *killed.Reason)
+			}
+			reasonList, _ := details["reasons"].([]string)
+			if len(reasonList) == 0 || !strings.Contains(strings.Join(reasonList, ";"), tc.wantReason) {
+				t.Errorf("details.reasons = %v, want it to include %q", details["reasons"], tc.wantReason)
+			}
+			if !strings.Contains(err.Error(), "not removed") || !strings.Contains(err.Error(), tc.wantReason) {
+				t.Errorf("error = %q, want human refusal naming the reason", err)
 			}
 			if _, err := os.Stat(task.WorktreePath); err != nil {
 				t.Fatalf("worktree was touched on refusal: %v", err)

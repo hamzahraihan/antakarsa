@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,42 +14,44 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/store"
 )
 
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 // initGitRepo creates a repository with one commit on main. It deliberately
 // leaves .ak absent so absent-database behavior is observable.
 func initGitRepo(t *testing.T) string {
 	t.Helper()
+	ctx := context.Background()
 	dir := t.TempDir()
-	runGit(t, dir, "init", "-b", "main")
-	runGit(t, dir, "config", "user.name", "Antakarsa Health Test")
-	runGit(t, dir, "config", "user.email", "health@antakarsa.invalid")
-	runGit(t, dir, "config", "commit.gpgsign", "false")
+	gc := git.New(dir)
+	if err := gc.Init(ctx, "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if err := gc.SetIdentity(ctx, "Antakarsa Health Test", "health@antakarsa.invalid"); err != nil {
+		t.Fatalf("set identity: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("initial\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, dir, "add", "README.md")
-	runGit(t, dir, "commit", "-m", "initial")
+	if err := gc.AddAll(ctx); err != nil {
+		t.Fatalf("stage initial commit: %v", err)
+	}
+	if _, err := gc.Commit(ctx, "initial"); err != nil {
+		t.Fatalf("commit initial: %v", err)
+	}
 	return dir
 }
 
 func commitFile(t *testing.T, dir, name string) {
 	t.Helper()
+	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, dir, "add", name)
-	runGit(t, dir, "commit", "-m", "add "+name)
+	gc := git.New(dir).InWorktree(dir)
+	if err := gc.AddAll(ctx); err != nil {
+		t.Fatalf("stage %s: %v", name, err)
+	}
+	if _, err := gc.Commit(ctx, "add "+name); err != nil {
+		t.Fatalf("commit %s: %v", name, err)
+	}
 }
 
 func addWorktree(t *testing.T, repo, path, branch string) {
@@ -58,7 +59,9 @@ func addWorktree(t *testing.T, repo, path, branch string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, repo, "worktree", "add", "-b", branch, path, "main")
+	if err := git.New(repo).WorktreeAdd(context.Background(), path, branch, "main"); err != nil {
+		t.Fatalf("worktree add %s (%s): %v", path, branch, err)
+	}
 }
 
 func seedTask(t *testing.T, st *store.Store, task store.Task) {
@@ -142,6 +145,12 @@ func TestCollectStaleAttachedOrphansAndRegistrations(t *testing.T) {
 	commitFile(t, missingWT, "gone.txt")
 	if err := os.RemoveAll(missingWT); err != nil { // stale registration left behind
 		t.Fatalf("remove worktree dir: %v", err)
+	}
+
+	unreferencedStale := filepath.Join(defaultRoot, "worktree-unref-stale")
+	addWorktree(t, repo, unreferencedStale, "ak/unref-stale")
+	if err := os.RemoveAll(unreferencedStale); err != nil { // unreferenced stale registration
+		t.Fatalf("remove unreferenced worktree dir: %v", err)
 	}
 
 	terminalWT := filepath.Join(defaultRoot, "worktree-terminal")
@@ -248,7 +257,7 @@ func TestCollectStaleAttachedOrphansAndRegistrations(t *testing.T) {
 	// Orphan worktrees: one per root, nothing referenced or non-worktree.
 	orphans := map[string]OrphanWorktree{}
 	for _, o := range report.OrphanWorktrees {
-		orphans[pathKey(o.Path)] = o
+		orphans[PathKey(o.Path)] = o
 	}
 	if len(report.OrphanWorktrees) != 3 {
 		t.Fatalf("orphan worktrees = %+v, want exactly 3 (default, configured, recorded roots)", report.OrphanWorktrees)
@@ -258,12 +267,12 @@ func TestCollectStaleAttachedOrphansAndRegistrations(t *testing.T) {
 		{orphanConfig, configRoot},
 		{orphanRecorded, recordedRoot},
 	} {
-		got, ok := orphans[pathKey(tc.path)]
+		got, ok := orphans[PathKey(tc.path)]
 		if !ok {
 			t.Errorf("orphan %s missing: %+v", tc.path, report.OrphanWorktrees)
 			continue
 		}
-		if pathKey(got.Root) != pathKey(tc.root) {
+		if PathKey(got.Root) != PathKey(tc.root) {
 			t.Errorf("orphan %s root = %s, want %s", tc.path, got.Root, tc.root)
 		}
 		if got.Name != filepath.Base(tc.path) {
@@ -271,17 +280,27 @@ func TestCollectStaleAttachedOrphansAndRegistrations(t *testing.T) {
 		}
 	}
 	for _, notOrphan := range []string{healthyWT, mergedWT, terminalWT, branchMissingWT, recordedKeep, repo, filepath.Join(defaultRoot, "logs"), filepath.Join(configRoot, "not-a-worktree")} {
-		if _, present := orphans[pathKey(notOrphan)]; present {
+		if _, present := orphans[PathKey(notOrphan)]; present {
 			t.Errorf("%s was falsely flagged as an orphan", notOrphan)
 		}
 	}
 
-	// Stale registration: the removed directory only, still registered after.
-	if len(report.StaleRegistrations) != 1 {
-		t.Fatalf("stale registrations = %+v, want one for %s", report.StaleRegistrations, missingWT)
+	// Stale registrations: both removed directories, still registered after;
+	// the task-referenced one is marked referenced, the unreferenced one not.
+	if len(report.StaleRegistrations) != 2 {
+		t.Fatalf("stale registrations = %+v, want %s and %s", report.StaleRegistrations, missingWT, unreferencedStale)
 	}
-	if pathKey(report.StaleRegistrations[0].Path) != pathKey(missingWT) || report.StaleRegistrations[0].Branch != "ak/missing-wt" {
-		t.Fatalf("stale registration = %+v, want %s branch ak/missing-wt", report.StaleRegistrations[0], missingWT)
+	byPath := map[string]StaleRegistration{}
+	for _, reg := range report.StaleRegistrations {
+		byPath[PathKey(reg.Path)] = reg
+	}
+	ref, ok := byPath[PathKey(missingWT)]
+	if !ok || ref.Branch != "ak/missing-wt" || !ref.Referenced {
+		t.Errorf("referenced stale registration = %+v, want %s branch ak/missing-wt referenced", ref, missingWT)
+	}
+	unref, ok := byPath[PathKey(unreferencedStale)]
+	if !ok || unref.Branch != "ak/unref-stale" || unref.Referenced {
+		t.Errorf("unreferenced stale registration = %+v, want %s branch ak/unref-stale unreferenced", unref, unreferencedStale)
 	}
 	afterList, err := git.New(repo).WorktreeList(context.Background())
 	if err != nil {
@@ -336,7 +355,7 @@ func TestCollectGoesReadOnlyWhenDatabaseExists(t *testing.T) {
 	}
 	// The orphan worktree scan still sees the referenced worktree as kept.
 	for _, o := range report.OrphanWorktrees {
-		if pathKey(o.Path) == pathKey(wt) {
+		if PathKey(o.Path) == PathKey(wt) {
 			t.Fatalf("referenced worktree %s was flagged as orphan", wt)
 		}
 	}

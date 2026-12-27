@@ -27,16 +27,14 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/doctor"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/health"
 	"github.com/hamzahraihan/antakarsa/internal/mcp"
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 	"github.com/hamzahraihan/antakarsa/internal/prune"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
 	"github.com/hamzahraihan/antakarsa/internal/store"
 	"github.com/hamzahraihan/antakarsa/internal/task"
-	"github.com/hamzahraihan/antakarsa/internal/worktree"
 )
-
-const defaultDBName = "antakarsa.db"
 
 // Run is the antakarsa console binary's entrypoint: args is os.Args[1:].
 func Run(args []string) {
@@ -198,9 +196,10 @@ func handlePrune(args []string) {
 	if err != nil {
 		failWithJSON(err, *jsonOut)
 	}
+	cfg, _ := config.LoadDefault()
 	res, err := prune.Run(context.Background(), prune.Options{
 		RepoRoot:     *repo,
-		WorktreeRoot: configuredPruneRoot(),
+		WorktreeRoot: config.ConfiguredWorktreeRoot(cfg),
 		Apply:        apply,
 		Force:        *force,
 		OlderThan:    olderThan,
@@ -208,15 +207,31 @@ func handlePrune(args []string) {
 	if err != nil {
 		failWithJSON(err, *jsonOut)
 	}
+	problems := prune.Problems(res)
 	if *jsonOut {
-		printJSON(res)
+		if len(problems) > 0 {
+			printJSON(contract.ErrorEnvelopeFor(pruneProblemsError(res, problems)))
+		} else {
+			printJSON(res)
+		}
 	} else {
 		fmt.Print(prune.Text(res))
 	}
-	if problems := prune.Problems(res); len(problems) > 0 {
+	if len(problems) > 0 {
 		fmt.Fprintln(os.Stderr, "prune:", strings.Join(problems, "; "))
 		os.Exit(contract.ExitError)
 	}
+}
+
+// pruneProblemsError builds the failure reported when a prune run finished
+// with per-item refusals or failures. The envelope carries the human summary
+// lines and the partial result so callers can inspect what was and was not
+// done; the CLI exits with the general-error code.
+func pruneProblemsError(res contract.PruneResult, problems []string) error {
+	return contract.WithDetails(
+		fmt.Errorf("prune completed with problems: %s", strings.Join(problems, "; ")),
+		map[string]any{"problems": problems, "result": res},
+	)
 }
 
 func parseAgeThreshold(value string) (time.Duration, error) {
@@ -237,19 +252,6 @@ func parseAgeThreshold(value string) (time.Duration, error) {
 			map[string]any{"field": "older_than", "value": value})
 	}
 	return d, nil
-}
-
-// configuredPruneRoot resolves the configured fallback worktree root the way
-// doctor does: ANTAKARSA_WORKTREE_ROOT over the config file; empty means the
-// default .ak root only.
-func configuredPruneRoot() string {
-	if env := strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")); env != "" {
-		return env
-	}
-	if cfg, err := config.LoadDefault(); err == nil && cfg.WorktreeRoot != nil {
-		return strings.TrimSpace(*cfg.WorktreeRoot)
-	}
-	return ""
 }
 
 // lazyMCPHandler initialises the core only on the first tool or resource call,
@@ -345,11 +347,11 @@ func wire(repoRoot string, sessionID string, agentName string, sandbox bool) (*w
 	if err != nil {
 		return nil, err
 	}
-	dbDir := filepath.Join(abs, worktree.DefaultRoot)
+	dbPath := health.DefaultDBPath(abs)
+	dbDir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, err
 	}
-	dbPath := filepath.Join(dbDir, defaultDBName)
 	svc, st, err := buildService(abs, dbPath, sessionID, agentName, sandbox)
 	if err != nil {
 		return nil, err
@@ -836,7 +838,7 @@ func handleListTasks(args []string) {
 	if err != nil {
 		failWithJSON(err, *jsonOut)
 	}
-	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	dbPath := health.DefaultDBPath(root)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		// No task has ever run here, so the list is empty rather than an
 		// error, and viewing it must not create .ak/ or the database.
@@ -885,12 +887,9 @@ func handleSessionStatus(args []string) {
 	if err != nil {
 		failWithJSON(err, *jsonOut)
 	}
-	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	dbPath := health.DefaultDBPath(root)
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
-		label := "(default)"
-		if *session != "" {
-			label = *session
-		}
+		label := task.SessionLabel(*session)
 		limit := task.DefaultMaxTasksPerSession
 		renderSessionStatus(contract.SessionStatusResult{
 			Session:     label,
@@ -1132,7 +1131,7 @@ func handleEvents(args []string) {
 	if err != nil {
 		failWithJSON(err, *jsonOut)
 	}
-	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	dbPath := health.DefaultDBPath(root)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		// No task has ever run here, so the stream is empty rather than an error.
 		return

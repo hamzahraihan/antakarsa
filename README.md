@@ -71,10 +71,10 @@ gate, merge, clean up.
 | **Parallelism** | As many as you can juggle | Per-task isolation, concurrency cap (default 2), recursion guard |
 | **Review and conflict check** | `git diff` by hand; merge and find out | `get-diff` against the base; `check-conflicts` via `git merge-tree`, touching nothing |
 | **Merging** | `git merge`, conflicts land in your tree | `merge-task --confirm` after the gate; `--refresh-base` only when asked |
-| **Cleanup safety** | `git worktree remove --force` and hope | `kill-task` refuses a dirty or unmerged worktree without `--force`, and reports worktree and branch removal separately |
+| **Cleanup safety** | `git worktree remove --force` and hope | `kill-task` refuses a dirty, unmerged or attached worktree without `--force`, and reports worktree and branch removal separately |
 | **Any-agent support** | Whatever you type | Built-in adapters plus a generic data-file adapter |
 | **Sandboxing** | None | Opt-in `agentbox` sandbox (`--sandbox`) |
-| **Host / MCP integration** | None | Stdio MCP server with 9 tools, an OpenCode v2 plugin and host skills |
+| **Host / MCP integration** | None | Stdio MCP server with 10 tools, an OpenCode v2 plugin and host skills |
 
 ## How it works
 
@@ -96,8 +96,8 @@ gate, merge, clean up.
 6. **Gate.** `merge-task --confirm` merges only through the gate
    ([Merge gate and safety](#merge-gate-and-safety)).
 7. **Clean up or continue.** `kill-task --confirm` stops and removes a task
-   (`--force` for dirty or unmerged work). `resume-task` continues a finished
-   session in the same worktree.
+   (`--force` for dirty, unmerged or attached work). `resume-task` continues a
+   finished session in the same worktree.
 
 ```text
  create-task ─▶ .ak/worktree-{name} · ak/{name} · SQLite row
@@ -171,14 +171,19 @@ subagents and the shell tool, and no observed guard does both. Skills use
 - Default merge moves only the base ref. `--refresh-base` fast-forwards a
   checked-out base only when safe and warns otherwise; without it, the
   checkout may stay stale.
-- `kill-task` requires `--confirm` and refuses a dirty or unmerged worktree
-  without `--force`.
+- `kill-task` requires `--confirm` and refuses a dirty, unmerged or attached
+  worktree without `--force`; the refusal is reported with the task's
+  `worktree_removed: false`, `branch_deleted: false`, `removed: false` and
+  `reason` in the error details.
+- `antakarsa prune --json` writes the error envelope (with `details.problems`
+  and the partial `details.result`) whenever an apply run finishes with refused
+  or failed items and exits non-zero.
 - No shell strings: children spawn through `os/exec` with an argv slice.
-- Exit codes: `0` success, `1` error, `2` invalid input, `3` merge conflict,
-  `4` failed merge checks. With `--json`, a failure also writes a structured
-  error envelope (`ok`, `error`, `code`, `details`) to stdout while the
-  human-readable error stays on stderr; the stable codes are listed in
-  [docs/mcp-tools.md](docs/mcp-tools.md).
+- Exit codes: `0` success, `1` error, `2` invalid input, `3` conflict (merge
+  conflict or create-task collision), `4` failed merge checks. With `--json`, a
+  failure also writes a structured error envelope (`ok`, `error`, `code`,
+  `details`) to stdout while the human-readable error stays on stderr; the
+  stable codes are listed in [docs/mcp-tools.md](docs/mcp-tools.md).
 
 ### Agent-agnostic by design
 
@@ -283,14 +288,18 @@ or the database.
 (`dry_run: true` in `--json`) that reports each candidate and whether it would
 be removed, refused or skipped, changing no files, git registrations or task
 rows and never creating `.ak/` or the database. `--confirm` (alias `--apply`)
-performs the pruning: clean orphan worktrees are removed, stale registrations
-are pruned, and stale attached tasks whose worktree directory is already gone
-are moved to `killed` with a lifecycle event so their session slots return.
-Dirty or unmerged orphan worktrees are refused unless `--force` is given, and
-an attached task whose worktree still exists is never touched. `--older-than
-<duration>` (alias `--max-age`) restricts attached-task reclamation to tasks at
-least that old; the default is no age limit. Apply exits non-zero when any item
-is refused or fails, after printing the truthful per-item result.
+performs the pruning: clean orphan worktrees are removed, unreferenced stale
+registrations are pruned (a stale registration any task row references is
+reported as skipped and left untouched), and stale attached tasks whose worktree
+directory is already gone are moved to `killed` with a lifecycle event so their
+session slots return. Dirty or unmerged orphan worktrees are refused unless
+`--force` is given, and an attached task whose worktree still exists is never
+touched. `--older-than <duration>` (alias `--max-age`) restricts attached-task
+reclamation to tasks at least that old; the default is no age limit. Apply exits
+non-zero when any item is refused or fails: with `--json` stdout is the
+structured error envelope carrying `details.problems` and the partial
+`details.result`; without `--json` stdout keeps the truthful per-item text
+result. Both print the summary to stderr.
 
 ### Choosing a real agent
 
@@ -391,11 +400,11 @@ reaches the child verbatim.
 | `get-diff` | Show the reviewable diff of a task branch. |
 | `check-conflicts` | Check a merge with `git merge-tree` without touching a worktree. |
 | `merge-task` | Merge a reviewed task into its base branch through the gate ([Merge gate and safety](#merge-gate-and-safety)); `--refresh-base` refreshes a checked-out base when safe. |
-| `kill-task` | Stop a task and remove its worktree and branch; `--force` for dirty, unmerged or attached work; reports `worktree_removed` and `branch_deleted` separately. |
+| `kill-task` | Stop a task and remove its worktree and branch; `--force` for dirty, unmerged or attached work; reports `worktree_removed` and `branch_deleted` separately, always includes `reason`, and returns the refusal result fields plus `reasons` in error details. |
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
 | `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, every registered adapter with its version and supported modes, and read-only task/worktree health (stale attached tasks, orphan worktrees, stale git worktree registrations). |
-| `prune` | Reclaim what doctor reports: orphan worktrees, stale git worktree registrations and stale attached tasks whose worktree is gone. Dry-run by default; `--confirm`/`--apply` to prune, `--force` for dirty/unmerged orphans, `--older-than`/`--max-age` to bound attached-task age. |
+| `prune` | Reclaim what doctor reports: orphan worktrees, unreferenced stale git worktree registrations (referenced ones are skipped) and stale attached tasks whose worktree is gone. Dry-run by default; `--confirm`/`--apply` to prune, `--force` for dirty/unmerged orphans, `--older-than`/`--max-age` to bound attached-task age. |
 | `mcp` | Serve MCP over stdio with all ten tools and task-log resources. |
 
 All commands accept `--repo` (default `.`).
@@ -425,7 +434,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.21.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.22.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

@@ -49,16 +49,22 @@ func (s *Service) CheckConflictsArgs(ctx context.Context, args contract.CheckCon
 	return s.CheckConflicts(ctx, args.TaskID)
 }
 
+// authorizeTaskRead gates event reads for a scoped service through getTask so
+// another session's log reports NotFound instead of leaking events. Unscoped
+// services keep the historical direct-store behaviour (including for IDs with
+// no task row).
+func (s *Service) authorizeTaskRead(ctx context.Context, taskID string) error {
+	if s.sessionScope() == "" {
+		return nil
+	}
+	_, err := s.getTask(ctx, taskID)
+	return err
+}
+
 // Events returns the persisted log of a task for the task-log MCP resource.
 func (s *Service) Events(ctx context.Context, taskID string) ([]contract.LogEvent, error) {
-	// Scoped services gate event reads through getTask so another
-	// session's log reports NotFound instead of leaking events. Unscoped
-	// services keep the historical direct-store behaviour (including for
-	// IDs with no task row).
-	if s.sessionScope() != "" {
-		if _, err := s.getTask(ctx, taskID); err != nil {
-			return nil, err
-		}
+	if err := s.authorizeTaskRead(ctx, taskID); err != nil {
+		return nil, err
 	}
 	stored, err := s.store.Events(ctx, taskID)
 	if err != nil {
@@ -72,10 +78,8 @@ func (s *Service) Events(ctx context.Context, taskID string) ([]contract.LogEven
 // resource read uses to page a long log without loading all of it.
 func (s *Service) EventsAfter(ctx context.Context, taskID string, afterID int64, limit int) ([]contract.LogEvent, int64, error) {
 	// Same session gate as Events: this is the MCP resources/read path.
-	if s.sessionScope() != "" {
-		if _, err := s.getTask(ctx, taskID); err != nil {
-			return nil, afterID, err
-		}
+	if err := s.authorizeTaskRead(ctx, taskID); err != nil {
+		return nil, afterID, err
 	}
 	stored, err := s.store.EventsAfter(ctx, afterID, taskID, limit)
 	if err != nil {

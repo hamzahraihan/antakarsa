@@ -49,9 +49,9 @@ supervise. Never present `attach` as sandboxed; when a user asks for a sandbox, 
 - **No shell strings.** Child processes start with `os/exec` and an argv slice;
   input is never interpolated into a shell command.
 - **Legacy artifact cleanup.** `merge_task`, `kill_task` and worktree removal
-  are destructive and gate on an explicit confirmation; a dirty or unmerged
-  worktree needs `--force`. `kill_task` prunes stale worktree registrations
-  before deleting the branch and reports `worktree_removed` and
+  are destructive and gate on an explicit confirmation; a dirty, unmerged or
+  attached worktree needs `--force`. `kill_task` prunes stale worktree
+  registrations before deleting the branch and reports `worktree_removed` and
   `branch_deleted` independently in its result.
 - **Recursion and cost.** `ANTAKARSA_DEPTH` stops a launched agent from creating
   further tasks, and the core enforces a global concurrency cap and a

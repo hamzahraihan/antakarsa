@@ -515,6 +515,7 @@ func TestToolErrorsCarryStructuredEnvelopes(t *testing.T) {
 	}))
 	id, _ := created["task_id"].(string)
 	wt, _ := created["worktree_path"].(string)
+	branch, _ := created["branch"].(string)
 	if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -522,8 +523,16 @@ func TestToolErrorsCarryStructuredEnvelopes(t *testing.T) {
 		"name": "kill_task", "arguments": map[string]any{"task_id": id, "confirm": true},
 	}), "dirty_worktree")
 	details, _ = sc["details"].(map[string]any)
-	if details["task_id"] != id {
-		t.Errorf("dirty refusal details = %v, want task_id %s", sc["details"], id)
+	if details["task_id"] != id || details["worktree_path"] != wt || details["branch"] != branch {
+		t.Errorf("dirty refusal details = %v, want task_id %s worktree_path %s branch %s", sc["details"], id, wt, branch)
+	}
+	if details["status"] != "killed" || details["removed"] != false ||
+		details["worktree_removed"] != false || details["branch_deleted"] != false {
+		t.Errorf("dirty refusal details = %v, want status killed and all removal flags false", details)
+	}
+	reason, _ := details["reason"].(string)
+	if !strings.Contains(reason, "uncommitted changes") || !strings.Contains(fmt.Sprint(sc["error"]), reason) {
+		t.Errorf("dirty refusal reason = %q, error = %v, want human refusal reason", reason, sc["error"])
 	}
 	reasons, _ := details["reasons"].([]any)
 	foundUncommitted := false
