@@ -229,6 +229,33 @@ type ResumeTaskResult struct {
 	GitignoreWarning *string    `json:"gitignore_warning"`
 }
 
+// SessionActiveTask is one slot a session holds: a non-terminal task or a
+// live reservation that will become a task. Kind is "task" or "reservation";
+// reservations carry their reservation id in TaskID, a null Name, the service
+// repository root, status "reserved" and their creation time. CreatedAt is
+// RFC3339Nano UTC.
+type SessionActiveTask struct {
+	TaskID    string  `json:"task_id"`
+	Kind      string  `json:"kind"`
+	Name      *string `json:"name"`
+	RepoRoot  string  `json:"repo_root"`
+	Mode      Mode    `json:"mode"`
+	Status    string  `json:"status"`
+	CreatedAt string  `json:"created_at"`
+}
+
+// SessionStatusResult is the payload of session_status: the active set of the
+// configured session bucket, its count, the configured per-session limit and
+// the remaining slots (limit - active count, floored at 0). ActiveCount always
+// equals len(ActiveTasks); both use the same query as the limit check.
+type SessionStatusResult struct {
+	Session     string              `json:"session"`
+	Limit       int                 `json:"limit"`
+	ActiveCount int                 `json:"active_count"`
+	Remaining   int                 `json:"remaining"`
+	ActiveTasks []SessionActiveTask `json:"active_tasks"`
+}
+
 // KillTaskResult is the payload of kill_task. WorktreeRemoved and
 // BranchDeleted report each removal independently and are true when the
 // worktree directory or branch is gone after the kill (removed by the call or

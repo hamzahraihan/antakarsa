@@ -187,6 +187,16 @@ func TestValidArgsAndResults(t *testing.T) {
 			result: `{"tasks":[{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","branch":"ak/issue-42","worktree_path":".ak/worktree-issue-42","base_branch":"main","created_at":"2026-11-30T10:00:00Z"}]}`,
 		},
 		{
+			tool:   "session_status",
+			args:   `{}`,
+			result: `{"session":"sess-a","limit":8,"active_count":2,"remaining":6,"active_tasks":[{"task_id":"t_1","kind":"task","name":"issue-42","repo_root":"/repo","mode":"launch","status":"running","created_at":"2026-11-30T10:00:00Z"},{"task_id":"r_2","kind":"reservation","name":null,"repo_root":"/repo","mode":"attach","status":"reserved","created_at":"2026-11-30T10:00:01Z"}]}`,
+		},
+		{
+			tool:   "session_status",
+			args:   `{}`,
+			result: `{"session":"(default)","limit":8,"active_count":0,"remaining":8,"active_tasks":[]}`,
+		},
+		{
 			tool:   "get_status",
 			args:   `{"task_id":"t_1"}`,
 			result: `{"task_id":"t_1","name":"issue-42","mode":"launch","status":"running","outcome":"unknown","pid":4242,"session_id":"s-1","branch":"ak/issue-42","base_branch":"main","worktree_path":".ak/worktree-issue-42","repo_root":"/repo","exit_code":null,"reason":null,"violations":[],"created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:01:00.123456789Z"}`,
@@ -350,6 +360,7 @@ func TestInvalidArgs(t *testing.T) {
 		{"non-string cursor", "list_tasks", `{"cursor":7}`},
 		{"stat wrong type", "get_diff", `{"task_id":"t_1","stat":"yes"}`},
 		{"empty task_id", "check_conflicts", `{"task_id":""}`},
+		{"session_status extra property", "session_status", `{"bogus":1}`},
 		{"version extra property", "version", `{"bogus":1}`},
 	}
 	for _, tc := range cases {

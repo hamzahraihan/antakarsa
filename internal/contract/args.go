@@ -17,6 +17,10 @@ type GetStatusArgs struct {
 	TaskID string `json:"task_id"`
 }
 
+// SessionStatusArgs are the arguments accepted by session_status. The tool
+// takes no arguments: it reports the service's configured session bucket.
+type SessionStatusArgs struct{}
+
 // LogEvent is one persisted line of a task log, exposed as an MCP resource.
 type LogEvent struct {
 	TaskID  string    `json:"task_id"`

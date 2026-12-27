@@ -98,11 +98,9 @@ func (s *Service) Resume(ctx context.Context, taskID, prompt string, timeoutSeco
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrSessionLimit):
-			return contract.ResumeTaskResult{}, contract.Wrap(contract.ErrMaxTasks,
-				"session %s reached its limit of %d active tasks", s.sessionLabel(), s.config.MaxTasksPerSession)
+			return contract.ResumeTaskResult{}, s.sessionLimitError(err)
 		case errors.Is(err, store.ErrConcurrencyLimit):
-			return contract.ResumeTaskResult{}, contract.Wrap(contract.ErrMaxTasks,
-				"concurrency cap of %d running agents reached", s.config.MaxConcurrent)
+			return contract.ResumeTaskResult{}, concurrencyLimitError(s.config.MaxConcurrent)
 		case errors.Is(err, store.ErrNotFound):
 			return contract.ResumeTaskResult{}, contract.WithDetails(
 				contract.Wrap(contract.ErrNotFound, "task %s not found", taskID),

@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.17.0" as const;
+export const CONTRACT_VERSION = "1.18.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -11,6 +11,7 @@ export const TOOL_NAMES = [
   "list_tasks",
   "merge_task",
   "resume_task",
+  "session_status",
   "wait",
 ] as const;
 export type ToolName = typeof TOOL_NAMES[number];
@@ -150,6 +151,17 @@ export interface ResumeTaskResult {
   task_id: string;
   timeout?: number | null;
   worktree_path: string;
+}
+
+export interface SessionStatusArgs {
+}
+
+export interface SessionStatusResult {
+  active_count: number;
+  active_tasks: ({ created_at: string; kind: "task" | "reservation"; mode: "launch" | "attach"; name: string | null; repo_root: string; status: "attached" | "running" | "conflicted" | "reserved"; task_id: string })[];
+  limit: number;
+  remaining: number;
+  session: string;
 }
 
 export interface WaitArgs {

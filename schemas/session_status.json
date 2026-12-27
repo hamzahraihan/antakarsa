@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/session_status.json",
+  "title": "session_status",
+  "description": "Report the active task slots of the configured session bucket in this repository's store: non-terminal tasks and live reservations, the configured per-session limit and the remaining slots. It reads exactly the rows the create/resume session-limit check counts, so the list, the count and the remaining slots always agree. The bucket is the session id stamped on tasks at create; the empty session is the default bucket and includes legacy tasks with no session. Only rows in this repository's own SQLite store are counted.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "$defs": {
+    "result": {
+      "type": "object",
+      "description": "Active slots of the session bucket.",
+      "additionalProperties": false,
+      "required": ["session", "limit", "active_count", "remaining", "active_tasks"],
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Session label whose bucket is reported. The empty/default session is labelled \"(default)\"."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Configured per-session active-task limit."
+        },
+        "active_count": {
+          "type": "integer",
+          "description": "Number of occupying tasks and live reservations. Equal to the length of active_tasks."
+        },
+        "remaining": {
+          "type": "integer",
+          "description": "Slots still free: limit minus active_count, floored at 0."
+        },
+        "active_tasks": {
+          "type": "array",
+          "description": "Every non-terminal task and live reservation in the bucket, newest first (created_at descending, task id descending).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["task_id", "kind", "name", "repo_root", "mode", "status", "created_at"],
+            "properties": {
+              "task_id": { "type": "string", "description": "Task id, or the reservation id that will become the task id." },
+              "kind": { "type": "string", "enum": ["task", "reservation"], "description": "Whether this slot is a recorded task or a live reservation still being prepared." },
+              "name": { "type": ["string", "null"], "description": "Task name; null for a live reservation whose task row is not recorded yet." },
+              "repo_root": { "type": "string", "description": "Repository root recorded for the task, or the service repository for a reservation." },
+              "mode": { "type": "string", "enum": ["launch", "attach"] },
+              "status": { "type": "string", "enum": ["attached", "running", "conflicted", "reserved"], "description": "Task status, or reserved for a live reservation." },
+              "created_at": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -67,7 +67,7 @@ func (c Config) withDefaults() Config {
 		c.MaxConcurrent = 2
 	}
 	if c.MaxTasksPerSession <= 0 {
-		c.MaxTasksPerSession = 8
+		c.MaxTasksPerSession = DefaultMaxTasksPerSession
 	}
 	if c.DefaultTimeout <= 0 {
 		c.DefaultTimeout = 30 * time.Minute
@@ -198,18 +198,9 @@ func (s *Service) reserve(ctx context.Context, id string, mode contract.Mode) er
 	if _, err := s.store.Reserve(ctx, opts); err != nil {
 		switch {
 		case errors.Is(err, store.ErrSessionLimit):
-			return contract.WithDetails(
-				contract.Wrap(contract.ErrMaxTasks,
-					"session %s reached its limit of %d active tasks", s.sessionLabel(), s.config.MaxTasksPerSession),
-				map[string]any{
-					"session":               s.sessionLabel(),
-					"max_tasks_per_session": s.config.MaxTasksPerSession,
-				})
+			return s.sessionLimitError(err)
 		case errors.Is(err, store.ErrConcurrencyLimit):
-			return contract.WithDetails(
-				contract.Wrap(contract.ErrMaxTasks,
-					"concurrency cap of %d running agents reached", s.config.MaxConcurrent),
-				map[string]any{"max_concurrent": s.config.MaxConcurrent})
+			return concurrencyLimitError(s.config.MaxConcurrent)
 		}
 		return err
 	}
@@ -219,10 +210,7 @@ func (s *Service) reserve(ctx context.Context, id string, mode contract.Mode) er
 // sessionLabel names the session bucket in an error, including the default
 // bucket used when no session was given.
 func (s *Service) sessionLabel() string {
-	if s.config.SessionID == "" {
-		return "(default)"
-	}
-	return s.config.SessionID
+	return sessionLabelFor(s.config.SessionID)
 }
 
 func recursionGuard() error {

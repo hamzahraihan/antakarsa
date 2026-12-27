@@ -54,7 +54,8 @@ a value, not an absence.
 | `agents_dir` | string | `<UserConfigDir>/antakarsa/agents` | `ANTAKARSA_AGENTS_DIR` |
 
 - `max_concurrent` caps running agent tasks; `create_task` also has a
-  per-session limit.
+  per-session limit, and `session-status` reports the active tasks and live
+  reservations holding that session's slots, the limit and remaining slots.
 - `worktree_root` is the fallback when a create call passes neither
   `worktree_root` nor `host_root`; a relative path resolves against the
   repository root, and an outside root is never added to `.gitignore`.

@@ -972,3 +972,66 @@ func TestJSONErrorsWriteStructuredEnvelope(t *testing.T) {
 		}
 	})
 }
+
+// TestSessionStatusCommand pins the CLI session-status command: it reports the
+// active set, count, limit and remaining slots as JSON and text, keeps named
+// and default buckets apart, and reports an empty bucket in a repository with
+// no database without creating .ak/.
+func TestSessionStatusCommand(t *testing.T) {
+	dir := repo(t)
+
+	fresh := runSplit(t, dir, "session-status", "--repo", dir, "--json")
+	if fresh.exitCode != 0 {
+		t.Fatalf("session-status on a fresh repo exit = %d (stderr: %s)", fresh.exitCode, fresh.stderr)
+	}
+	var empty map[string]any
+	if err := json.Unmarshal([]byte(fresh.stdout), &empty); err != nil {
+		t.Fatalf("decode fresh session-status: %v\n%s", err, fresh.stdout)
+	}
+	if empty["session"] != "(default)" || empty["limit"] != float64(8) ||
+		empty["active_count"] != float64(0) || empty["remaining"] != float64(8) {
+		t.Fatalf("fresh session-status = %v, want (default) limit 8 active 0 remaining 8", empty)
+	}
+	if tasks, ok := empty["active_tasks"].([]any); !ok || len(tasks) != 0 {
+		t.Fatalf("fresh active_tasks = %v, want an empty array", empty["active_tasks"])
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".ak")); !os.IsNotExist(err) {
+		t.Fatalf("session-status created .ak/: err = %v, want not-exist", err)
+	}
+
+	created := runJSON(t, dir, "create-task", "--repo", dir, "--name", "session-cli",
+		"--prompt", "p", "--mode", "attach", "--session", "sess-cli", "--json")
+	id, _ := created["task_id"].(string)
+	repoRoot, _ := created["repo_root"].(string)
+
+	named := runJSON(t, dir, "session-status", "--repo", dir, "--session", "sess-cli", "--json")
+	if named["session"] != "sess-cli" || named["limit"] != float64(8) ||
+		named["active_count"] != float64(1) || named["remaining"] != float64(7) {
+		t.Fatalf("named session-status = %v, want sess-cli limit 8 active 1 remaining 7", named)
+	}
+	entries, _ := named["active_tasks"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("named active_tasks = %v, want 1 entry", named["active_tasks"])
+	}
+	entry, _ := entries[0].(map[string]any)
+	if entry["task_id"] != id || entry["kind"] != "task" || entry["name"] != "session-cli" ||
+		entry["repo_root"] != repoRoot || entry["mode"] != "attach" || entry["status"] != "attached" {
+		t.Fatalf("named active entry = %v, want the attached task %s", entry, id)
+	}
+
+	// The default bucket does not include the named session's task.
+	def := runJSON(t, dir, "session-status", "--repo", dir, "--json")
+	if def["session"] != "(default)" || def["active_count"] != float64(0) || def["remaining"] != float64(8) {
+		t.Fatalf("default session-status = %v, want (default) active 0 remaining 8", def)
+	}
+
+	text := runSplit(t, dir, "session-status", "--repo", dir, "--session", "sess-cli")
+	if text.exitCode != 0 {
+		t.Fatalf("text session-status exit = %d (stderr: %s)", text.exitCode, text.stderr)
+	}
+	for _, want := range []string{"session=sess-cli active=1 limit=8 remaining=7", id} {
+		if !strings.Contains(text.stdout, want) {
+			t.Errorf("text session-status = %q, want it to contain %q", text.stdout, want)
+		}
+	}
+}

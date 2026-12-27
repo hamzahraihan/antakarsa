@@ -120,6 +120,11 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// rowsQueryer is satisfied by *sql.DB, *sql.Conn and *sql.Tx.
+type rowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // Create inserts a task. It sets CreatedAt and UpdatedAt when they are zero and
 // fails if the ID already exists.
 func (s *Store) Create(ctx context.Context, t Task) error {
@@ -193,6 +198,43 @@ var (
 	ErrNoReservation = errors.New("reservation not found")
 )
 
+// Kinds of session occupants, matching the kind field of session_status.
+const (
+	ActiveKindTask        = "task"
+	ActiveKindReservation = "reservation"
+)
+
+// SessionActive is one slot a session holds: a non-terminal task or a live
+// reservation waiting to become a task. CreatedAt is UTC. For a reservation
+// Name and RepoRoot are empty (the row does not carry them yet) and Status is
+// "reserved".
+type SessionActive struct {
+	ID        string
+	Kind      string
+	Name      string
+	RepoRoot  string
+	Mode      string
+	Status    string
+	CreatedAt time.Time
+}
+
+// SessionLimitError is returned by Reserve and TryResume when the per-session
+// active-task cap is full. Occupants is listed in the same transaction and with
+// the same predicate as the cap count, so len(Occupants) is the active count
+// that caused the refusal. It unwraps to ErrSessionLimit for existing callers.
+type SessionLimitError struct {
+	SessionID string
+	Limit     int
+	Occupants []SessionActive
+}
+
+func (e *SessionLimitError) Error() string {
+	return fmt.Sprintf("session %q has %d active tasks (limit %d): %v",
+		e.SessionID, len(e.Occupants), e.Limit, ErrSessionLimit)
+}
+
+func (e *SessionLimitError) Unwrap() error { return ErrSessionLimit }
+
 // launchMode mirrors contract.ModeLaunch. The store keeps its own constant so
 // it does not depend on the contract package for a persisted string value.
 const launchMode = "launch"
@@ -219,8 +261,11 @@ func (s *Store) Reserve(ctx context.Context, opts ReserveOptions) (Reservation, 
 				return err
 			}
 			if n >= opts.MaxPerSession {
-				return fmt.Errorf("session %q has %d active tasks (limit %d): %w",
-					opts.SessionID, n, opts.MaxPerSession, ErrSessionLimit)
+				occupants, err := listSessionActive(ctx, conn, opts.SessionID)
+				if err != nil {
+					return err
+				}
+				return &SessionLimitError{SessionID: opts.SessionID, Limit: opts.MaxPerSession, Occupants: occupants}
 			}
 		}
 		if opts.MaxConcurrent > 0 && opts.Mode == launchMode {
@@ -324,8 +369,16 @@ func (s *Store) TryResume(ctx context.Context, id, prompt string, timeoutSeconds
 				n--
 			}
 			if n >= maxPerSession {
-				return fmt.Errorf("session %q has %d active tasks (limit %d): %w",
-					sessionID, n, maxPerSession, ErrSessionLimit)
+				occupants, err := listSessionActive(ctx, conn, sessionID)
+				if err != nil {
+					return err
+				}
+				// The active list matches the count that refused: a conflicted
+				// task being resumed reuses its own slot, so it is left out.
+				if status == "conflicted" {
+					occupants = withoutOccupant(occupants, id)
+				}
+				return &SessionLimitError{SessionID: sessionID, Limit: maxPerSession, Occupants: occupants}
 			}
 		}
 		if maxConcurrent > 0 {
@@ -927,11 +980,28 @@ func (s *Store) CountActiveForSession(ctx context.Context, sessionID string) (in
 	return countSessionActive(ctx, s.db, sessionID)
 }
 
+// activeTaskStatusPredicate is the SQL predicate that defines "active" for the
+// session cap and session_status: every status except the terminal ones
+// (completed, failed, timed_out, killed, merged). Attached, running and
+// conflicted tasks count. Both the count and the list use this one predicate
+// and the bucket filter from sessionBucketFilter, so they cannot disagree.
+const activeTaskStatusPredicate = "status NOT IN ('completed','failed','timed_out','killed','merged')"
+
+// sessionBucketFilter returns the task-table condition and arguments for one
+// session bucket. The empty session keeps matching NULL rows (legacy tasks with
+// no session), as the old COALESCE predicate did; every other session matches
+// only its own value. The task predicate is spelled per bucket instead of
+// wrapping session_id in COALESCE, which cannot use idx_tasks_session.
+func sessionBucketFilter(sessionID string) (string, []any) {
+	if sessionID == "" {
+		return "(session_id = ? OR session_id IS NULL)", []any{sessionID}
+	}
+	return "session_id = ?", []any{sessionID}
+}
+
 // countSessionActive counts the slots a session holds: non-terminal task rows
-// and reservations that have not been finalized yet. session_id is NULL for a
-// task created without a session, so those legacy rows belong to the empty
-// bucket. The task predicate is spelled per bucket instead of wrapping
-// session_id in COALESCE, which cannot use idx_tasks_session.
+// and reservations that have not been finalized yet, using the one predicate
+// and bucket filter shared with the active listing.
 func countSessionActive(ctx context.Context, q queryer, sessionID string) (int, error) {
 	query, args := sessionActiveQuery(sessionID)
 	var n int
@@ -941,21 +1011,90 @@ func countSessionActive(ctx context.Context, q queryer, sessionID string) (int, 
 	return n, nil
 }
 
-// sessionActiveQuery builds the countSessionActive statement. The empty
-// session keeps matching NULL rows (legacy tasks with no session), as the old
-// COALESCE predicate did; every other session matches only its own value.
+// sessionActiveQuery builds the countSessionActive statement.
 func sessionActiveQuery(sessionID string) (string, []any) {
-	taskFilter := "session_id = ?"
-	args := []any{sessionID, sessionID}
-	if sessionID == "" {
-		taskFilter = "(session_id = ? OR session_id IS NULL)"
-	}
+	taskFilter, args := sessionBucketFilter(sessionID)
+	args = append(args, sessionID)
 	return `
 		SELECT
 			(SELECT COUNT(*) FROM tasks
 			 WHERE ` + taskFilter + `
-			   AND status NOT IN ('completed','failed','timed_out','killed','merged')) +
+			   AND ` + activeTaskStatusPredicate + `) +
 			(SELECT COUNT(*) FROM task_reservations WHERE session_id = ?)`, args
+}
+
+// sessionActiveListQuery builds the listing statement behind
+// Store.SessionActive and the refusal occupants: the same task predicate and
+// bucket filter as sessionActiveQuery, plus the live reservations for the
+// bucket. Tasks and reservations are unioned newest first (created_at DESC,
+// id DESC), matching list_tasks order.
+func sessionActiveListQuery(sessionID string) (string, []any) {
+	taskFilter, args := sessionBucketFilter(sessionID)
+	args = append(args, sessionID)
+	return `
+		SELECT '` + ActiveKindTask + `' AS kind, id, name, repo_root, mode, status, created_at
+		FROM tasks
+		WHERE ` + taskFilter + ` AND ` + activeTaskStatusPredicate + `
+		UNION ALL
+		SELECT '` + ActiveKindReservation + `', id, NULL, NULL, mode, 'reserved', created_at
+		FROM task_reservations
+		WHERE session_id = ?
+		ORDER BY created_at DESC, id DESC`, args
+}
+
+// listSessionActive lists a session bucket's active tasks and live
+// reservations, newest first. It uses the same predicate and bucket filter as
+// countSessionActive, so the list always has one entry per counted slot.
+func listSessionActive(ctx context.Context, q rowsQueryer, sessionID string) ([]SessionActive, error) {
+	query, args := sessionActiveListQuery(sessionID)
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list active tasks for session: %w", err)
+	}
+	defer rows.Close()
+	var out []SessionActive
+	for rows.Next() {
+		var (
+			a        SessionActive
+			name     sql.NullString
+			repoRoot sql.NullString
+			created  string
+		)
+		if err := rows.Scan(&a.Kind, &a.ID, &name, &repoRoot, &a.Mode, &a.Status, &created); err != nil {
+			return nil, fmt.Errorf("list active tasks for session: %w", err)
+		}
+		a.Name = name.String
+		a.RepoRoot = repoRoot.String
+		at, err := parseTime(created)
+		if err != nil {
+			return nil, fmt.Errorf("parse active task created_at: %w", err)
+		}
+		a.CreatedAt = at
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list active tasks for session: %w", err)
+	}
+	return out, nil
+}
+
+// withoutOccupant removes one occupant by id, used when a conflicted task
+// being resumed reuses its own slot and so is not part of the refusal count.
+func withoutOccupant(occupants []SessionActive, id string) []SessionActive {
+	out := occupants[:0]
+	for _, a := range occupants {
+		if a.ID != id {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// SessionActive returns the active tasks and live reservations for a session
+// bucket, using the same query as the limit check. An empty session ID is the
+// default bucket and includes legacy tasks whose session_id is NULL.
+func (s *Store) SessionActive(ctx context.Context, sessionID string) ([]SessionActive, error) {
+	return listSessionActive(ctx, s.db, sessionID)
 }
 
 // countGlobalBusy counts everything that holds the global concurrency cap:

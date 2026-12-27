@@ -56,6 +56,8 @@ func Run(args []string) {
 		handleCreateTask(args[1:])
 	case "list-tasks":
 		handleListTasks(args[1:])
+	case "session-status":
+		handleSessionStatus(args[1:])
 	case "get-status":
 		handleGetStatus(args[1:])
 	case "wait":
@@ -129,7 +131,7 @@ func RunMCP(args []string) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: antakarsa <command> [flags]")
-	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks get-status wait get-diff check-conflicts merge-task kill-task resume-task events doctor mcp version")
+	fmt.Fprintln(os.Stderr, "commands: create-task list-tasks session-status get-status wait get-diff check-conflicts merge-task kill-task resume-task events doctor mcp version")
 }
 
 func handleVersion(args []string) {
@@ -784,6 +786,65 @@ func handleListTasks(args []string) {
 		if res.NextCursor != "" {
 			fmt.Printf("next_cursor: %s\n", res.NextCursor)
 		}
+	}
+}
+
+// handleSessionStatus reports the active slots of one session bucket in this
+// repository's store: the same tasks and reservations the create/resume limit
+// check counts, the configured limit and the remaining slots. A repository with
+// no database yet reports an empty bucket without creating .ak/ or the
+// database, matching list-tasks.
+func handleSessionStatus(args []string) {
+	fs := flag.NewFlagSet("session-status", flag.ContinueOnError)
+	repo := fs.String("repo", ".", "repository root")
+	session := fs.String("session", "", "session id (empty = default session bucket)")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	parseFlags(fs, args)
+	root, err := resolveRepoRoot(*repo)
+	if err != nil {
+		failWithJSON(err, *jsonOut)
+	}
+	dbPath := filepath.Join(root, worktree.DefaultRoot, defaultDBName)
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		label := "(default)"
+		if *session != "" {
+			label = *session
+		}
+		limit := task.DefaultMaxTasksPerSession
+		renderSessionStatus(contract.SessionStatusResult{
+			Session:     label,
+			Limit:       limit,
+			ActiveCount: 0,
+			Remaining:   limit,
+			ActiveTasks: []contract.SessionActiveTask{},
+		}, *jsonOut)
+		return
+	}
+	w, err := wire(*repo, *session, agent.FakeName, false)
+	if err != nil {
+		failWithJSON(err, *jsonOut)
+	}
+	defer w.store.Close()
+	res, err := w.service.SessionStatus(context.Background(), contract.SessionStatusArgs{})
+	if err != nil {
+		failWithJSON(err, *jsonOut)
+	}
+	renderSessionStatus(res, *jsonOut)
+}
+
+func renderSessionStatus(res contract.SessionStatusResult, jsonOut bool) {
+	if jsonOut {
+		printJSON(res)
+		return
+	}
+	fmt.Printf("session=%s active=%d limit=%d remaining=%d\n",
+		res.Session, res.ActiveCount, res.Limit, res.Remaining)
+	for _, t := range res.ActiveTasks {
+		name := "-"
+		if t.Name != nil {
+			name = *t.Name
+		}
+		fmt.Printf("%s %s %s %s %s\n", t.TaskID, t.Kind, t.Status, t.Mode, name)
 	}
 }
 

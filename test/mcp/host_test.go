@@ -51,7 +51,16 @@ type client struct {
 
 func start(t *testing.T, repo string) *client {
 	t.Helper()
-	cmd := exec.Command(testBinary, "mcp", "--repo", repo)
+	return startWithSession(t, repo, "")
+}
+
+func startWithSession(t *testing.T, repo, session string) *client {
+	t.Helper()
+	args := []string{"mcp", "--repo", repo}
+	if session != "" {
+		args = append(args, "--session", session)
+	}
+	cmd := exec.Command(testBinary, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -241,8 +250,8 @@ func TestEightToolsLifecycle(t *testing.T) {
 
 	list := resultMap(t, c.call(t, "tools/list", map[string]any{}))
 	tools, _ := list["tools"].([]any)
-	if len(tools) != 9 {
-		t.Fatalf("want 9 tools, got %d", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("want 10 tools, got %d", len(tools))
 	}
 	names := map[string]bool{}
 	for _, raw := range tools {
@@ -253,7 +262,7 @@ func TestEightToolsLifecycle(t *testing.T) {
 			t.Fatalf("tool %s missing schemas: %v", name, tool)
 		}
 	}
-	for _, want := range []string{"create_task", "list_tasks", "get_status", "wait", "get_diff", "check_conflicts", "merge_task", "kill_task", "resume_task"} {
+	for _, want := range []string{"create_task", "list_tasks", "session_status", "get_status", "wait", "get_diff", "check_conflicts", "merge_task", "kill_task", "resume_task"} {
 		if !names[want] {
 			t.Fatalf("tool %s missing", want)
 		}
@@ -533,6 +542,134 @@ func TestToolErrorsCarryStructuredEnvelopes(t *testing.T) {
 	// Tool errors never tore down the protocol stream.
 	if after := resultMap(t, c.call(t, "tools/list", map[string]any{})); after["tools"] == nil {
 		t.Fatal("server did not survive tool errors")
+	}
+}
+
+// TestSessionStatusToolFreeSlotsAndNamedSession covers session_status over
+// MCP on a fresh bucket: an empty active list, limit and remaining slots, and
+// separate buckets for a named session and the default session.
+func TestSessionStatusToolFreeSlotsAndNamedSession(t *testing.T) {
+	repo := newRepo(t)
+	c := startWithSession(t, repo, "sess-mcp")
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	status := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "session_status", "arguments": map[string]any{},
+	}))
+	if status["session"] != "sess-mcp" || status["limit"] != float64(8) ||
+		status["active_count"] != float64(0) || status["remaining"] != float64(8) {
+		t.Fatalf("empty session_status = %v, want sess-mcp limit 8 active 0 remaining 8", status)
+	}
+	active, ok := status["active_tasks"].([]any)
+	if !ok || len(active) != 0 {
+		t.Fatalf("empty active_tasks = %#v, want an empty array", status["active_tasks"])
+	}
+
+	created := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "mcp-session-task", "prompt": "p", "mode": "attach",
+		},
+	}))
+	id, _ := created["task_id"].(string)
+	repoRoot, _ := created["repo_root"].(string)
+	status = structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "session_status", "arguments": map[string]any{},
+	}))
+	if status["active_count"] != float64(1) || status["remaining"] != float64(7) {
+		t.Fatalf("session_status after create = %v, want active 1 remaining 7", status)
+	}
+	entries, _ := status["active_tasks"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("active_tasks after create = %v, want 1 entry", status["active_tasks"])
+	}
+	entry, _ := entries[0].(map[string]any)
+	if entry["task_id"] != id || entry["kind"] != "task" || entry["name"] != "mcp-session-task" ||
+		entry["repo_root"] != repoRoot || entry["mode"] != "attach" || entry["status"] != "attached" ||
+		entry["created_at"] == "" || entry["created_at"] == nil {
+		t.Fatalf("active entry = %v, want the attached task %s", entry, id)
+	}
+
+	// A server on the default session sees an empty default bucket, not the
+	// named session's task.
+	other := start(t, repo)
+	resultMap(t, other.call(t, "initialize", map[string]any{}))
+	def := structured(t, other.call(t, "tools/call", map[string]any{
+		"name": "session_status", "arguments": map[string]any{},
+	}))
+	if def["session"] != "(default)" || def["active_count"] != float64(0) || def["remaining"] != float64(8) {
+		t.Fatalf("default session_status = %v, want (default) active 0 remaining 8", def)
+	}
+}
+
+// TestSessionLimitErrorOverMCP fills the default session bucket to its limit
+// with attach tasks and checks that the next create_task is a tool-level error
+// with code session_task_limit and details naming every occupant, while
+// session_status agrees with the refusal count.
+func TestSessionLimitErrorOverMCP(t *testing.T) {
+	repo := newRepo(t)
+	c := start(t, repo)
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	ids := make([]string, 0, 8)
+	for i := 0; i < 8; i++ {
+		created := structured(t, c.call(t, "tools/call", map[string]any{
+			"name": "create_task", "arguments": map[string]any{
+				"name": fmt.Sprintf("slot-%d", i), "prompt": "p", "mode": "attach",
+			},
+		}))
+		id, _ := created["task_id"].(string)
+		if id == "" {
+			t.Fatalf("create slot-%d returned no task id: %v", i, created)
+		}
+		ids = append(ids, id)
+	}
+
+	status := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "session_status", "arguments": map[string]any{},
+	}))
+	if status["session"] != "(default)" || status["limit"] != float64(8) ||
+		status["active_count"] != float64(8) || status["remaining"] != float64(0) {
+		t.Fatalf("full session_status = %v, want (default) limit 8 active 8 remaining 0", status)
+	}
+	listed, _ := status["active_tasks"].([]any)
+	if len(listed) != 8 {
+		t.Fatalf("full active_tasks = %d entries, want 8", len(listed))
+	}
+
+	sc := structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "over-limit", "prompt": "p", "mode": "attach",
+		},
+	}), "session_task_limit")
+	details, _ := sc["details"].(map[string]any)
+	if details["session"] != "(default)" || details["limit"] != float64(8) ||
+		details["active_count"] != float64(8) || details["remaining"] != float64(0) {
+		t.Fatalf("limit details = %v, want (default) limit 8 active 8 remaining 0", details)
+	}
+	if details["limit_kind"] != "session" {
+		t.Errorf("limit_kind = %v, want session", details["limit_kind"])
+	}
+	occupants, _ := details["active_tasks"].([]any)
+	if len(occupants) != 8 {
+		t.Fatalf("limit active_tasks = %d entries, want 8", len(occupants))
+	}
+	seen := map[string]bool{}
+	for _, raw := range occupants {
+		entry, _ := raw.(map[string]any)
+		id, _ := entry["task_id"].(string)
+		seen[id] = true
+		if entry["kind"] != "task" || entry["status"] != "attached" ||
+			entry["name"] == nil || entry["repo_root"] == nil || entry["created_at"] == nil {
+			t.Errorf("limit occupant = %v, want an attached task with all fields", entry)
+		}
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Errorf("created task %s missing from refusal occupants", id)
+		}
+	}
+	if code, _ := sc["code"].(string); code != "session_task_limit" {
+		t.Errorf("code = %q, want session_task_limit", code)
 	}
 }
 
