@@ -336,6 +336,17 @@ func (c *Client) IsClean(ctx context.Context) (bool, error) {
 	return strings.TrimSpace(out) == "", nil
 }
 
+// IsCleanReadOnly is IsClean without optional locks: it does not refresh the
+// index or write any file, which is what read-only scans such as prune dry-run
+// need.
+func (c *Client) IsCleanReadOnly(ctx context.Context) (bool, error) {
+	out, err := c.run(ctx, "--no-optional-locks", "status", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) == "", nil
+}
+
 // UnmergedCommits counts commits on branch that are not reachable from base.
 func (c *Client) UnmergedCommits(ctx context.Context, branch, base string) (int, error) {
 	out, err := c.run(ctx, "rev-list", "--count", base+".."+branch)

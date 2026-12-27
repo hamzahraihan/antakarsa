@@ -276,6 +276,19 @@ directory is missing; doctor reports them and never prunes them). A repository
 with no task database reports no task findings and doctor never creates `.ak/`
 or the database.
 
+`prune` reclaims those findings safely. The default is a read-only dry-run
+(`dry_run: true` in `--json`) that reports each candidate and whether it would
+be removed, refused or skipped, changing no files, git registrations or task
+rows and never creating `.ak/` or the database. `--confirm` (alias `--apply`)
+performs the pruning: clean orphan worktrees are removed, stale registrations
+are pruned, and stale attached tasks whose worktree directory is already gone
+are moved to `killed` with a lifecycle event so their session slots return.
+Dirty or unmerged orphan worktrees are refused unless `--force` is given, and
+an attached task whose worktree still exists is never touched. `--older-than
+<duration>` (alias `--max-age`) restricts attached-task reclamation to tasks at
+least that old; the default is no age limit. Apply exits non-zero when any item
+is refused or fails, after printing the truthful per-item result.
+
 ### Choosing a real agent
 
 ```bash
@@ -379,6 +392,7 @@ reaches the child verbatim.
 | `resume-task` | Continue a finished launch task's session in its worktree; `--prompt` overwrites the stored prompt, `--timeout 0` reuses the stored timeout. |
 | `events` | Stream task events as NDJSON; flags and record kinds are in [Task events](#task-events). |
 | `doctor`, `--version` | Report binary and contract versions, git version, chosen binary, the `agentbox` sandbox binary and its pinned flag set, every registered adapter with its version and supported modes, and read-only task/worktree health (stale attached tasks, orphan worktrees, stale git worktree registrations). |
+| `prune` | Reclaim what doctor reports: orphan worktrees, stale git worktree registrations and stale attached tasks whose worktree is gone. Dry-run by default; `--confirm`/`--apply` to prune, `--force` for dirty/unmerged orphans, `--older-than`/`--max-age` to bound attached-task age. |
 | `mcp` | Serve MCP over stdio with all ten tools and task-log resources. |
 
 All commands accept `--repo` (default `.`).
@@ -408,7 +422,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.19.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.20.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antakarsa.dev/schemas/prune.json",
+  "title": "prune",
+  "description": "Reclaim what `antakarsa doctor` reports for this repository: orphan worktree directories that no task row references, stale git worktree registrations (missing directories), and attached tasks whose worktree directory is already gone so their session slots return. Dry-run is the default and changes nothing; --confirm or --apply performs the removals. Not an MCP tool; it backs `antakarsa prune --json`.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "$defs": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dry_run",
+        "applied",
+        "force",
+        "older_than_seconds",
+        "orphan_worktrees",
+        "stale_registrations",
+        "stale_attached_tasks"
+      ],
+      "properties": {
+        "dry_run": { "type": "boolean", "description": "True when nothing was changed (the default report mode)." },
+        "applied": { "type": "boolean", "description": "True when --confirm or --apply performed the pruning." },
+        "force": { "type": "boolean", "description": "True when --force allowed dirty or unmerged orphan worktrees to be removed." },
+        "older_than_seconds": {
+          "type": ["integer", "null"],
+          "description": "Age threshold applied to stale attached-task reclamation, in seconds; null means no age limit (the default)."
+        },
+        "orphan_worktrees": {
+          "type": "array",
+          "description": "Orphan worktree directory candidates from the same selection doctor reports, with the per-item outcome.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "name", "root", "action", "reason"],
+            "properties": {
+              "path": { "type": "string" },
+              "name": { "type": "string" },
+              "root": { "type": "string" },
+              "action": {
+                "type": "string",
+                "enum": ["would_remove", "would_refuse", "removed", "refused", "failed"],
+                "description": "would_remove/would_refuse in dry-run; removed, refused (dirty/unmerged without --force) or failed in apply."
+              },
+              "reason": { "type": ["string", "null"], "description": "Why the worktree would be or was refused, or why removal failed." }
+            }
+          }
+        },
+        "stale_registrations": {
+          "type": "array",
+          "description": "Stale git worktree registrations (registered path missing) and whether pruning removed them.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "branch", "action", "reason"],
+            "properties": {
+              "path": { "type": "string" },
+              "branch": { "type": "string" },
+              "action": {
+                "type": "string",
+                "enum": ["would_prune", "pruned", "failed"],
+                "description": "would_prune in dry-run; pruned or failed in apply."
+              },
+              "reason": { "type": ["string", "null"], "description": "Why pruning failed, when it did." }
+            }
+          }
+        },
+        "stale_attached_tasks": {
+          "type": "array",
+          "description": "Stale attached task candidates from the same selection doctor reports, with the per-item outcome.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "name",
+              "worktree_path",
+              "worktree_exists",
+              "branch",
+              "branch_exists",
+              "branch_merged",
+              "age_seconds",
+              "created_at",
+              "action",
+              "reason"
+            ],
+            "properties": {
+              "task_id": { "type": "string" },
+              "name": { "type": "string" },
+              "worktree_path": { "type": "string" },
+              "worktree_exists": { "type": "boolean" },
+              "branch": { "type": "string" },
+              "branch_exists": { "type": "boolean" },
+              "branch_merged": { "type": "boolean" },
+              "age_seconds": { "type": "integer" },
+              "created_at": { "type": "string", "format": "date-time" },
+              "action": {
+                "type": "string",
+                "enum": ["would_reclaim", "reclaimed", "skipped", "failed"],
+                "description": "would_reclaim in dry-run; reclaimed (status killed), skipped (worktree still exists or below the age threshold) or failed in apply."
+              },
+              "reason": { "type": ["string", "null"], "description": "Why the task was skipped or failed." }
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Non-fatal problems reported by the shared health scan.",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
