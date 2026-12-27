@@ -213,7 +213,7 @@ test("a 50-dir PATH is walked once, and a repeated setup walks it zero times", a
     syncBuiltinESMExports();
 
     const { context } = fakeContext("2.4.3");
-    const plugin = createPlugin({ probeContractVersion: () => "1.15.0" });
+    const plugin = createPlugin({ probeContractVersion: () => "1.16.0" });
     await plugin.setup(context);
     // One scan of 50 dirs is ~50 sibling checks plus the console check in the
     // hit dir; two full scans would be ~150.
@@ -258,7 +258,7 @@ test("a burst of lifecycle events keeps one list-tasks child in flight", async (
     let maxActive = 0;
     let latestRows: TaskRow[] = ROWS;
     const plugin = createTuiPlugin({
-      probeContractVersion: () => "1.15.0",
+      probeContractVersion: () => "1.16.0",
       createTextElement: (content) => ({ tag: "text", content }),
       listTasks: () => {
         calls += 1;
@@ -324,7 +324,7 @@ test("three setups in one process probe the contract version once", async () => 
     const plugin = createPlugin({
       probeContractVersion: () => {
         probes += 1;
-        return "1.15.0";
+        return "1.16.0";
       },
     });
     const { context } = fakeContext("2.4.3");

@@ -219,7 +219,7 @@ func TestValidArgsAndResults(t *testing.T) {
 		{
 			tool:   "kill_task",
 			args:   `{"task_id":"t_1","confirm":true,"force":true}`,
-			result: `{"task_id":"t_1","status":"killed","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","removed":true,"reason":null}`,
+			result: `{"task_id":"t_1","status":"killed","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","removed":true,"worktree_removed":true,"branch_deleted":true,"reason":null}`,
 		},
 		{
 			tool:   "version",
