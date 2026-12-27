@@ -95,6 +95,44 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
+// OpenReadOnly opens an existing database without creating it or its parent
+// directory, applying write pragmas, or running migrations. It is the read-only
+// path for callers such as doctor: the file must already exist, the connection
+// is opened in SQLite read-only mode with query_only set, and no WAL/SHM file is
+// created. Close the returned Store when done.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("database path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve database path: %w", err)
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return nil, fmt.Errorf("open database read-only: %w", err)
+	}
+	// A clean database has no -wal sidecar: immutable=1 reads the main file
+	// without locks and without creating -shm/-wal. While a writer has a live
+	// -wal, read it through mode=ro (the writer already owns the sidecars) so
+	// uncheckpointed task rows are still visible.
+	dsn := "file:" + filepath.ToSlash(abs) + "?mode=ro&immutable=1&_pragma=query_only(1)"
+	if _, walErr := os.Stat(abs + "-wal"); walErr == nil {
+		dsn = "file:" + filepath.ToSlash(abs) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open database read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open database read-only: %w", err)
+	}
+	return &Store{db: db, path: abs}, nil
+}
+
 func (s *Store) applyPragmas(ctx context.Context) error {
 	pragmas := []string{
 		"PRAGMA busy_timeout = 5000",

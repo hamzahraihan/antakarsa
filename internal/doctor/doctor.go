@@ -18,6 +18,7 @@ import (
 	"github.com/hamzahraihan/antakarsa/internal/config"
 	"github.com/hamzahraihan/antakarsa/internal/contract"
 	"github.com/hamzahraihan/antakarsa/internal/git"
+	"github.com/hamzahraihan/antakarsa/internal/health"
 	"github.com/hamzahraihan/antakarsa/internal/platform"
 	"github.com/hamzahraihan/antakarsa/internal/procutil"
 	"github.com/hamzahraihan/antakarsa/internal/runner"
@@ -95,6 +96,9 @@ type Report struct {
 	Config          ConfigInfo   `json:"config"`
 	Agents          []AgentInfo  `json:"agents"`
 	Agentbox        AgentboxInfo `json:"agentbox"`
+	// TaskHealth reports stale attached tasks, orphan worktrees and stale git
+	// worktree registrations for this repository, collected read-only.
+	TaskHealth health.Report `json:"task_health"`
 	// AgentsError reports a malformed definition file; the remaining agents
 	// are still reported.
 	AgentsError string `json:"agents_error,omitempty"`
@@ -270,7 +274,24 @@ func CollectWithOptions(ctx context.Context, repoRoot string, prober Prober, san
 			}
 		}
 	}
+	report.TaskHealth = health.Collect(ctx, health.Options{
+		RepoRoot:     repoRoot,
+		WorktreeRoot: configuredWorktreeRoot(configFile),
+	})
 	return report
+}
+
+// configuredWorktreeRoot resolves the configured fallback worktree root the
+// way the CLI does: ANTAKARSA_WORKTREE_ROOT wins over the config file, and an
+// unset value leaves health to scan only the default <repo>/.ak root.
+func configuredWorktreeRoot(cfg config.Config) string {
+	if env := strings.TrimSpace(os.Getenv("ANTAKARSA_WORKTREE_ROOT")); env != "" {
+		return env
+	}
+	if cfg.WorktreeRoot != nil {
+		return strings.TrimSpace(*cfg.WorktreeRoot)
+	}
+	return ""
 }
 
 // probeAgent reports one adapter's presence and version, and the workspace
@@ -488,6 +509,23 @@ func (r Report) Text() string {
 	for _, agent := range r.Agents {
 		fmt.Fprintf(&b, "agent=%s found=%t version=%q launch=%t attach=%t plugins_none=%t\n",
 			agent.Name, agent.Found, agent.Version, agent.Launch, agent.Attach, agent.PluginsNone)
+	}
+	fmt.Fprintf(&b, "task_health_stale_attached_tasks=%d\n", len(r.TaskHealth.StaleAttachedTasks))
+	for _, t := range r.TaskHealth.StaleAttachedTasks {
+		fmt.Fprintf(&b, "task_health_stale_attached_task=%s name=%s age_seconds=%d worktree_exists=%t branch_exists=%t branch_merged=%t worktree_path=%s branch=%s reasons=%s\n",
+			t.TaskID, t.Name, t.AgeSeconds, t.WorktreeExists, t.BranchExists, t.BranchMerged,
+			t.WorktreePath, t.Branch, strings.Join(t.Reasons, ","))
+	}
+	fmt.Fprintf(&b, "task_health_orphan_worktrees=%d\n", len(r.TaskHealth.OrphanWorktrees))
+	for _, o := range r.TaskHealth.OrphanWorktrees {
+		fmt.Fprintf(&b, "task_health_orphan_worktree=%s root=%s\n", o.Path, o.Root)
+	}
+	fmt.Fprintf(&b, "task_health_stale_registrations=%d\n", len(r.TaskHealth.StaleRegistrations))
+	for _, s := range r.TaskHealth.StaleRegistrations {
+		fmt.Fprintf(&b, "task_health_stale_registration=%s branch=%s\n", s.Path, s.Branch)
+	}
+	if len(r.TaskHealth.Warnings) > 0 {
+		fmt.Fprintf(&b, "task_health_warnings=%s\n", strings.Join(r.TaskHealth.Warnings, "; "))
 	}
 	return b.String()
 }

@@ -815,3 +815,111 @@ func doctorReport(t *testing.T, dir string, env []string) map[string]any {
 	}
 	return report
 }
+
+// TestDoctorTaskHealth pins that doctor reports task and worktree health in
+// both --json and text output, never creates .ak/ when no database exists, and
+// surfaces stale attached tasks, orphan worktrees and stale registrations.
+func TestDoctorTaskHealth(t *testing.T) {
+	dir := repo(t)
+	// Keep a developer/session ANTAKARSA_WORKTREE_ROOT out of this temp repo's
+	// health scan; the default .ak root is what this test exercises.
+	clearRoot := []string{"ANTAKARSA_WORKTREE_ROOT="}
+
+	// No database: empty task_health arrays and no .ak/ created.
+	report := doctorReport(t, dir, clearRoot)
+	th, ok := report["task_health"].(map[string]any)
+	if !ok {
+		t.Fatalf("doctor report missing task_health: %v", report)
+	}
+	for _, key := range []string{"stale_attached_tasks", "orphan_worktrees", "stale_registrations"} {
+		list, ok := th[key].([]any)
+		if !ok || len(list) != 0 {
+			t.Fatalf("fresh task_health.%s = %v, want an empty array", key, th[key])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".ak")); !os.IsNotExist(err) {
+		t.Fatalf("doctor created .ak/ on a repo with no database: err = %v, want not-exist", err)
+	}
+
+	// Seed an attached task whose worktree disappears, plus an orphan worktree.
+	created := runJSONEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "stale-attach",
+		"--prompt", "p", "--mode", "attach", "--json")
+	id, _ := created["task_id"].(string)
+	wt, _ := created["worktree_path"].(string)
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatalf("remove task worktree: %v", err)
+	}
+	orphan := filepath.Join(dir, ".ak", "worktree-orphan")
+	gitCmd := exec.Command("git", "worktree", "add", "-b", "ak/orphan", orphan, "main")
+	gitCmd.Dir = dir
+	gitCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := gitCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add orphan: %v\n%s", err, out)
+	}
+
+	report = doctorReport(t, dir, clearRoot)
+	th, _ = report["task_health"].(map[string]any)
+	stale, _ := th["stale_attached_tasks"].([]any)
+	foundStale := false
+	for _, raw := range stale {
+		entry, _ := raw.(map[string]any)
+		if entry["task_id"] != id {
+			continue
+		}
+		foundStale = true
+		if entry["worktree_exists"] != false || entry["branch_exists"] != true {
+			t.Errorf("stale attached task = %v, want worktree_exists false branch_exists true", entry)
+		}
+		if entry["age_seconds"] == nil || entry["created_at"] == nil || entry["name"] == nil {
+			t.Errorf("stale attached task missing age/created_at/name: %v", entry)
+		}
+		reasons, _ := entry["reasons"].([]any)
+		joined := fmt.Sprint(reasons)
+		if !strings.Contains(joined, "worktree missing") {
+			t.Errorf("stale attached reasons = %v, want worktree missing", reasons)
+		}
+	}
+	if !foundStale {
+		t.Fatalf("task %s missing from stale_attached_tasks: %v", id, stale)
+	}
+	orphans, _ := th["orphan_worktrees"].([]any)
+	foundOrphan := false
+	for _, raw := range orphans {
+		entry, _ := raw.(map[string]any)
+		if entry["path"] == orphan {
+			foundOrphan = true
+		}
+	}
+	if !foundOrphan {
+		t.Fatalf("orphan %s missing from orphan_worktrees: %v", orphan, orphans)
+	}
+	registrations, _ := th["stale_registrations"].([]any)
+	foundStaleReg := false
+	for _, raw := range registrations {
+		entry, _ := raw.(map[string]any)
+		if entry["path"] == wt {
+			foundStaleReg = true
+		}
+	}
+	if !foundStaleReg {
+		t.Fatalf("stale registration %s missing: %v", wt, registrations)
+	}
+
+	// Text output calls out the same actionable findings.
+	text, err := runEnv(t, dir, clearRoot, "doctor")
+	if err != nil {
+		t.Fatalf("doctor text: %v\n%s", err, text)
+	}
+	for _, want := range []string{
+		"task_health_stale_attached_tasks=1",
+		"task_health_stale_attached_task=" + id,
+		"task_health_orphan_worktrees=1",
+		"task_health_orphan_worktree=" + orphan,
+		"task_health_stale_registrations=1",
+		"task_health_stale_registration=" + wt,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("doctor text missing %q:\n%s", want, text)
+		}
+	}
+}
