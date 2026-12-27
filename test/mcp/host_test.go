@@ -435,6 +435,107 @@ func TestHostileArgumentsAreToolErrors(t *testing.T) {
 	}
 }
 
+// structuredError asserts a tool-level failure carries both readable text and
+// the documented structured envelope, and returns structuredContent.
+func structuredError(t *testing.T, response map[string]any, wantCode string) map[string]any {
+	t.Helper()
+	result := toolMap(t, response, true)
+	content, ok := result["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("error content = %T %v, want one text block", result["content"], result["content"])
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	if strings.TrimSpace(text) == "" {
+		t.Fatal("error content text is empty")
+	}
+	sc, ok := result["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent = %T, want an envelope object: %v", result["structuredContent"], result)
+	}
+	if sc["ok"] != false {
+		t.Errorf("structuredContent.ok = %v, want false", sc["ok"])
+	}
+	if msg, _ := sc["error"].(string); msg == "" || !strings.Contains(text, msg) {
+		t.Errorf("structuredContent.error = %v, want a non-empty message reflected in the text %q", sc["error"], text)
+	}
+	if sc["code"] != wantCode {
+		t.Errorf("structuredContent.code = %v, want %s", sc["code"], wantCode)
+	}
+	if _, present := sc["details"]; !present {
+		t.Errorf("structuredContent has no details field: %v", sc)
+	}
+	return sc
+}
+
+func TestToolErrorsCarryStructuredEnvelopes(t *testing.T) {
+	repo := newRepo(t)
+	c := start(t, repo)
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	// Invalid argument (wrong type rejected by the tool schema).
+	sc := structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "get_status", "arguments": map[string]any{"task_id": 42},
+	}), "invalid_input")
+	if sc["details"] != nil {
+		t.Errorf("invalid argument details = %v, want null", sc["details"])
+	}
+
+	// Missing task: not_found with the requested id in details.
+	sc = structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "get_status", "arguments": map[string]any{"task_id": "t_missing"},
+	}), "not_found")
+	details, _ := sc["details"].(map[string]any)
+	if details["task_id"] != "t_missing" {
+		t.Errorf("missing task details = %v, want task_id t_missing", sc["details"])
+	}
+
+	// Confirmation failure: the schema requires confirm:true, so no confirm
+	// reaches the tool as an invalid-input tool error, not a protocol error.
+	sc = structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "kill_task", "arguments": map[string]any{"task_id": "t_missing", "confirm": false},
+	}), "invalid_input")
+	if sc["ok"] != false {
+		t.Errorf("confirmation refusal envelope = %v", sc)
+	}
+
+	// Dirty worktree refusal: kill an attached worktree without force.
+	created := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "error-envelope", "prompt": "p", "mode": "attach",
+		},
+	}))
+	id, _ := created["task_id"].(string)
+	wt, _ := created["worktree_path"].(string)
+	if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sc = structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "kill_task", "arguments": map[string]any{"task_id": id, "confirm": true},
+	}), "dirty_worktree")
+	details, _ = sc["details"].(map[string]any)
+	if details["task_id"] != id {
+		t.Errorf("dirty refusal details = %v, want task_id %s", sc["details"], id)
+	}
+	reasons, _ := details["reasons"].([]any)
+	foundUncommitted := false
+	for _, raw := range reasons {
+		if s, _ := raw.(string); strings.Contains(s, "uncommitted changes") {
+			foundUncommitted = true
+		}
+	}
+	if !foundUncommitted {
+		t.Errorf("dirty refusal reasons = %v, want uncommitted changes", details["reasons"])
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Errorf("worktree was removed despite the refusal: %v", err)
+	}
+
+	// Tool errors never tore down the protocol stream.
+	if after := resultMap(t, c.call(t, "tools/list", map[string]any{})); after["tools"] == nil {
+		t.Fatal("server did not survive tool errors")
+	}
+}
+
 func TestTaskLogResources(t *testing.T) {
 	c := start(t, newRepo(t))
 	resultMap(t, c.call(t, "initialize", map[string]any{}))

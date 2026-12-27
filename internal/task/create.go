@@ -25,14 +25,18 @@ var hostGOOS = runtime.GOOS
 // starts supervising the agent. It returns as soon as the task exists.
 func (s *Service) Create(ctx context.Context, args contract.CreateTaskArgs) (contract.CreateTaskResult, error) {
 	if strings.TrimSpace(args.Name) == "" {
-		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "name is required")
+		return contract.CreateTaskResult{}, contract.WithDetails(
+			contract.Wrap(contract.ErrInvalidInput, "name is required"),
+			map[string]any{"field": "name"})
 	}
 	mode := args.Mode
 	if mode == "" {
 		mode = contract.ModeLaunch
 	}
 	if !mode.Valid() {
-		return contract.CreateTaskResult{}, contract.Wrap(contract.ErrInvalidInput, "invalid mode %q", mode)
+		return contract.CreateTaskResult{}, contract.WithDetails(
+			contract.Wrap(contract.ErrInvalidInput, "invalid mode %q", mode),
+			map[string]any{"field": "mode", "value": string(mode)})
 	}
 	plugins, err := agent.ParsePlugins(args.AgentPlugins)
 	if err != nil {

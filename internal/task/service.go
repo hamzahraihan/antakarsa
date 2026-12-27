@@ -147,7 +147,9 @@ func (s *Service) inSessionScope(t store.Task) bool {
 func (s *Service) getTask(ctx context.Context, id string) (store.Task, error) {
 	t, err := s.store.Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Task{}, contract.Wrap(contract.ErrNotFound, "task %s not found", id)
+		return store.Task{}, contract.WithDetails(
+			contract.Wrap(contract.ErrNotFound, "task %s not found", id),
+			map[string]any{"task_id": id})
 	}
 	if err != nil {
 		return store.Task{}, err
@@ -158,7 +160,9 @@ func (s *Service) getTask(ctx context.Context, id string) (store.Task, error) {
 	// with no session (unscoped), and an in-process supervisor works on a
 	// task this same service just stamped with its session.
 	if !s.inSessionScope(t) {
-		return store.Task{}, contract.Wrap(contract.ErrNotFound, "task %s not found", id)
+		return store.Task{}, contract.WithDetails(
+			contract.Wrap(contract.ErrNotFound, "task %s not found", id),
+			map[string]any{"task_id": id})
 	}
 	return t, nil
 }
@@ -194,11 +198,18 @@ func (s *Service) reserve(ctx context.Context, id string, mode contract.Mode) er
 	if _, err := s.store.Reserve(ctx, opts); err != nil {
 		switch {
 		case errors.Is(err, store.ErrSessionLimit):
-			return contract.Wrap(contract.ErrMaxTasks,
-				"session %s reached its limit of %d active tasks", s.sessionLabel(), s.config.MaxTasksPerSession)
+			return contract.WithDetails(
+				contract.Wrap(contract.ErrMaxTasks,
+					"session %s reached its limit of %d active tasks", s.sessionLabel(), s.config.MaxTasksPerSession),
+				map[string]any{
+					"session":               s.sessionLabel(),
+					"max_tasks_per_session": s.config.MaxTasksPerSession,
+				})
 		case errors.Is(err, store.ErrConcurrencyLimit):
-			return contract.Wrap(contract.ErrMaxTasks,
-				"concurrency cap of %d running agents reached", s.config.MaxConcurrent)
+			return contract.WithDetails(
+				contract.Wrap(contract.ErrMaxTasks,
+					"concurrency cap of %d running agents reached", s.config.MaxConcurrent),
+				map[string]any{"max_concurrent": s.config.MaxConcurrent})
 		}
 		return err
 	}
@@ -224,18 +235,24 @@ func recursionGuard() error {
 	// malformed guard cannot silently allow a nested launch.
 	for _, r := range raw {
 		if r < '0' || r > '9' {
-			return contract.Wrap(contract.ErrRecursion,
-				"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw)
+			return contract.WithDetails(
+				contract.Wrap(contract.ErrRecursion,
+					"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw),
+				map[string]any{"antakarsa_depth": raw})
 		}
 	}
 	depth, err := strconv.Atoi(raw)
 	if err != nil {
-		return contract.Wrap(contract.ErrRecursion,
-			"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw)
+		return contract.WithDetails(
+			contract.Wrap(contract.ErrRecursion,
+				"ANTAKARSA_DEPTH=%q is malformed; a launched agent may not create tasks", raw),
+			map[string]any{"antakarsa_depth": raw})
 	}
 	if depth > 0 {
-		return contract.Wrap(contract.ErrRecursion,
-			"ANTAKARSA_DEPTH=%d; a launched agent may not create tasks", depth)
+		return contract.WithDetails(
+			contract.Wrap(contract.ErrRecursion,
+				"ANTAKARSA_DEPTH=%d; a launched agent may not create tasks", depth),
+			map[string]any{"antakarsa_depth": raw})
 	}
 	return nil
 }

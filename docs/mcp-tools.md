@@ -3,7 +3,7 @@
 `antakarsa mcp` is a stdio JSON-RPC 2.0 server exposing the nine task tools
 below. The same operations are available through the CLI (`cmd/antakarsa`). The
 schemas in `schemas/` are the source of truth for argument and result shapes.
-The contract version is `1.15.0`; the binary version is `0.2.0`.
+The contract version is `1.16.0`; the binary version is `0.2.0`.
 
 The server writes protocol messages only to stdout and logs only to stderr. It
 answers `initialize` before opening a database or running git, so a headless
@@ -47,13 +47,41 @@ Task logs are MCP resources at `antakarsa://task/<task_id>/log`, with
 `text/plain` contents built from persisted task events. The task ID must match
 `^[A-Za-z0-9_-]{1,128}$`; path traversal is refused.
 
-A tool-level failure is returned as a result with `isError: true` and an
-actionable text message, so a bad call cannot tear down the protocol stream.
-Protocol failures (parse error, invalid request, unknown method, invalid params,
-internal error) use JSON-RPC error codes -32700, -32600, -32601, -32602 and
--32603. A panic is recovered at the request boundary and returned as -32603;
-the next request still succeeds. Destructive tools keep the same `confirm` and
-`force` arguments over MCP as over the CLI.
+A tool-level failure is returned as a result with `isError: true`, so a bad
+call cannot tear down the protocol stream. `content` carries one readable text
+block (the error message plus an actionable hint where one applies) and
+`structuredContent` carries the error envelope: `ok` false, `error` (the raw
+message), `code` (a stable machine-readable code) and `details` (a structured
+object when the service attached context, otherwise null). Protocol failures
+(parse error, invalid request, unknown method, invalid params, internal error)
+use JSON-RPC error codes -32700, -32600, -32601, -32602 and -32603. A panic is
+recovered at the request boundary and returned as -32603; the next request
+still succeeds. Destructive tools keep the same `confirm` and `force` arguments
+over MCP as over the CLI.
+
+The envelope is defined by `$defs.Envelope` in `schemas/common.json`. Every
+CLI command run with `--json` writes the same envelope to stdout when it fails
+and still writes the human-readable error to stderr, with exit codes unchanged:
+
+- `invalid_input` (`ErrInvalidInput`, exit 2): an argument or flag failed validation.
+- `not_found` (`ErrNotFound`, exit 1): no task matches the identifier.
+- `conflict` (`ErrConflict`, exit 3): the merge conflicts with the base branch.
+- `checks_failed` (`ErrChecksFailed`, exit 4): the merge gate checks did not pass.
+- `needs_confirmation` (`ErrNeedsConfirmation`, exit 1): a destructive call lacked `confirm: true`.
+- `has_changes` (`ErrHasChanges`, exit 1): the worktree has uncommitted changes or unmerged commits.
+- `session_task_limit` (`ErrMaxTasks`, exit 1): the concurrency cap or per-session limit was reached.
+- `agent_failure` (`ErrAgentFailed`, exit 1): the agent process exited unsuccessfully.
+- `timeout` (`ErrTimeout`, exit 1): the operation exceeded its deadline.
+- `unsupported` (`ErrUnsupported`, exit 1): the mode, host, agent or operation is not supported.
+- `recursion` (`ErrRecursion`, exit 1): a launched agent tried to create a nested task.
+- `dirty_worktree` (`ErrDirtyWorktree`, exit 1): removal or cleanup would discard a dirty or unmerged worktree.
+- `cross_boundary` (`ErrCrossBoundary`, exit 1): host and repository live in different environments (for example a Windows host with a WSL repository).
+- `internal` (no sentinel, exit 1): any failure matching no sentinel above.
+
+`details` is an object when the service knows structured context (for example
+`task_id` on a not-found error, the conflicting paths on a conflict, or the
+reasons list on a dirty-worktree refusal) and null otherwise. Exit code 0 is
+success; the mapping in `contract.ExitCodeFor` is unchanged.
 
 In `launch` mode Antakarsa controls the process and sandbox; in `attach` mode it
 does not, and a host may commit or change git config on its own. Only `launch`

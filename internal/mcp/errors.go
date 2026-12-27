@@ -7,9 +7,13 @@ import (
 )
 
 // ToolError converts an expected failure into a tool result with isError set.
-// Protocol errors are the only failures that use a JSON-RPC error object.
+// Protocol errors are the only failures that use a JSON-RPC error object. The
+// readable content keeps the actionable hint, while structuredContent carries
+// the same machine-readable envelope the CLI writes: ok, error, code and
+// details (null when the service attached none).
 func ToolError(err error) map[string]any {
-	message := err.Error()
+	envelope := contract.ErrorEnvelopeFor(err)
+	message := envelope.Error
 	hint := ""
 	switch {
 	case errors.Is(err, contract.ErrNeedsConfirmation):
@@ -24,7 +28,8 @@ func ToolError(err error) map[string]any {
 		hint = " Use a supported mode or adapter."
 	}
 	return map[string]any{
-		"content": []any{map[string]any{"type": "text", "text": message + hint}},
-		"isError": true,
+		"content":           []any{map[string]any{"type": "text", "text": message + hint}},
+		"structuredContent": envelope,
+		"isError":           true,
 	}
 }

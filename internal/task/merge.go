@@ -49,7 +49,9 @@ func validatePIDForKill(t store.Task) error {
 // and the result carries a warning about the stale checkout.
 func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contract.MergeTaskResult, error) {
 	if !args.Confirm {
-		return contract.MergeTaskResult{}, contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true")
+		return contract.MergeTaskResult{}, contract.WithDetails(
+			contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true"),
+			map[string]any{"task_id": args.TaskID, "confirm": false})
 	}
 	t, err := s.getTask(ctx, args.TaskID)
 	if err != nil {
@@ -64,7 +66,9 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 			Status:     contract.StatusRunning,
 			Merged:     false,
 			Reason:     &reason,
-		}, contract.Wrap(contract.ErrInvalidInput, "task %s is still running; wait for it to finish before merging", t.ID)
+		}, contract.WithDetails(
+			contract.Wrap(contract.ErrInvalidInput, "task %s is still running; wait for it to finish before merging", t.ID),
+			map[string]any{"task_id": t.ID, "status": string(contract.StatusRunning)})
 	}
 	if contract.TaskStatus(t.Status) == contract.StatusMerged {
 		return contract.MergeTaskResult{
@@ -96,7 +100,9 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 			Status:     contract.TaskStatus(t.Status),
 			Merged:     false,
 			Reason:     &reason,
-		}, contract.Wrap(contract.ErrChecksFailed, "task %s has no changes to merge", t.ID)
+		}, contract.WithDetails(
+			contract.Wrap(contract.ErrChecksFailed, "task %s has no changes to merge", t.ID),
+			map[string]any{"task_id": t.ID, "branch": t.Branch, "base_branch": t.BaseBranch})
 	}
 
 	merged, err := s.git.MergeTreeAt(ctx, pair)
@@ -111,7 +117,14 @@ func (s *Service) Merge(ctx context.Context, args contract.MergeTaskArgs) (contr
 				Status:     contract.StatusConflicted,
 				Merged:     false,
 				Reason:     &reason,
-			}, contract.Wrap(contract.ErrConflict, "task %s conflicts with %s: %s", t.ID, t.BaseBranch, reason)
+			}, contract.WithDetails(
+				contract.Wrap(contract.ErrConflict, "task %s conflicts with %s: %s", t.ID, t.BaseBranch, reason),
+				map[string]any{
+					"task_id":     t.ID,
+					"branch":      t.Branch,
+					"base_branch": t.BaseBranch,
+					"conflicts":   merged.Conflicts,
+				})
 		}
 		return contract.MergeTaskResult{}, err
 	}
@@ -175,7 +188,9 @@ func mergeWarning(base string, w *git.MergeWarning) string {
 // Kill terminates a launched agent and removes its worktree when safe.
 func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contract.KillTaskResult, error) {
 	if !args.Confirm {
-		return contract.KillTaskResult{}, contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true")
+		return contract.KillTaskResult{}, contract.WithDetails(
+			contract.Wrap(contract.ErrNeedsConfirmation, "confirm must be true"),
+			map[string]any{"task_id": args.TaskID, "confirm": false})
 	}
 	t, err := s.getTask(ctx, args.TaskID)
 	if err != nil {
@@ -236,7 +251,14 @@ func (s *Service) Kill(ctx context.Context, args contract.KillTaskArgs) (contrac
 		reason := strings.Join(reasons, "; ") + "; pass force=true to remove anyway"
 		result.Reason = &reason
 		result.Status = contract.StatusKilled
-		return result, contract.Wrap(contract.ErrDirtyWorktree, "task %s not removed: %s", t.ID, reason)
+		return result, contract.WithDetails(
+			contract.Wrap(contract.ErrDirtyWorktree, "task %s not removed: %s", t.ID, reason),
+			map[string]any{
+				"task_id":       t.ID,
+				"worktree_path": t.WorktreePath,
+				"branch":        t.Branch,
+				"reasons":       reasons,
+			})
 	}
 
 	if _, statErr := os.Stat(t.WorktreePath); statErr == nil {

@@ -39,4 +39,36 @@ func TestCallToolReturnsToolErrorForBadArguments(t *testing.T) {
 	if m["isError"] != true {
 		t.Fatalf("callTool result isError = %v, want true: %+v", m["isError"], m)
 	}
+	env, ok := m["structuredContent"].(contract.Envelope)
+	if !ok {
+		t.Fatalf("structuredContent = %T, want contract.Envelope", m["structuredContent"])
+	}
+	if env.OK || env.Code != contract.CodeInvalidInput || env.Error == "" {
+		t.Fatalf("envelope = %+v, want ok false, code invalid_input and a message", env)
+	}
+	if env.Details != nil {
+		t.Fatalf("details = %v, want nil for an argument validation error", env.Details)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal tool error: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal tool error: %v", err)
+	}
+	sc, ok := wire["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("wire structuredContent = %T, want object", wire["structuredContent"])
+	}
+	if sc["code"] != contract.CodeInvalidInput || sc["ok"] != false {
+		t.Fatalf("wire structuredContent = %v, want invalid_input envelope", sc)
+	}
+	if _, present := sc["details"]; !present || sc["details"] != nil {
+		t.Fatalf("wire details = %v (present=%t), want explicit null", sc["details"], present)
+	}
+	text, _ := wire["content"].([]any)[0].(map[string]any)["text"].(string)
+	if text == "" {
+		t.Fatal("content text is empty")
+	}
 }

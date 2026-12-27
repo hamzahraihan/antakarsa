@@ -168,7 +168,10 @@ subagents and the shell tool, and no observed guard does both. Skills use
   without `--force`.
 - No shell strings: children spawn through `os/exec` with an argv slice.
 - Exit codes: `0` success, `1` error, `2` invalid input, `3` merge conflict,
-  `4` failed merge checks.
+  `4` failed merge checks. With `--json`, a failure also writes a structured
+  error envelope (`ok`, `error`, `code`, `details`) to stdout while the
+  human-readable error stays on stderr; the stable codes are listed in
+  [docs/mcp-tools.md](docs/mcp-tools.md).
 
 ### Agent-agnostic by design
 
@@ -390,7 +393,7 @@ This README claims only what the docs and recorded runs show (roadmap status
 
 **Works today**
 
-- Core lifecycle, MCP server and host skills, contract 1.15.0; the fake-agent
+- Core lifecycle, MCP server and host skills, contract 1.16.0; the fake-agent
   demo is pinned by an e2e test.
 - OpenCode v2 `launch` end to end against a real host, through `Direct` and
   under `--sandbox` with the shipped profile; the data-file `opencode-data` twin

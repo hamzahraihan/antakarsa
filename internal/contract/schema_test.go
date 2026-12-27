@@ -458,6 +458,60 @@ func TestEventRecordMatchesSchema(t *testing.T) {
 	}
 }
 
+// TestErrorEnvelopeMatchesCommonSchema pins the envelope shape to the schema
+// that documents it: codes must be in the enum, details object or null, and
+// no extra field is allowed.
+func TestErrorEnvelopeMatchesCommonSchema(t *testing.T) {
+	schema, err := LoadSchema("common")
+	if err != nil {
+		t.Fatalf("LoadSchema(common): %v", err)
+	}
+	defs, ok := schema["$defs"].(map[string]any)
+	if !ok {
+		t.Fatal("common schema has no $defs")
+	}
+	envSchema, ok := defs["Envelope"].(map[string]any)
+	if !ok {
+		t.Fatal("common schema has no $defs.Envelope")
+	}
+	valid := []any{
+		ErrorEnvelopeFor(Wrap(ErrInvalidInput, "bad args")),
+		ErrorEnvelopeFor(WithDetails(Wrap(ErrNotFound, "task t-1 not found"), map[string]any{"task_id": "t-1"})),
+		ErrorEnvelopeFor(errors.New("boom")),
+	}
+	for _, env := range valid {
+		normalised, err := normalise(env)
+		if err != nil {
+			t.Fatalf("normalise: %v", err)
+		}
+		if err := validateValue(envSchema, normalised, "$.Envelope"); err != nil {
+			t.Errorf("envelope %+v does not match common schema: %v", env, err)
+		}
+	}
+	for _, code := range []string{
+		CodeInvalidInput, CodeNotFound, CodeConflict, CodeChecksFailed,
+		CodeNeedsConfirmation, CodeHasChanges, CodeSessionTaskLimit,
+		CodeAgentFailure, CodeTimeout, CodeUnsupported, CodeRecursion,
+		CodeDirtyWorktree, CodeCrossBoundary, CodeInternal,
+	} {
+		normalised, err := normalise(Envelope{OK: false, Error: "x", Code: code})
+		if err != nil {
+			t.Fatalf("normalise: %v", err)
+		}
+		if err := validateValue(envSchema, normalised, "$.Envelope"); err != nil {
+			t.Errorf("code %q is not accepted by the common schema: %v", code, err)
+		}
+	}
+	bad := map[string]any{"ok": false, "error": "x", "code": "not_a_code", "details": nil}
+	if err := validateValue(envSchema, bad, "$.Envelope"); err == nil {
+		t.Fatal("schema accepted an undocumented error code")
+	}
+	extra := map[string]any{"ok": false, "error": "x", "code": CodeInternal, "details": nil, "extra": 1}
+	if err := validateValue(envSchema, extra, "$.Envelope"); err == nil {
+		t.Fatal("schema accepted an extra envelope field")
+	}
+}
+
 func TestValidateResultAcceptsGoValues(t *testing.T) {
 	result := map[string]any{
 		"task_id":       "t_1",

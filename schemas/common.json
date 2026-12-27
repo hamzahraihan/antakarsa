@@ -48,19 +48,43 @@
     },
     "Envelope": {
       "type": "object",
-      "description": "Common top level of every --json result.",
+      "description": "Error envelope written to stdout by a failing --json CLI command and carried as structuredContent by an MCP tool error.",
       "additionalProperties": false,
       "properties": {
         "ok": {
           "type": "boolean",
-          "description": "True when the command succeeded."
+          "description": "False when the call failed."
         },
         "error": {
-          "type": ["string", "null"],
-          "description": "Error message when ok is false; null otherwise."
+          "type": "string",
+          "description": "Human-readable error message."
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid_input",
+            "not_found",
+            "conflict",
+            "checks_failed",
+            "needs_confirmation",
+            "has_changes",
+            "session_task_limit",
+            "agent_failure",
+            "timeout",
+            "unsupported",
+            "recursion",
+            "dirty_worktree",
+            "cross_boundary",
+            "internal"
+          ],
+          "description": "Stable machine-readable error code; callers branch on this, never on message text."
+        },
+        "details": {
+          "type": ["object", "null"],
+          "description": "Structured context the service attached to the error, or null when it carries none."
         }
       },
-      "required": ["ok", "error"]
+      "required": ["ok", "error", "code", "details"]
     }
   }
 }

@@ -104,7 +104,9 @@ func (s *Service) Resume(ctx context.Context, taskID, prompt string, timeoutSeco
 			return contract.ResumeTaskResult{}, contract.Wrap(contract.ErrMaxTasks,
 				"concurrency cap of %d running agents reached", s.config.MaxConcurrent)
 		case errors.Is(err, store.ErrNotFound):
-			return contract.ResumeTaskResult{}, contract.Wrap(contract.ErrNotFound, "task %s not found", taskID)
+			return contract.ResumeTaskResult{}, contract.WithDetails(
+				contract.Wrap(contract.ErrNotFound, "task %s not found", taskID),
+				map[string]any{"task_id": taskID})
 		}
 		return contract.ResumeTaskResult{}, err
 	}
