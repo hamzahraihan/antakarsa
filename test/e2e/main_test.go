@@ -828,9 +828,15 @@ type cliResult struct {
 
 func runSplit(t *testing.T, dir string, args ...string) cliResult {
 	t.Helper()
+	return runSplitEnv(t, dir, nil, args...)
+}
+
+func runSplitEnv(t *testing.T, dir string, env []string, args ...string) cliResult {
+	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "ANTAKARSA_MAX_CONCURRENT=3", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(cmd.Env, env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -971,4 +977,104 @@ func TestJSONErrorsWriteStructuredEnvelope(t *testing.T) {
 			t.Errorf("worktree was removed despite the refusal: %v", err)
 		}
 	})
+}
+
+// TestCreateTaskCollisionCLI pins the --on-collision flag: fail exits with the
+// conflict code and JSON error envelope naming the slug/path/branch and
+// structured details, creating no second task or branch; the default/explicit
+// suffix keeps allocating -2; branch-only collision is reported as branch; and
+// an unknown policy is invalid input (exit 2).
+func TestCreateTaskCollisionCLI(t *testing.T) {
+	dir := repo(t)
+	clearRoot := []string{"ANTAKARSA_WORKTREE_ROOT="}
+
+	first := runJSONEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-collide",
+		"--prompt", "p", "--mode", "attach", "--json")
+	firstPath, _ := first["worktree_path"].(string)
+	firstBranch, _ := first["branch"].(string)
+	if firstBranch != "ak/cli-collide" || !strings.HasSuffix(firstPath, "worktree-cli-collide") {
+		t.Fatalf("first create = %v, want ak/cli-collide and worktree-cli-collide", first)
+	}
+
+	// Both path and branch taken: fail returns exit 3 + conflict envelope.
+	res := runSplitEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-collide",
+		"--prompt", "p", "--mode", "attach", "--on-collision", "fail", "--json")
+	if res.exitCode != 3 {
+		t.Fatalf("collision fail exit = %d, want 3 (stdout: %s, stderr: %s)", res.exitCode, res.stdout, res.stderr)
+	}
+	env := decodeErrorEnvelope(t, res.stdout)
+	if env["code"] != "conflict" {
+		t.Fatalf("collision envelope code = %v, want conflict", env["code"])
+	}
+	msg, _ := env["error"].(string)
+	for _, want := range []string{"cli-collide", firstPath, firstBranch} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message = %q, want it to mention %q", msg, want)
+		}
+	}
+	details, _ := env["details"].(map[string]any)
+	if details["name"] != "cli-collide" || details["slug"] != "cli-collide" {
+		t.Errorf("details name/slug = %v/%v, want cli-collide", details["name"], details["slug"])
+	}
+	if details["worktree_path"] != firstPath || details["branch"] != firstBranch {
+		t.Errorf("details collision = %v/%v, want %s/%s", details["worktree_path"], details["branch"], firstPath, firstBranch)
+	}
+	if details["path_exists"] != true || details["branch_exists"] != true || details["collision"] != "path_and_branch" {
+		t.Errorf("details = %v, want path_and_branch", details)
+	}
+	if !strings.Contains(res.stderr, "error:") || !strings.Contains(res.stderr, "collides") {
+		t.Errorf("stderr = %q, want the human conflict error", res.stderr)
+	}
+	if _, err := os.Stat(firstPath + "-2"); !os.IsNotExist(err) {
+		t.Errorf("refused create made a suffixed worktree: %v", err)
+	}
+	listed := runJSONEnv(t, dir, clearRoot, "list-tasks", "--repo", dir, "--json")
+	if tasks, _ := listed["tasks"].([]any); len(tasks) != 1 {
+		t.Fatalf("list-tasks after refused create = %v, want only the first task", listed["tasks"])
+	}
+
+	// Default policy (no flag) keeps suffixing and reports actual names.
+	second := runJSONEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-collide",
+		"--prompt", "p", "--mode", "attach", "--json")
+	if second["branch"] != "ak/cli-collide-2" || !strings.HasSuffix(fmt.Sprint(second["worktree_path"]), "worktree-cli-collide-2") {
+		t.Fatalf("default suffix create = %v, want ak/cli-collide-2", second)
+	}
+
+	// Branch-only collision: path free, branch taken; fail reports collision
+	// branch and creates no worktree.
+	branchCmd := exec.Command("git", "branch", "ak/cli-branch-only")
+	branchCmd.Dir = dir
+	branchCmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := branchCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git branch: %v\n%s", err, out)
+	}
+	res = runSplitEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-branch-only",
+		"--prompt", "p", "--mode", "attach", "--on-collision", "fail", "--json")
+	if res.exitCode != 3 {
+		t.Fatalf("branch-only collision fail exit = %d, want 3 (stdout: %s, stderr: %s)", res.exitCode, res.stdout, res.stderr)
+	}
+	env = decodeErrorEnvelope(t, res.stdout)
+	details, _ = env["details"].(map[string]any)
+	if details["collision"] != "branch" || details["path_exists"] != false || details["branch_exists"] != true ||
+		details["branch"] != "ak/cli-branch-only" {
+		t.Errorf("branch-only details = %v, want collision branch with branch_exists true", details)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".ak", "worktree-cli-branch-only")); !os.IsNotExist(err) {
+		t.Errorf("refused branch-only collision created a worktree: %v", err)
+	}
+
+	// Unknown policy value is invalid input (exit 2, invalid_input envelope).
+	bad := runSplitEnv(t, dir, clearRoot, "create-task", "--repo", dir, "--name", "cli-bad-policy",
+		"--prompt", "p", "--mode", "attach", "--on-collision", "bogus", "--json")
+	if bad.exitCode != 2 {
+		t.Fatalf("invalid on_collision exit = %d, want 2 (stdout: %s, stderr: %s)", bad.exitCode, bad.stdout, bad.stderr)
+	}
+	badEnv := decodeErrorEnvelope(t, bad.stdout)
+	if badEnv["code"] != "invalid_input" {
+		t.Errorf("invalid policy code = %v, want invalid_input", badEnv["code"])
+	}
+	badDetails, _ := badEnv["details"].(map[string]any)
+	if badDetails["field"] != "on_collision" || badDetails["value"] != "bogus" {
+		t.Errorf("invalid policy details = %v, want field on_collision value bogus", badDetails)
+	}
 }

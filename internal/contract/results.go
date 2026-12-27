@@ -18,6 +18,16 @@ type VersionResult struct {
 	GoVersion       string `json:"go_version,omitempty"`
 }
 
+// Collision policies for create_task when the requested slug's worktree path
+// or branch already exists. An empty OnCollision means CollisionSuffix.
+const (
+	// CollisionSuffix picks the first free slug-2, slug-3 ... name, as before.
+	CollisionSuffix = "suffix"
+	// CollisionFail refuses the create with ErrConflict naming the taken
+	// path and/or branch instead of picking a suffix.
+	CollisionFail = "fail"
+)
+
 // CreateTaskArgs are the arguments accepted by create_task.
 type CreateTaskArgs struct {
 	Name         string  `json:"name"`
@@ -31,6 +41,10 @@ type CreateTaskArgs struct {
 	// or command started with; a named value wins over that default and is
 	// validated against the agent registry before any worktree is created.
 	Agent string `json:"agent,omitempty"`
+	// OnCollision selects the worktree/branch name collision policy: suffix
+	// (default when empty) adds a numeric suffix, fail returns a conflict
+	// error naming the colliding path and/or branch.
+	OnCollision string `json:"on_collision,omitempty"`
 }
 
 // CreateTaskResult is the immediate result of create_task. It never blocks on

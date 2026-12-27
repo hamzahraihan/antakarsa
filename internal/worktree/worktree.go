@@ -79,6 +79,19 @@ func Prepare(ctx context.Context, checker IgnoreChecker, opts Options) (Result, 
 	}, nil
 }
 
+// ResolveRoot resolves the worktree root for a create call with the same
+// precedence Prepare uses: per-call override, host root, configured default,
+// then <repoRoot>/.ak. Relative roots resolve against the repository root.
+// It is read-only and exists so callers can check for collisions before
+// Prepare touches .gitignore.
+func ResolveRoot(repoRoot, override, hostRoot, defaultRoot string) (string, error) {
+	absRepo, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve repo root: %w", err)
+	}
+	return resolveRoot(absRepo, override, hostRoot, defaultRoot)
+}
+
 // resolveRoot picks the directory worktrees are created under. Precedence:
 // per-call override, then host root, then the configured default, then the
 // in-repo .ak root. Relative roots resolve against the repository root.

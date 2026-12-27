@@ -173,7 +173,7 @@ func TestValidArgsAndResults(t *testing.T) {
 	}{
 		{
 			tool:   "create_task",
-			args:   `{"name":"issue-42","prompt":"add auth","mode":"launch","timeout":30,"agent":"testagent"}`,
+			args:   `{"name":"issue-42","prompt":"add auth","mode":"launch","timeout":30,"agent":"testagent","on_collision":"fail"}`,
 			result: `{"task_id":"t_1","worktree_path":".ak/worktree-issue-42","branch":"ak/issue-42","repo_root":"/repo","mode":"launch","status":"running","pid":4242,"timeout":30,"gitignore_warning":null}`,
 		},
 		{
@@ -323,6 +323,8 @@ func TestInvalidArgs(t *testing.T) {
 		{"extra property", "create_task", `{"name":"x","prompt":"x","mode":"launch","bogus":1}`},
 		{"short name", "create_task", `{"name":"","prompt":"x","mode":"launch"}`},
 		{"bad mode enum", "create_task", `{"name":"x","prompt":"x","mode":"sandbox"}`},
+		{"bad on_collision enum", "create_task", `{"name":"x","prompt":"x","mode":"launch","on_collision":"bogus"}`},
+		{"wrong on_collision type", "create_task", `{"name":"x","prompt":"x","mode":"launch","on_collision":1}`},
 		{"negative timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":-1}`},
 		{"negative fractional timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":-0.5}`},
 		{"zero timeout", "create_task", `{"name":"x","prompt":"x","mode":"launch","timeout":0}`},

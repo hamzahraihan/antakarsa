@@ -536,6 +536,79 @@ func TestToolErrorsCarryStructuredEnvelopes(t *testing.T) {
 	}
 }
 
+// TestCreateTaskCollisionPolicyOverMCP pins the on_collision argument over
+// MCP: fail refuses a taken slug with a structured conflict error naming the
+// path and branch, suffix keeps the numeric suffix behavior, and an unknown
+// policy is an invalid-input tool error.
+func TestCreateTaskCollisionPolicyOverMCP(t *testing.T) {
+	repo := newRepo(t)
+	c := start(t, repo)
+	resultMap(t, c.call(t, "initialize", map[string]any{}))
+
+	first := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "mcp-collision", "prompt": "p", "mode": "attach",
+		},
+	}))
+	firstID, _ := first["task_id"].(string)
+	firstPath, _ := first["worktree_path"].(string)
+	firstBranch, _ := first["branch"].(string)
+	if firstID == "" || firstBranch != "ak/mcp-collision" {
+		t.Fatalf("first create_task = %v, want ak/mcp-collision", first)
+	}
+
+	sc := structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "mcp-collision", "prompt": "p", "mode": "attach", "on_collision": "fail",
+		},
+	}), "conflict")
+	details, ok := sc["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("conflict details = %T, want object", sc["details"])
+	}
+	if details["name"] != "mcp-collision" || details["slug"] != "mcp-collision" {
+		t.Errorf("details name/slug = %v/%v, want mcp-collision", details["name"], details["slug"])
+	}
+	if details["worktree_path"] != firstPath || details["branch"] != firstBranch {
+		t.Errorf("details collision = %v/%v, want %s/%s", details["worktree_path"], details["branch"], firstPath, firstBranch)
+	}
+	if details["path_exists"] != true || details["branch_exists"] != true || details["collision"] != "path_and_branch" {
+		t.Errorf("details = %v, want path_and_branch", details)
+	}
+	msg, _ := sc["error"].(string)
+	if !strings.Contains(msg, "mcp-collision") || !strings.Contains(msg, firstPath) || !strings.Contains(msg, firstBranch) {
+		t.Errorf("error message = %q, want slug, path and branch named", msg)
+	}
+
+	// The refused call created no second task row.
+	listed := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "list_tasks", "arguments": map[string]any{},
+	}))
+	if tasks, _ := listed["tasks"].([]any); len(tasks) != 1 {
+		t.Fatalf("list_tasks after refused create = %v, want only the first task", listed["tasks"])
+	}
+
+	// suffix (default and explicit) still allocates the next numeric name.
+	suffixed := structured(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "mcp-collision", "prompt": "p", "mode": "attach", "on_collision": "suffix",
+		},
+	}))
+	if suffixed["branch"] != "ak/mcp-collision-2" || !strings.HasSuffix(fmt.Sprint(suffixed["worktree_path"]), "worktree-mcp-collision-2") {
+		t.Fatalf("suffix create_task = %v, want ak/mcp-collision-2 and worktree-mcp-collision-2", suffixed)
+	}
+
+	// Unknown policy value is rejected by the schema as invalid input.
+	bad := structuredError(t, c.call(t, "tools/call", map[string]any{
+		"name": "create_task", "arguments": map[string]any{
+			"name": "mcp-collision", "prompt": "p", "mode": "attach", "on_collision": "bogus",
+		},
+	}), "invalid_input")
+	if bad["details"] != nil {
+		t.Errorf("invalid on_collision details = %v, want null (schema validation)", bad["details"])
+	}
+}
+
 func TestTaskLogResources(t *testing.T) {
 	c := start(t, newRepo(t))
 	resultMap(t, c.call(t, "initialize", map[string]any{}))

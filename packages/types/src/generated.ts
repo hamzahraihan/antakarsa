@@ -1,6 +1,6 @@
 // Generated from schemas/ by npm run gen-types — do not edit by hand.
 
-export const CONTRACT_VERSION = "1.16.0" as const;
+export const CONTRACT_VERSION = "1.17.0" as const;
 
 export const TOOL_NAMES = [
   "check_conflicts",
@@ -33,6 +33,7 @@ export interface CreateTaskArgs {
   host_root?: string;
   mode: "launch" | "attach";
   name: string;
+  on_collision?: "suffix" | "fail";
   prompt: string;
   timeout?: number;
   worktree_root?: string;

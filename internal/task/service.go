@@ -257,7 +257,92 @@ func recursionGuard() error {
 	return nil
 }
 
-func (s *Service) allocate(ctx context.Context, root, slug string) (path, branch string, err error) {
+// checkRequestedCollision resolves the requested slug, root, path and branch
+// without creating anything and returns the conflict error when the path or
+// branch is already taken under the fail collision policy.
+func (s *Service) checkRequestedCollision(ctx context.Context, name, worktreeRoot, hostRoot string) error {
+	slug, err := worktree.Slug(name)
+	if err != nil {
+		return err
+	}
+	root, err := worktree.ResolveRoot(s.repoRoot, worktreeRoot, hostRoot, s.config.WorktreeRootDefault)
+	if err != nil {
+		return err
+	}
+	path := worktree.PathFor(root, slug)
+	if err := worktree.EnsureInside(root, path); err != nil {
+		return err
+	}
+	return s.collisionErrorFor(ctx, name, slug, path, "ak/"+slug)
+}
+
+// collisionErrorFor inspects the requested path and branch and returns nil
+// when both are free, or the structured conflict error when either is taken.
+func (s *Service) collisionErrorFor(ctx context.Context, name, slug, path, branch string) error {
+	pathTaken := false
+	if _, statErr := os.Lstat(path); statErr == nil {
+		pathTaken = true
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	branchTaken, err := s.git.BranchExists(ctx, branch)
+	if err != nil {
+		return err
+	}
+	return s.collisionError(name, slug, path, branch, pathTaken, branchTaken)
+}
+
+// collisionError builds the ErrConflict refusal for the fail collision policy.
+// The message and structured details name the requested slug and exactly
+// which of the worktree path and branch are already taken.
+func (s *Service) collisionError(name, slug, path, branch string, pathTaken, branchTaken bool) error {
+	if !pathTaken && !branchTaken {
+		return nil
+	}
+	var taken []string
+	if pathTaken {
+		taken = append(taken, fmt.Sprintf("worktree path %s", path))
+	}
+	if branchTaken {
+		taken = append(taken, fmt.Sprintf("branch %s", branch))
+	}
+	kind := ""
+	switch {
+	case pathTaken && branchTaken:
+		kind = "path_and_branch"
+	case pathTaken:
+		kind = "path"
+	default:
+		kind = "branch"
+	}
+	return contract.WithDetails(
+		contract.Wrap(contract.ErrConflict,
+			"worktree slug %q collides: %s already exists (on_collision=fail); choose another name or use on_collision=suffix",
+			slug, strings.Join(taken, " and ")),
+		map[string]any{
+			"name":          name,
+			"slug":          slug,
+			"worktree_path": path,
+			"branch":        branch,
+			"path_exists":   pathTaken,
+			"branch_exists": branchTaken,
+			"collision":     kind,
+			"policy":        contract.CollisionFail,
+		})
+}
+
+func (s *Service) allocate(ctx context.Context, root, slug, requestedName, policy string) (path, branch string, err error) {
+	if policy == contract.CollisionFail {
+		path = worktree.PathFor(root, slug)
+		if err := worktree.EnsureInside(root, path); err != nil {
+			return "", "", err
+		}
+		branch = "ak/" + slug
+		if err := s.collisionErrorFor(ctx, requestedName, slug, path, branch); err != nil {
+			return "", "", err
+		}
+		return path, branch, nil
+	}
 	for i := 1; i <= 1000; i++ {
 		candidate := slug
 		if i > 1 {
